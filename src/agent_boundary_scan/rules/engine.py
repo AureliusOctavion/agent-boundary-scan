@@ -71,6 +71,9 @@ class Finding(BaseModel):
     path: list[str] = Field(default_factory=list)
     nodes_involved: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
+    # Primary source location for reporting (the anchoring node's provenance).
+    file: str | None = None
+    line: int | None = None
 
 
 def run_rules(
@@ -113,6 +116,7 @@ def _confused_deputy_and_guardrail(
 
         sink_node = get_node(graph, sink)
         base_severity = sink_severity(sink_node.capabilities)
+        file, line = _loc(graph, sink)
         confidence_of = lambda p: min_confidence([get_node(graph, n).confidence for n in p])  # noqa: E731
 
         if clean_path is not None:
@@ -129,6 +133,8 @@ def _confused_deputy_and_guardrail(
                     sink_id=sink,
                     path=rep,
                     evidence=_path_evidence(graph, rep),
+                    file=file,
+                    line=line,
                 )
             )
         else:
@@ -147,6 +153,8 @@ def _confused_deputy_and_guardrail(
                     path=rep,
                     nodes_involved=[guard_node],
                     evidence=_path_evidence(graph, rep),
+                    file=file,
+                    line=line,
                 )
             )
     return findings
@@ -202,6 +210,7 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
         u_name = get_node(graph, untrusted[0]).name
         p_name = get_node(graph, private[0]).name
         e_name = get_node(graph, egress[0]).name
+        file, line = _loc(graph, egress[0])
         findings.append(
             Finding(
                 rule_id="lethal-trifecta",
@@ -216,6 +225,8 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
                 ),
                 nodes_involved=involved,
                 evidence=_nodes_evidence(graph, involved),
+                file=file,
+                line=line,
             )
         )
     return findings
@@ -237,6 +248,7 @@ def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
         severity, sinks = _cycle_severity(graph, cycle)
         confidence = min_confidence([get_node(graph, n).confidence for n in cycle])
         names = " -> ".join(get_node(graph, n).name for n in cycle)
+        file, line = _loc(graph, cycle[0])
         findings.append(
             Finding(
                 rule_id="cyclic-delegation",
@@ -256,6 +268,8 @@ def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
                 ),
                 nodes_involved=list(cycle),
                 evidence=_nodes_evidence(graph, cycle),
+                file=file,
+                line=line,
             )
         )
     return findings
@@ -323,3 +337,8 @@ def _nodes_evidence(graph: nx.DiGraph, node_ids: list[str]) -> list[str]:
         if node.classification_evidence:
             out.append(f"{node.name}: {'; '.join(node.classification_evidence)}")
     return out
+
+
+def _loc(graph: nx.DiGraph, node_id: str) -> tuple[str | None, int | None]:
+    prov = get_node(graph, node_id).provenance
+    return prov.file, prov.line
