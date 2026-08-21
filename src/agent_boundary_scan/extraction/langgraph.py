@@ -18,9 +18,13 @@ its TOOL nodes with DELEGATION edges:
     node action, assigned to a variable then added, or standing alone as the whole app
   - `llm.bind_tools([t1, t2])` inside a node function body
 
-Known v1 limitations (documented, not silently handled):
-  - No interprocedural analysis: calls made by helper functions a node calls are not followed
-    (tracked for v1.1). Dangerous operations factored into helpers are currently under-reported.
+Interprocedural: a node's body is scanned together with the local helper functions it calls
+(module-local, bare-name resolution, cycle-guarded — see `_scan_body`), so a dangerous op factored
+into a helper is still attributed to the node.
+
+Known limitations (documented, not silently handled):
+  - Interprocedural resolution is bare-name and module-local only: calls into imported/third-party
+    code and method calls (`obj.foo()`, receiver type unknown) are not followed.
   - Dynamic construction (variable node names, computed edges, non-literal tool/path lists) is
     recorded as `Unresolved`, not analyzed.
   - `bind_tools` is only followed inside a node's own body, not when an llm is bound at module
@@ -44,6 +48,9 @@ from agent_boundary_scan.ir import (
     Provenance,
     Unresolved,
 )
+
+# Upper bound on the transitive local-call closure scanned per node (pathological-input guard).
+_MAX_INTERPROC_FUNCS = 100
 
 _BUILDER_CTORS = frozenset({"StateGraph", "MessageGraph"})
 # Prebuilt agent factories that bind a tool list to a model. `create_react_agent` (langgraph) is
@@ -198,7 +205,7 @@ def _handle_add_node(
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     fn_name = _action_funcname(action)
     funcdef = funcdefs.get(fn_name) if fn_name else None
-    detected, has_rejection, has_allowlist = _scan_body(funcdef)
+    detected, has_rejection, has_allowlist = _scan_body(funcdef, funcdefs)
     _add_node(
         result,
         node_ids,
@@ -320,7 +327,7 @@ def _ensure_tool_node(
     if tool_name in node_ids:
         return
     funcdef = funcdefs.get(tool_name)
-    detected, has_rejection, has_allowlist = _scan_body(funcdef)
+    detected, has_rejection, has_allowlist = _scan_body(funcdef, funcdefs)
     node_ids.add(tool_name)
     result.nodes.append(
         Node(
@@ -382,40 +389,55 @@ def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path)
 
 def _scan_body(
     funcdef: ast.FunctionDef | ast.AsyncFunctionDef | None,
+    funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
 ) -> tuple[list[CallEvidence], bool, bool]:
-    """Scan a function body for (calls, has_rejection, has_allowlist_check).
+    """Scan a function body for (calls, has_rejection, has_allowlist_check), interprocedurally.
 
-    A missing funcdef (unresolved/imported action) yields empty/False signals. `has_rejection`
-    marks a raise/assert; `has_allowlist_check` marks an in/not-in membership comparison. Together
-    with recognized validation calls these drive trust-boundary detection (DESIGN.md §3).
+    Follows bare-name calls into locally-defined functions (module-local call-graph expansion), so a
+    dangerous operation factored into a helper the node calls is still attributed to the node. A
+    visited set guards against recursion/mutual-recursion cycles, and the transitive closure is
+    bounded by `_MAX_INTERPROC_FUNCS`. Only bare-name calls resolve — a dotted call (`obj.foo()`) is
+    not followed, since the receiver's type cannot be resolved statically (documented limitation).
+
+    A missing funcdef (unresolved/imported action) yields empty/False signals. `has_rejection` marks
+    a raise/assert; `has_allowlist_check` marks an in/not-in membership comparison — either found in
+    the node OR in a helper it calls (so a validator factored into a helper is still detected).
     """
     if funcdef is None:
         return [], False, False
-    calls = _scan_calls(funcdef)
+
+    calls: list[CallEvidence] = []
     has_rejection = False
     has_allowlist_check = False
-    for node in ast.walk(funcdef):
-        if isinstance(node, (ast.Raise, ast.Assert)):
-            has_rejection = True
-        elif isinstance(node, ast.Compare) and any(
-            isinstance(op, (ast.In, ast.NotIn)) for op in node.ops
-        ):
-            has_allowlist_check = True
+    visited: set[int] = set()
+    worklist: list[ast.FunctionDef | ast.AsyncFunctionDef] = [funcdef]
+
+    while worklist and len(visited) < _MAX_INTERPROC_FUNCS:
+        current = worklist.pop()
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        for node in ast.walk(current):
+            if isinstance(node, ast.Call):
+                qualified = _dotted_name(node.func)
+                if qualified is None:
+                    continue
+                detail = _open_mode(node) if qualified == "open" else None
+                calls.append(
+                    CallEvidence(qualified_name=qualified, line=node.lineno, detail=detail)
+                )
+                # Follow into a local function (bare-name calls only key into funcdefs).
+                target = funcdefs.get(qualified)
+                if target is not None and id(target) not in visited:
+                    worklist.append(target)
+            elif isinstance(node, (ast.Raise, ast.Assert)):
+                has_rejection = True
+            elif isinstance(node, ast.Compare) and any(
+                isinstance(op, (ast.In, ast.NotIn)) for op in node.ops
+            ):
+                has_allowlist_check = True
+
     return calls, has_rejection, has_allowlist_check
-
-
-def _scan_calls(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> list[CallEvidence]:
-    """Record every resolvable call made in a function body (raw evidence, unfiltered)."""
-    out: list[CallEvidence] = []
-    for node in ast.walk(funcdef):
-        if not isinstance(node, ast.Call):
-            continue
-        qualified = _dotted_name(node.func)
-        if qualified is None:
-            continue
-        detail = _open_mode(node) if qualified == "open" else None
-        out.append(CallEvidence(qualified_name=qualified, line=node.lineno, detail=detail))
-    return out
 
 
 def _open_mode(call: ast.Call) -> str | None:

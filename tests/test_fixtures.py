@@ -16,6 +16,7 @@ _FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 # fixture filename -> the rule it is designed to trigger
 VULNERABLE = {
     "confused_deputy_langgraph.py": "confused-deputy",
+    "interprocedural_langgraph.py": "confused-deputy",
     "lethal_trifecta_mcp.json": "lethal-trifecta",
     "cyclic_delegation_langgraph.py": "cyclic-delegation",
     "guardrail_only_langgraph.py": "guardrail-only",

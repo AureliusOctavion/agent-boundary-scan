@@ -273,14 +273,14 @@ one, not just as a report generator):
   path that uses the weaker capability as its sink is therefore scored slightly more confidently than
   ideal. A per-capability confidence model would remove this but deviates from the §6 design; it is
   logged as possible future refinement.
-- **No interprocedural analysis (tracked for v1.1).** The LangGraph parser scans a node/tool
-  function's own body but does not follow calls into local helper functions. A dangerous operation
-  factored into a helper (e.g. a node calling `_do_write(...)` where `_do_write` calls
-  `open(..., "w")`) is currently under-reported. Planned v1.1 remediation: bounded, module-local,
-  cycle-guarded call-graph expansion. This cannot be fully closed — calls into imported/third-party
-  code and dynamic dispatch remain outside static reach — but it raises the ceiling on the common
-  factored-code case. The tool-wiring idioms (`ToolNode`, `create_react_agent`, `create_agent`,
-  `bind_tools`) that were the other major LangGraph coverage gap are handled as of Phase 2.
+- **Interprocedural analysis (implemented, module-local).** The LangGraph parser scans a node/tool
+  function together with the local helper functions it calls, via bounded, cycle-guarded call-graph
+  expansion (see `_scan_body`). A dangerous operation factored into a helper (e.g. a node calling
+  `_do_write(...)` where `_do_write` calls `open(..., "w")`) is attributed to the node. Remaining
+  gap: resolution is **bare-name and module-local** — calls into imported/third-party code and
+  method calls (`obj.foo()`, receiver type unknown) are not followed, so danger reached only through
+  those is still under-reported. The tool-wiring idioms (`ToolNode`, `create_react_agent`,
+  `create_agent`, `bind_tools`) are handled as of Phase 2.
 
 ## 8. Output formats
 

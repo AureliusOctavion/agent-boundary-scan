@@ -182,8 +182,9 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 
 - **Heuristic classification** (LOW-confidence, keyword-based) both under- and over-classifies;
   confidence is always reported so you can weigh it.
-- **No interprocedural analysis** yet — a dangerous call factored into a helper function a node calls
-  is currently under-reported (tracked for v1.1).
+- **Interprocedural analysis is module-local and bare-name only** — a node is scanned together with
+  local helpers it calls, but danger reached only through imported code or method calls (`obj.foo()`)
+  is still under-reported.
 - **MCP-only scans** have no function bodies to inspect, so confidence is capped at MEDIUM/LOW, and
   the co-reachability model assumes all of a manifest's tools are exposed to one agent (can
   over-flag).
@@ -208,7 +209,11 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ## Future work
 
-- **Interprocedural analysis** (module-local, bounded) to follow calls into helper functions.
+- **Deeper interprocedural resolution** — follow method calls and imported helpers (needs light
+  type/import resolution), beyond today's module-local bare-name expansion.
+- **Modern LangGraph multi-agent constructs** — `Command(goto=...)` handoffs, `Send`, compiled
+  subgraphs.
+- **FastMCP server-source analysis** (`@mcp.tool`) for HIGH-confidence MCP classification.
 - **CrewAI, AutoGen, Google ADK** extraction, and cross-framework delegation tracing.
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
@@ -218,7 +223,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 105 tests
+pytest -q          # 111 tests
 ruff check .       # lint
 ```
 

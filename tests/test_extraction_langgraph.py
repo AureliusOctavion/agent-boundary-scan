@@ -290,6 +290,110 @@ g.add_node("passthrough", passthrough)
     assert by_id["passthrough"].has_allowlist_check is False
 
 
+def test_interprocedural_helper_calls_are_attributed_to_node(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+
+def _really_run(cmd):
+    subprocess.run(cmd, shell=True)
+
+def act(state):
+    _really_run(state["cmd"])   # danger is one call deep, in a local helper
+    return state
+
+g = StateGraph(dict)
+g.add_node("act", act)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    act = next(n for n in result.nodes if n.id == "act")
+    names = {c.qualified_name for c in act.detected_calls}
+    assert "subprocess.run" in names  # followed into _really_run
+
+
+def test_interprocedural_is_transitive(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+
+def _c(data):
+    open("/tmp/x", "w").write(data)
+
+def _b(data):
+    _c(data)
+
+def node(state):
+    _b(state["data"])
+    return state
+
+g = StateGraph(dict)
+g.add_node("node", node)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    node = next(n for n in result.nodes if n.id == "node")
+    names = {c.qualified_name for c in node.detected_calls}
+    assert "open" in names  # node -> _b -> _c -> open
+
+
+def test_interprocedural_recursion_is_guarded(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+
+def recurse(state):
+    if state.get("go"):
+        recurse(state)   # self-recursion must not loop forever
+    subprocess.run(state["cmd"])
+    return state
+
+g = StateGraph(dict)
+g.add_node("recurse", recurse)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    node = next(n for n in result.nodes if n.id == "recurse")
+    assert "subprocess.run" in {c.qualified_name for c in node.detected_calls}
+
+
+def test_interprocedural_boundary_signal_from_helper(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+
+def _check(value):
+    if value not in ALLOWED:
+        raise ValueError("blocked")
+
+def gate(state):
+    _check(state["x"])   # rejection is inside the helper
+    return state
+
+g = StateGraph(dict)
+g.add_node("gate", gate)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    gate = next(n for n in result.nodes if n.id == "gate")
+    assert gate.has_rejection is True       # raise seen through the helper
+    assert gate.has_allowlist_check is True  # in/not-in seen through the helper
+
+
+def test_method_calls_are_not_followed(tmp_path):
+    # A same-named local function must NOT be reached via a dotted method call (receiver unknown).
+    src = '''
+from langgraph.graph import StateGraph
+
+def run(cmd):
+    subprocess.run(cmd)
+
+def node(state):
+    self.run(state["cmd"])   # dotted call -> not resolved to the local `run`
+    return state
+
+g = StateGraph(dict)
+g.add_node("node", node)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    node = next(n for n in result.nodes if n.id == "node")
+    names = {c.qualified_name for c in node.detected_calls}
+    assert "self.run" in names
+    assert "subprocess.run" not in names  # local `run` was not followed via the method call
+
+
 def test_no_stategraph_yields_empty_result(tmp_path):
     src = "x = 1\ndef f():\n    return 2\n"
     result = parse_langgraph_source(_write(tmp_path, src))
