@@ -62,8 +62,10 @@ flowchart LR
     G --> H1 & H2 & H3
 ```
 
-1. **Extraction** parses MCP manifests and LangGraph source into a normalized IR of nodes and edges.
-   For LangGraph it AST-walks graph construction (`StateGraph`, `add_node`, `add_edge`,
+1. **Extraction** parses MCP manifests, FastMCP server source (`@mcp.tool`), and LangGraph source
+   into a normalized IR of nodes and edges. A `.py` file is parsed as both LangGraph and FastMCP
+   (each ignores files that aren't its framework). For LangGraph it AST-walks graph construction
+   (`StateGraph`, `add_node`, `add_edge`,
    `add_conditional_edges`), the four tool-wiring idioms (`ToolNode`, `create_react_agent`,
    `create_agent`, in-body `llm.bind_tools`), and modern multi-agent control flow
    (`Command(goto=...)` and `Send(...)` handoffs, `compile(interrupt_before/after=[...])` pause
