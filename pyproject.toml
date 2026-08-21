@@ -45,6 +45,9 @@ packages = ["src/agent_boundary_scan"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# Fixtures are intentionally-incomplete illustrative agent graphs (undefined names by design);
+# they are parsed by the analyzer, never imported or executed, so they are not linted.
+extend-exclude = ["fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B", "C4", "SIM"]

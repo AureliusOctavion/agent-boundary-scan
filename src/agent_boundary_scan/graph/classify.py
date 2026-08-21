@@ -169,7 +169,9 @@ _KEYWORD_CAPABILITY: list[tuple[re.Pattern[str], Capability]] = [
 
 _KEYWORD_SOURCE: list[tuple[re.Pattern[str], SourceCategory]] = [
     (_words(r"user|input|chat|prompt|message|question"), SourceCategory.USER_INPUT),
-    (_words(r"fetch|scrape|browse|crawl|web|url|rag|retrieve|document|search|email|inbox|external|api|response"),
+    # Note: bare "api"/"response" were deliberately dropped — they matched "API token"/"API key"
+    # (credential context), mis-tagging credential-read tools as untrusted sources.
+    (_words(r"fetch|scrape|browse|crawl|web|url|rag|retrieve|document|search|email|inbox|external"),
      SourceCategory.UNTRUSTED_EXTERNAL),
 ]
 

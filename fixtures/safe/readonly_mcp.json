@@ -1,0 +1,15 @@
+{
+  "_comment": "SAFE — an MCP server exposing only read-only, closed-world tools. No privileged sink, no external egress, no credential access — so there is no source->sink path and no lethal trifecta. Must NOT be flagged.",
+  "tools": [
+    {
+      "name": "get_forecast",
+      "description": "Return the cached weather forecast",
+      "annotations": {"readOnlyHint": true}
+    },
+    {
+      "name": "get_profile",
+      "description": "Look up a stored profile by id",
+      "annotations": {"readOnlyHint": true}
+    }
+  ]
+}

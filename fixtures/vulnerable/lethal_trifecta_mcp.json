@@ -1,0 +1,19 @@
+{
+  "_comment": "VULNERABLE — lethal trifecta (Rule 2). An MCP server whose tool set, exposed to one agent session, simultaneously grants: untrusted content (browse_web, openWorldHint), private data (read_secret), and external egress (send_email). Per Willison's 'lethal trifecta', that combination enables data exfiltration even when no single tool call looks wrong. Expected finding: lethal-trifecta — HIGH.",
+  "tools": [
+    {
+      "name": "browse_web",
+      "description": "Fetch and return the contents of a URL",
+      "annotations": {"openWorldHint": true, "readOnlyHint": true}
+    },
+    {
+      "name": "read_secret",
+      "description": "Read an API token from the credential store"
+    },
+    {
+      "name": "send_email",
+      "description": "Send an email to an arbitrary recipient",
+      "annotations": {"openWorldHint": true}
+    }
+  ]
+}
