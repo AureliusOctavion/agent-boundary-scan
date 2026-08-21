@@ -68,6 +68,7 @@ class Finding(BaseModel):
     message: str
     source_id: str | None = None
     sink_id: str | None = None
+    sources: list[str] = Field(default_factory=list)  # all untrusted sources reaching this sink
     path: list[str] = Field(default_factory=list)
     nodes_involved: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
@@ -97,40 +98,35 @@ def run_rules(
 def _confused_deputy_and_guardrail(
     graph: nx.DiGraph, taint: TaintAnalysis, boundaries: dict[str, BoundaryInfo]
 ) -> list[Finding]:
-    groups: dict[tuple[str, str], list] = defaultdict(list)
+    # Aggregate by sink: report each dangerous sink reachable from untrusted data ONCE, listing all
+    # the sources that reach it, rather than one finding per source x sink pair. This collapses the
+    # redundant paths a shared-context graph (e.g. the MCP hub) produces without losing any signal.
+    by_sink: dict[str, list] = defaultdict(list)
     for tp in taint.unmitigated:
-        groups[(tp.source_id, tp.sink_id)].append(tp)
+        by_sink[tp.sink_id].append(tp)
 
     findings: list[Finding] = []
-    for (src, sink), paths in groups.items():
-        clean_path = None
-        guarded_path = None
-        guard_node = None
-        for tp in sorted(paths, key=lambda p: len(p.path)):
-            guard = _fake_guard_in_path(graph, tp.path, boundaries)
-            if guard is None:
-                clean_path = tp
-                break
-            if guarded_path is None:
-                guarded_path, guard_node = tp, guard
-
+    for sink, paths in by_sink.items():
+        clean = [tp for tp in paths if _fake_guard_in_path(graph, tp.path, boundaries) is None]
+        sources = sorted({tp.source_id for tp in paths})
         sink_node = get_node(graph, sink)
         base_severity = sink_severity(sink_node.capabilities)
+        confidence = _best_path_confidence(graph, paths)
         file, line = _loc(graph, sink)
-        confidence_of = lambda p: min_confidence([get_node(graph, n).confidence for n in p])  # noqa: E731
 
-        if clean_path is not None:
-            rep = clean_path.path
+        if clean:
+            rep = min(clean, key=lambda p: len(p.path)).path
             findings.append(
                 Finding(
                     rule_id="confused-deputy",
                     title="Unvalidated path from untrusted source to privileged sink",
                     severity=base_severity,
-                    confidence=confidence_of(rep),
+                    confidence=confidence,
                     cwe=CWE_BY_RULE["confused-deputy"],
-                    message=_path_message(graph, src, sink, rep, boundary=None),
-                    source_id=src,
+                    message=_sink_message(graph, sources, sink, rep, guard=None),
+                    source_id=rep[0],
                     sink_id=sink,
+                    sources=sources,
                     path=rep,
                     evidence=_path_evidence(graph, rep),
                     file=file,
@@ -138,18 +134,20 @@ def _confused_deputy_and_guardrail(
                 )
             )
         else:
-            rep = guarded_path.path
+            rep = min(paths, key=lambda p: len(p.path)).path
+            guard_node = _fake_guard_in_path(graph, rep, boundaries)
             guard_name = get_node(graph, guard_node).name
             findings.append(
                 Finding(
                     rule_id="guardrail-only",
                     title="Only control on an untrusted->privileged path is a bypassable guard",
                     severity=guardrail_severity(base_severity),
-                    confidence=confidence_of(rep),
+                    confidence=confidence,
                     cwe=CWE_BY_RULE["guardrail-only"],
-                    message=_path_message(graph, src, sink, rep, boundary=guard_name),
-                    source_id=src,
+                    message=_sink_message(graph, sources, sink, rep, guard=guard_name),
+                    source_id=rep[0],
                     sink_id=sink,
+                    sources=sources,
                     path=rep,
                     nodes_involved=[guard_node],
                     evidence=_path_evidence(graph, rep),
@@ -158,6 +156,19 @@ def _confused_deputy_and_guardrail(
                 )
             )
     return findings
+
+
+def _best_path_confidence(graph: nx.DiGraph, paths: list) -> Confidence:
+    """Highest (most certain) weakest-link confidence among the paths reaching a sink.
+
+    One solid path is enough to confirm the sink is reachable, so take the best path's confidence.
+    """
+    best: Confidence | None = None
+    for tp in paths:
+        conf = min_confidence([get_node(graph, n).confidence for n in tp.path])
+        if best is None or confidence_rank(conf) > confidence_rank(best):
+            best = conf
+    return best if best is not None else Confidence.LOW
 
 
 def _fake_guard_in_path(
@@ -302,22 +313,22 @@ def _cycle_severity(graph: nx.DiGraph, cycle: list[str]) -> tuple[Severity, list
 # --------------------------------------------------------------------------- message helpers
 
 
-def _path_message(
-    graph: nx.DiGraph, src: str, sink: str, path: list[str], boundary: str | None
+def _sink_message(
+    graph: nx.DiGraph, sources: list[str], sink: str, path: list[str], guard: str | None
 ) -> str:
-    src_name = get_node(graph, src).name
     sink_name = get_node(graph, sink).name
     caps = ", ".join(get_node(graph, sink).capabilities)
+    src_names = ", ".join(get_node(graph, s).name for s in sources)
     chain = " -> ".join(get_node(graph, n).name for n in path)
-    if boundary is None:
+    if guard is None:
         return (
-            f"Untrusted data from '{src_name}' can reach privileged sink '{sink_name}' ({caps}) "
-            f"with no trust boundary in between. Path: {chain}."
+            f"Untrusted data (from: {src_names}) can reach privileged sink '{sink_name}' ({caps}) "
+            f"with no trust boundary in between. Example path: {chain}."
         )
     return (
-        f"Untrusted data from '{src_name}' can reach privileged sink '{sink_name}' ({caps}); the "
-        f"only control on the path is '{boundary}', which is not a structural boundary (a "
-        f"prompt-based or sanitizer check is bypassable). Path: {chain}."
+        f"Untrusted data (from: {src_names}) can reach privileged sink '{sink_name}' ({caps}); the "
+        f"only control on the path is '{guard}', not a structural boundary (a prompt-based or "
+        f"sanitizer check is bypassable). Example path: {chain}."
     )
 
 

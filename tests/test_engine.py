@@ -118,6 +118,40 @@ def test_validated_path_produces_no_finding():
     assert _by_rule(findings, "guardrail-only") == []
 
 
+def test_self_node_network_egress_only_is_not_flagged():
+    # A fetch tool (untrusted source + NETWORK_EGRESS, same operation) is not a confused deputy.
+    result = ExtractionResult(nodes=[_node("web_fetch", calls=["requests.get"], name="web_fetch")])
+    assert _by_rule(_findings(result), "confused-deputy") == []
+
+
+def test_self_node_with_distinct_danger_is_flagged():
+    # ...but a node that fetches untrusted content AND execs it in one body IS a confused deputy.
+    result = ExtractionResult(
+        nodes=[_node("fx", calls=["requests.get", "subprocess.run"], name="fx")]
+    )
+    findings = _by_rule(_findings(result), "confused-deputy")
+    assert len(findings) == 1
+    assert findings[0].sink_id == "fx"
+
+
+def test_findings_aggregated_by_sink_with_sources_listed():
+    # Two untrusted sources reaching one sink -> a single finding listing both sources.
+    result = ExtractionResult(
+        nodes=[
+            _node("web_a", name="web_search"),
+            _node("web_b", name="web_scrape"),
+            _node("run_shell", calls=["subprocess.run"], name="run_shell"),
+        ],
+        edges=[
+            Edge(source="web_a", target="run_shell", kind=EdgeKind.CALL),
+            Edge(source="web_b", target="run_shell", kind=EdgeKind.CALL),
+        ],
+    )
+    findings = _by_rule(_findings(result), "confused-deputy")
+    assert len(findings) == 1
+    assert set(findings[0].sources) == {"web_a", "web_b"}
+
+
 def test_lethal_trifecta_finding():
     result = ExtractionResult(
         nodes=[

@@ -76,8 +76,14 @@ def enumerate_taint_paths(
             sink_node = get_node(graph, sink)
 
             if src == sink:
-                # A single node that is both an untrusted source and a privileged sink: untrusted
-                # data reaches its own privileged action; mitigated only if it is a boundary.
+                # A node that is both an untrusted source and a privileged sink is only a genuine
+                # confused deputy if it performs a *distinct* dangerous action (code exec / file
+                # write / credential access) beyond the operation that makes it a source. A node
+                # whose only sink capability is NETWORK_EGRESS/AGENT_DELEGATION (e.g. a fetch tool
+                # that is "brings data" and "makes a network call" in the same call) is not a
+                # confused deputy — that would be graph-reachability noise, not dataflow.
+                if not _has_distinct_danger(sink_node):
+                    continue
                 boundary = boundaries.get(src)
                 analysis.paths.append(
                     TaintPath(
@@ -121,6 +127,15 @@ def enumerate_taint_paths(
                 total += 1
 
     return analysis
+
+
+# Sink capabilities that represent a dangerous action distinct from bringing in / sending data —
+# used to filter out same-operation self-node findings (a source==sink fetch tool).
+_DISTINCT_DANGER = (Capability.CODE_EXEC, Capability.FILE_WRITE, Capability.CREDENTIAL_ACCESS)
+
+
+def _has_distinct_danger(node) -> bool:
+    return any(cap in _DISTINCT_DANGER for cap in node.capabilities)
 
 
 def _first_boundary(

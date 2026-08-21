@@ -265,6 +265,15 @@ one, not just as a report generator):
   guard/filter/moderation/policy/check name, or a sanitizer-only body) but is not a real §3 boundary.
   This catches the common "moderation node that just asks the LLM if the content is safe" case, but
   will not flag a bypassable control that carries no such structural signal.
+- **Taint is graph-reachability, not full argument-level dataflow.** A path source→sink is flagged
+  when the graph connects them; the analyzer does not (yet) track whether the specific untrusted
+  *value* flows into the sink's dangerous *argument*. Two false-positive-safe precision refinements
+  are applied: (a) a source==sink node is only flagged if it performs a *distinct* dangerous action
+  (code exec / file write / credential access) beyond the operation that makes it a source — killing
+  the fetch-tool "network egress against itself" noise; (b) findings are aggregated per sink (one
+  finding per dangerous sink, all reaching sources listed) instead of per source×sink pair. Full
+  inter-node dataflow through LangGraph's shared `state` is deferred deliberately: a partial
+  implementation would risk *false negatives* (hiding real paths), the unacceptable failure mode.
 - **MCP co-reachability is an assumption (can over-flag).** Because an MCP manifest has no edges,
   the analyzer synthesizes one implicit client node connected to every tool (Phase 3 decision A),
   modeling that all of a server's tools are exposed to one agent session. If in reality a deployment

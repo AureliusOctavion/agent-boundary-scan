@@ -220,7 +220,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **Compiled subgraphs as nodes** — inline a `builder.compile()` used as an `add_node` action
   (Command/Send handoffs and `interrupt_before/after` pause points are already handled).
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
-- **Argument-level dataflow taint** to cut false positives (today's taint is graph-reachability).
+- **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
+  (today's taint is graph-reachability with self-node and per-sink precision refinements).
 - **CrewAI, AutoGen, Google ADK, OpenAI Agents SDK** extraction, and cross-framework tracing.
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
@@ -230,7 +231,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 128 tests
+pytest -q          # 131 tests
 ruff check .       # lint
 ```
 
