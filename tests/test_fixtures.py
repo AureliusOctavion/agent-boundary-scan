@@ -21,6 +21,7 @@ VULNERABLE = {
     "cyclic_delegation_langgraph.py": "cyclic-delegation",
     "command_handoff_cycle_langgraph.py": "cyclic-delegation",
     "guardrail_only_langgraph.py": "guardrail-only",
+    "fastmcp_server.py": "confused-deputy",
 }
 
 SAFE = [

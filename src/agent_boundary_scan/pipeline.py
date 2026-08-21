@@ -4,7 +4,8 @@ Ties the stages together: discover input files -> extract -> build graph -> dete
 enumerate taint -> run rules, aggregating findings across all scanned files.
 
 Input handling (v1):
-  - a `.py` file is parsed as LangGraph source; a `.json` file as an MCP manifest.
+  - a `.py` file is parsed as both LangGraph source and a FastMCP server (each ignores files that
+    aren't its framework); a `.json` file is parsed as an MCP manifest.
   - a directory is walked recursively for `.py` and `.json` files (skipping vendor/cache dirs).
     Files that fail to parse (a non-manifest JSON, a syntax-broken .py) are skipped with a note,
     so one bad file never aborts a directory scan. A single explicitly-named file is strict: a
@@ -21,7 +22,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from agent_boundary_scan.config import Config
-from agent_boundary_scan.extraction import parse_langgraph_source, parse_mcp_manifest
+from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source
 from agent_boundary_scan.graph.builder import build_graph
 from agent_boundary_scan.ir import Unresolved
 from agent_boundary_scan.rules.boundaries import detect_boundaries
@@ -31,7 +32,7 @@ from agent_boundary_scan.rules.taint import enumerate_taint_paths
 
 _SKIP_DIRS = {".venv", "venv", "env", ".git", "__pycache__", "node_modules", ".ruff_cache",
               ".pytest_cache", "build", "dist", ".mypy_cache"}
-_PARSERS = {"langgraph": parse_langgraph_source, "mcp": parse_mcp_manifest}
+_PARSERS = {"python": parse_python_source, "mcp": parse_mcp_manifest}
 
 
 class ScanResult(BaseModel):
@@ -95,7 +96,7 @@ def _discover(p: Path) -> tuple[list[tuple[Path, str]], bool]:
 
 def _kind_of(p: Path) -> str | None:
     if p.suffix == ".py":
-        return "langgraph"
+        return "python"  # LangGraph and/or FastMCP, resolved by parse_python_source
     if p.suffix == ".json":
         return "mcp"
     return None

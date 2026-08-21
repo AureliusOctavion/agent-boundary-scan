@@ -6,9 +6,10 @@ exec, file write, credential access, network egress, agent delegation) with no t
 between. It reads an agent/tool graph and reports where the unvalidated paths are, the way a SAST
 tool flags SQL injection before the query ever runs.
 
-Supports **MCP server manifests** and **LangGraph** Python source today. Outputs a console table,
-JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning, and returns a CI-friendly exit
-code.
+Supports **MCP** (both server manifests and **FastMCP** `@mcp.tool` server source, the latter giving
+HIGH-confidence analysis of the real tool bodies) and **LangGraph** Python source today. Outputs a
+console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning, and returns a
+CI-friendly exit code.
 
 > Status: working v1 (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
@@ -216,8 +217,9 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
   type/import resolution), beyond today's module-local bare-name expansion.
 - **Compiled subgraphs as nodes** — inline a `builder.compile()` used as an `add_node` action
   (Command/Send handoffs and `interrupt_before/after` pause points are already handled).
-- **FastMCP server-source analysis** (`@mcp.tool`) for HIGH-confidence MCP classification.
-- **CrewAI, AutoGen, Google ADK** extraction, and cross-framework delegation tracing.
+- **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
+- **Argument-level dataflow taint** to cut false positives (today's taint is graph-reachability).
+- **CrewAI, AutoGen, Google ADK, OpenAI Agents SDK** extraction, and cross-framework tracing.
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
   MCP-only confidence from MEDIUM to HIGH).
@@ -226,7 +228,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 119 tests
+pytest -q          # 128 tests
 ruff check .       # lint
 ```
 

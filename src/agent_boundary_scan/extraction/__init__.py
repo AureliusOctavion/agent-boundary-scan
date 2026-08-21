@@ -4,7 +4,36 @@ Supported inputs (v1): MCP server manifests (mcp.py) and LangGraph Python source
 (langgraph.py). Other frameworks are out of scope for v1 (see DESIGN.md §10).
 """
 
+from agent_boundary_scan.extraction.fastmcp import parse_fastmcp_source
 from agent_boundary_scan.extraction.langgraph import parse_langgraph_source
 from agent_boundary_scan.extraction.mcp import parse_mcp_manifest
+from agent_boundary_scan.ir import ExtractionResult
 
-__all__ = ["parse_mcp_manifest", "parse_langgraph_source"]
+__all__ = [
+    "parse_mcp_manifest",
+    "parse_langgraph_source",
+    "parse_fastmcp_source",
+    "parse_python_source",
+]
+
+
+def parse_python_source(path) -> ExtractionResult:
+    """Parse a `.py` file as both LangGraph and FastMCP, merging the results.
+
+    Each parser returns an empty result on a file that isn't its framework, so this correctly
+    handles a pure LangGraph graph, a pure FastMCP server, or (rarely) a file containing both.
+    """
+    return _merge(parse_langgraph_source(path), parse_fastmcp_source(path))
+
+
+def _merge(*results: ExtractionResult) -> ExtractionResult:
+    merged = ExtractionResult()
+    seen: set[str] = set()
+    for result in results:
+        for node in result.nodes:
+            if node.id not in seen:
+                seen.add(node.id)
+                merged.nodes.append(node)
+        merged.edges.extend(result.edges)
+        merged.unresolved.extend(result.unresolved)
+    return merged

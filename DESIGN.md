@@ -245,8 +245,9 @@ one, not just as a report generator):
   analysis of LangGraph node bodies is prioritized over name-matching wherever source is available.
 - MCP annotation hints are self-reported by the server and, per spec, must be treated as unverified
   claims — a malicious or careless server can under-declare `destructiveHint`/`openWorldHint`.
-- v1 only has source access for LangGraph; for MCP-only deployments where the tool's *implementation*
-  isn't visible (only the manifest), classification is capped at MEDIUM/LOW confidence by
+- MCP tools are analyzed at HIGH confidence when the **server source** is available (a FastMCP
+  `@mcp.tool` server — the tool bodies are AST-scanned like LangGraph nodes). For a **manifest-only**
+  deployment where the implementation isn't visible, classification is capped at MEDIUM/LOW by
   construction, since there's no AST to inspect.
 - Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is out of
   scope for v1 and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
