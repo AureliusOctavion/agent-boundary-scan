@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-boundary-scan"
+version = "0.1.0"
+description = "Static analyzer for confused-deputy vulnerabilities in MCP and LangGraph multi-agent systems"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Siddharth Sriram" }]
+keywords = ["security", "static-analysis", "sast", "mcp", "langgraph", "llm-agents", "confused-deputy"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Topic :: Security",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "networkx>=3.2",
+    "pydantic>=2.5",
+    "typer>=0.12",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+agent-boundary-scan = "agent_boundary_scan.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/siddharth/agent-boundary-scan"
+Repository = "https://github.com/siddharth/agent-boundary-scan"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_boundary_scan"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B", "C4", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
