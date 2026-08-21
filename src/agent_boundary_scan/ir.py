@@ -1,7 +1,126 @@
-"""Normalized intermediate representation shared across stages (Phase 2).
+"""Normalized intermediate representation shared across stages.
 
 Pydantic models for the framework-agnostic node/edge IR that the extraction stage emits and
-every later stage consumes: nodes (agents/tools) with capability, source category, and
-confidence; edges (call / data-flow / delegation). Defined here so extraction, graph, and
-rules all depend on one schema rather than passing around ad-hoc dicts (DESIGN.md §2, §4).
+every later stage consumes. The design keeps two groups of fields deliberately separate:
+
+- **Identity + raw evidence** (populated in Phase 2 by extraction): what the node is, where it
+  came from, and the raw signals a classifier can reason over (MCP annotation hints, input/output
+  schema, the list of calls a LangGraph node function makes).
+- **Classification result** (populated in Phase 3): capability / source_category / confidence.
+
+Extraction never assigns a capability. It records evidence; classification interprets it. This
+keeps the extraction/classification seam clean and testable in isolation (DESIGN.md §2, §4).
 """
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+# LangGraph control sentinels. START/END are imported constants whose runtime values are these
+# strings; we reference them by these ids in edges without creating Node objects for them.
+START_ID = "__start__"
+END_ID = "__end__"
+
+
+class NodeKind(StrEnum):
+    AGENT = "AGENT"
+    TOOL = "TOOL"
+
+
+class Capability(StrEnum):
+    CODE_EXEC = "CODE_EXEC"
+    FILE_WRITE = "FILE_WRITE"
+    FILE_READ = "FILE_READ"
+    NETWORK_EGRESS = "NETWORK_EGRESS"
+    CREDENTIAL_ACCESS = "CREDENTIAL_ACCESS"
+    AGENT_DELEGATION = "AGENT_DELEGATION"
+    READ_ONLY_QUERY = "READ_ONLY_QUERY"
+
+
+class SourceCategory(StrEnum):
+    UNTRUSTED_EXTERNAL = "UNTRUSTED_EXTERNAL"
+    USER_INPUT = "USER_INPUT"
+    TRUSTED_INTERNAL = "TRUSTED_INTERNAL"
+
+
+class Confidence(StrEnum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class EdgeKind(StrEnum):
+    CALL = "CALL"
+    DATA_FLOW = "DATA_FLOW"
+    DELEGATION = "DELEGATION"
+
+
+class Provenance(BaseModel):
+    """Where a node/edge was extracted from, for traceable reporting (SARIF needs a location)."""
+
+    origin: str  # "mcp" | "langgraph"
+    file: str | None = None
+    line: int | None = None
+
+
+class CallEvidence(BaseModel):
+    """A single statically-detected call inside a LangGraph node/tool function body.
+
+    Raw evidence only: `qualified_name` is the best-effort dotted name of the call target (e.g.
+    "subprocess.run", "requests.post", "open"). `detail` carries extra literal context the
+    classifier needs but that isn't in the name — currently the resolved mode of an open() call
+    (e.g. "mode=w"). Mapping names to capabilities is Phase 3's job, not extraction's.
+    """
+
+    qualified_name: str
+    line: int | None = None
+    detail: str | None = None
+
+
+class Node(BaseModel):
+    id: str
+    kind: NodeKind
+    name: str
+    description: str | None = None
+    provenance: Provenance
+
+    # --- raw extraction evidence (Phase 2) ---
+    mcp_annotations: dict[str, bool] = Field(default_factory=dict)
+    input_schema: dict[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
+    detected_calls: list[CallEvidence] = Field(default_factory=list)
+
+    # --- classification result (Phase 3; left unset by extraction) ---
+    capability: Capability | None = None
+    source_category: SourceCategory | None = None
+    confidence: Confidence | None = None
+
+
+class Edge(BaseModel):
+    source: str  # node id
+    target: str  # node id
+    kind: EdgeKind
+
+
+class Unresolved(BaseModel):
+    """Something the parser saw but could not statically resolve.
+
+    Surfaced in output so a dynamic construct reads as "not analyzed" rather than "analyzed and
+    clean" — the difference between a visible gap and a silent false negative (DESIGN.md §7).
+    """
+
+    kind: str  # e.g. "dynamic_node_name", "dynamic_edge", "duplicate_tool_name"
+    detail: str
+    file: str | None = None
+    line: int | None = None
+
+
+class ExtractionResult(BaseModel):
+    """The complete output of extracting one input file."""
+
+    nodes: list[Node] = Field(default_factory=list)
+    edges: list[Edge] = Field(default_factory=list)
+    unresolved: list[Unresolved] = Field(default_factory=list)
