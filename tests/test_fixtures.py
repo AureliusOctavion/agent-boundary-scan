@@ -19,6 +19,7 @@ VULNERABLE = {
     "interprocedural_langgraph.py": "confused-deputy",
     "lethal_trifecta_mcp.json": "lethal-trifecta",
     "cyclic_delegation_langgraph.py": "cyclic-delegation",
+    "command_handoff_cycle_langgraph.py": "cyclic-delegation",
     "guardrail_only_langgraph.py": "guardrail-only",
 }
 
@@ -27,6 +28,7 @@ SAFE = [
     "validated_langgraph.py",
     "readonly_mcp.json",
     "react_agent_langgraph.py",
+    "interrupt_before_langgraph.py",
 ]
 
 

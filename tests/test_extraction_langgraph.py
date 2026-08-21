@@ -394,6 +394,125 @@ g.add_node("node", node)
     assert "subprocess.run" not in names  # local `run` was not followed via the method call
 
 
+def test_command_goto_creates_handoff_edge(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+from langgraph.types import Command
+
+def supervisor(state):
+    return Command(goto="worker", update={"x": 1})
+
+def worker(state):
+    return state
+
+g = StateGraph(dict)
+g.add_node("supervisor", supervisor)
+g.add_node("worker", worker)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    edges = {(e.source, e.target) for e in result.edges if e.kind is EdgeKind.CALL}
+    assert ("supervisor", "worker") in edges
+
+
+def test_command_goto_list_creates_multiple_edges(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+from langgraph.types import Command
+
+def router(state):
+    return Command(goto=["a", "b"])
+
+def a(state): return state
+def b(state): return state
+
+g = StateGraph(dict)
+g.add_node("router", router)
+g.add_node("a", a)
+g.add_node("b", b)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    edges = {(e.source, e.target) for e in result.edges}
+    assert ("router", "a") in edges
+    assert ("router", "b") in edges
+
+
+def test_send_creates_dispatch_edge(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+from langgraph.types import Send
+
+def mapper(state):
+    return [Send("worker", {"item": i}) for i in state["items"]]
+
+def worker(state): return state
+
+g = StateGraph(dict)
+g.add_node("mapper", mapper)
+g.add_node("worker", worker)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    assert ("mapper", "worker") in {(e.source, e.target) for e in result.edges}
+
+
+def test_dynamic_command_goto_is_unresolved(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+from langgraph.types import Command
+
+def router(state):
+    nxt = state["next"]
+    return Command(goto=nxt)
+
+def a(state): return state
+
+g = StateGraph(dict)
+g.add_node("router", router)
+g.add_node("a", a)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    assert any(u.kind == "dynamic_command_goto" for u in result.unresolved)
+
+
+def test_interrupt_before_marks_node_as_interrupt_point(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph, START, END
+
+def review(state): return state
+def act(state): return state
+
+g = StateGraph(dict)
+g.add_node("review", review)
+g.add_node("act", act)
+g.add_edge(START, "review")
+g.add_edge("review", "act")
+g.add_edge("act", END)
+g.compile(interrupt_before=["act"])
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    by_id = {n.id: n for n in result.nodes}
+    assert by_id["act"].is_interrupt_point is True
+    assert by_id["review"].is_interrupt_point is False
+
+
+def test_handoff_tool_returning_command_links_target(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+from langgraph.prebuilt import ToolNode
+from langgraph.types import Command
+
+def transfer_to_billing(state):
+    return Command(goto="billing_agent")
+
+def billing_agent(state): return state
+
+g = StateGraph(dict)
+g.add_node("tools", ToolNode([transfer_to_billing]))
+g.add_node("billing_agent", billing_agent)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    assert ("transfer_to_billing", "billing_agent") in {(e.source, e.target) for e in result.edges}
+
+
 def test_no_stategraph_yields_empty_result(tmp_path):
     src = "x = 1\ndef f():\n    return 2\n"
     result = parse_langgraph_source(_write(tmp_path, src))

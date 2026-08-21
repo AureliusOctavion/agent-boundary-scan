@@ -171,7 +171,10 @@ flowchart LR
   `llm.bind_tools(...)` — that link an agent to its tools) into a normalized IR of nodes and edges.
   Agent tool-wiring is covered beyond the explicit `ToolNode` form because `create_react_agent` /
   `create_agent` / `bind_tools` is the mainstream way real LangGraph apps bind tools; missing it
-  would blind the analyzer to the common case (see §7).
+  would blind the analyzer to the common case (see §7). Modern multi-agent control flow is also
+  resolved: `Command(goto=...)` and `Send(...)` handoffs (returned from node/tool bodies, including
+  handoff tools) become edges, and `compile(interrupt_before/after=[...])` marks nodes as
+  human-in-the-loop boundaries. Node bodies are scanned interprocedurally (local helpers included).
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
   category, and confidence.
 - **Graph construction**: builds a `networkx.DiGraph` — nodes carry classification metadata, edges

@@ -18,6 +18,12 @@ its TOOL nodes with DELEGATION edges:
     node action, assigned to a variable then added, or standing alone as the whole app
   - `llm.bind_tools([t1, t2])` inside a node function body
 
+Modern multi-agent control flow (resolved from node/tool bodies and the compile call):
+  - `Command(goto="agent")` / `Send("worker", ...)` -> CALL edge to the target (dynamic handoff /
+    fan-out, incl. handoff tools that return Command)
+  - `compile(interrupt_before=[...], interrupt_after=[...])` -> marks those nodes as human-in-the-
+    loop trust boundaries
+
 Interprocedural: a node's body is scanned together with the local helper functions it calls
 (module-local, bare-name resolution, cycle-guarded — see `_scan_body`), so a dangerous op factored
 into a helper is still attributed to the node.
@@ -78,6 +84,7 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
     result = ExtractionResult()
     node_ids: set[str] = set()
     consumed_factory_vars: set[str] = set()
+    interrupt_points: set[str] = set()
 
     for call in ast.walk(tree):
         if not _is_builder_call(call, builder_vars):
@@ -91,6 +98,8 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
             _handle_add_edge(call, result, p)
         elif method == "add_conditional_edges":
             _handle_conditional_edges(call, result, p)
+        elif method == "compile":
+            interrupt_points |= _compile_interrupt_nodes(call)
 
     # Standalone `agent = create_react_agent(model, tools)` used as the app itself, never wired into
     # a StateGraph node. Skip any factory var already consumed by an add_node above.
@@ -98,6 +107,11 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
         if var in consumed_factory_vars or var in node_ids:
             continue
         _handle_factory_agent(var, factory_call, funcdefs, result, node_ids, p)
+
+    # Nodes named in compile(interrupt_before/after=[...]) are human-in-the-loop pause points.
+    for node in result.nodes:
+        if node.id in interrupt_points:
+            node.is_interrupt_point = True
 
     return result
 
@@ -221,6 +235,7 @@ def _handle_add_node(
     )
     if funcdef is not None:
         _link_bound_tools(funcdef, name, funcdefs, result, node_ids, p)
+        _link_control_handoffs(funcdef, name, result, p)
 
 
 def _handle_factory_agent(
@@ -305,6 +320,84 @@ def _link_bound_tools(
         _link_tools(owner_id, tools_expr, funcdefs, result, node_ids, p, node.lineno)
 
 
+def _link_control_handoffs(
+    funcdef: ast.FunctionDef | ast.AsyncFunctionDef,
+    source_id: str,
+    result: ExtractionResult,
+    p: Path,
+) -> None:
+    """Link modern control-flow handoffs found in a node/tool body: Command(goto=...) and Send(...).
+
+    Command(goto="agent") is dynamic agent-to-agent routing; Send("worker", ...) is fan-out
+    dispatch. Both create a CALL edge from this node to the target node. Non-literal targets are
+    surfaced as Unresolved rather than guessed.
+    """
+    for node in ast.walk(funcdef):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _last_name(node.func)
+        if name == "Command":
+            _link_handoff_targets(
+                _command_goto(node), node, source_id, result, p, "dynamic_command_goto"
+            )
+        elif name == "Send":
+            _link_handoff_targets(
+                [_send_target(node)], node, source_id, result, p, "dynamic_send_target"
+            )
+
+
+def _link_handoff_targets(
+    targets: list[str | None],
+    call: ast.Call,
+    source_id: str,
+    result: ExtractionResult,
+    p: Path,
+    unresolved_kind: str,
+) -> None:
+    for target in targets:
+        if target is None:
+            result.unresolved.append(_unresolved(unresolved_kind, call, p))
+        else:
+            result.edges.append(Edge(source=source_id, target=target, kind=EdgeKind.CALL))
+
+
+def _command_goto(call: ast.Call) -> list[str | None]:
+    """Resolve Command(goto=...) targets: a string literal, START/END, or a list of them."""
+    goto = None
+    for kw in call.keywords:
+        if kw.arg == "goto":
+            goto = kw.value
+    if goto is None:
+        return []  # Command(update=...) with no goto -> no edge
+    if isinstance(goto, (ast.List, ast.Tuple)):
+        return [_edge_endpoint(element) for element in goto.elts]
+    return [_edge_endpoint(goto)]
+
+
+def _send_target(call: ast.Call) -> str | None:
+    """The destination node of Send(node, arg) — first positional arg, or `node=`."""
+    if call.args:
+        return _edge_endpoint(call.args[0])
+    for kw in call.keywords:
+        if kw.arg == "node":
+            return _edge_endpoint(kw.value)
+    return None
+
+
+def _compile_interrupt_nodes(call: ast.Call) -> set[str]:
+    """Literal node names from compile(interrupt_before=[...], interrupt_after=[...])."""
+    names: set[str] = set()
+    for kw in call.keywords:
+        if kw.arg in ("interrupt_before", "interrupt_after") and isinstance(
+            kw.value, (ast.List, ast.Tuple)
+        ):
+            for element in kw.value.elts:
+                literal = _const_str(element)
+                if literal is not None:
+                    names.add(literal)
+    return names
+
+
 def _factory_tools_expr(call: ast.Call) -> ast.expr | None:
     """The tools argument of a create_react_agent/create_agent call (arg 2 or `tools=`)."""
     if len(call.args) >= 2:
@@ -340,6 +433,9 @@ def _ensure_tool_node(
             has_allowlist_check=has_allowlist,
         )
     )
+    # A tool that returns Command(goto=...) is a handoff tool (the swarm pattern) — link the target.
+    if funcdef is not None:
+        _link_control_handoffs(funcdef, tool_name, result, p)
 
 
 # --------------------------------------------------------------------------- edges

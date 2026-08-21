@@ -73,6 +73,13 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             node_id=node.id, kind="human_in_the_loop", reason="human-in-the-loop: interrupt() call"
         )
 
+    if node.is_interrupt_point:
+        return BoundaryInfo(
+            node_id=node.id,
+            kind="human_in_the_loop",
+            reason="human-in-the-loop: compile(interrupt_before/after=[...])",
+        )
+
     self_rejecting = _match_call(node, _SELF_REJECTING_PREFIXES, _SELF_REJECTING_SUFFIXES)
     if self_rejecting is not None:
         return BoundaryInfo(

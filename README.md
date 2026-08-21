@@ -63,9 +63,12 @@ flowchart LR
 
 1. **Extraction** parses MCP manifests and LangGraph source into a normalized IR of nodes and edges.
    For LangGraph it AST-walks graph construction (`StateGraph`, `add_node`, `add_edge`,
-   `add_conditional_edges`) and the four tool-wiring idioms (`ToolNode`, `create_react_agent`,
-   `create_agent`, in-body `llm.bind_tools`), recording each node's calls as evidence. Anything too
-   dynamic to resolve is reported as `unresolved` rather than silently dropped.
+   `add_conditional_edges`), the four tool-wiring idioms (`ToolNode`, `create_react_agent`,
+   `create_agent`, in-body `llm.bind_tools`), and modern multi-agent control flow
+   (`Command(goto=...)` and `Send(...)` handoffs, `compile(interrupt_before/after=[...])` pause
+   points). Each node's calls — **including those in local helper functions it calls**
+   (interprocedural) — are recorded as evidence. Anything too dynamic to resolve is reported as
+   `unresolved` rather than silently dropped.
 2. **Classification** assigns each node capabilities and a source category using a three-tier signal
    hierarchy: AST-detected calls (HIGH) > MCP annotation hints (MEDIUM) > name/description keywords
    (LOW). Confidence is reported alongside every finding.
@@ -211,8 +214,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 - **Deeper interprocedural resolution** — follow method calls and imported helpers (needs light
   type/import resolution), beyond today's module-local bare-name expansion.
-- **Modern LangGraph multi-agent constructs** — `Command(goto=...)` handoffs, `Send`, compiled
-  subgraphs.
+- **Compiled subgraphs as nodes** — inline a `builder.compile()` used as an `add_node` action
+  (Command/Send handoffs and `interrupt_before/after` pause points are already handled).
 - **FastMCP server-source analysis** (`@mcp.tool`) for HIGH-confidence MCP classification.
 - **CrewAI, AutoGen, Google ADK** extraction, and cross-framework delegation tracing.
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
@@ -223,7 +226,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 111 tests
+pytest -q          # 119 tests
 ruff check .       # lint
 ```
 

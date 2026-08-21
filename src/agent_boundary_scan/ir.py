@@ -101,9 +101,11 @@ class Node(BaseModel):
     detected_calls: list[CallEvidence] = Field(default_factory=list)
     # Boundary signals (LangGraph only; MCP nodes have no body to inspect). `has_rejection` = a
     # raise/assert in the body (a "stop on invalid" path); `has_allowlist_check` = an in/not-in
-    # membership comparison. Consumed by trust-boundary detection (DESIGN.md §3).
+    # membership comparison; `is_interrupt_point` = named in compile(interrupt_before/after=[...]),
+    # i.e. a human-in-the-loop pause. Consumed by trust-boundary detection (DESIGN.md §3).
     has_rejection: bool = False
     has_allowlist_check: bool = False
+    is_interrupt_point: bool = False
 
     # --- classification result (Phase 3; left unset by extraction) ---
     # `capabilities` is a set (a single function can do several dangerous things, e.g. read a secret
