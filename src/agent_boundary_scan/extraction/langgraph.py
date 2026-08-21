@@ -5,19 +5,26 @@ AST-walks Python source for statically-visible graph construction and emits IR n
 resolves to a local `def`, it records the raw list of calls the function makes (evidence for
 Phase 3 classification) — it does not decide which calls are dangerous.
 
-Resolved patterns (Phase 2 decision 2):
+Resolved patterns:
   - `g = StateGraph(...)` / `MessageGraph(...)`  -> track builder variable names
   - `g.add_node("name", fn)` / `g.add_node(fn)`  -> AGENT node (name from literal or fn name)
-  - `g.add_node("tools", ToolNode([t1, t2]))`    -> AGENT node + TOOL children + DELEGATION edges
   - `g.add_edge("a", "b")` / `add_edge(START, "a")`    -> CALL edge (START/END -> sentinel ids)
   - `g.add_conditional_edges("a", router, {..: "b"})`  -> CALL edges to each literal path_map target
 
+Tool wiring (the ways a LangGraph agent gains tool/sink reach) — all four link an AGENT node to
+its TOOL nodes with DELEGATION edges:
+  - `ToolNode([t1, t2])` registered as a node action
+  - `create_react_agent(model, [t1, t2])` / `create_agent(model, tools=[...])`, whether used as a
+    node action, assigned to a variable then added, or standing alone as the whole app
+  - `llm.bind_tools([t1, t2])` inside a node function body
+
 Known v1 limitations (documented, not silently handled):
-  - No interprocedural analysis: calls made by helper functions a node calls are not followed.
-  - Dynamic construction (variable node names, computed edges, non-literal path maps) is recorded
-    as `Unresolved`, not analyzed.
-  - Tools bound via `llm.bind_tools([...])` inside a node body are not structurally linked in v1;
-    only `ToolNode` registration is resolved.
+  - No interprocedural analysis: calls made by helper functions a node calls are not followed
+    (tracked for v1.1). Dangerous operations factored into helpers are currently under-reported.
+  - Dynamic construction (variable node names, computed edges, non-literal tool/path lists) is
+    recorded as `Unresolved`, not analyzed.
+  - `bind_tools` is only followed inside a node's own body, not when an llm is bound at module
+    scope and shared across nodes.
 """
 
 from __future__ import annotations
@@ -39,6 +46,9 @@ from agent_boundary_scan.ir import (
 )
 
 _BUILDER_CTORS = frozenset({"StateGraph", "MessageGraph"})
+# Prebuilt agent factories that bind a tool list to a model. `create_react_agent` (langgraph) is
+# deprecated in favor of `create_agent` (langchain); both take tools as arg 2 / `tools=`.
+_AGENT_FACTORIES = frozenset({"create_react_agent", "create_agent"})
 _START_END = {"START": START_ID, "END": END_ID}
 
 
@@ -56,20 +66,31 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
 
     funcdefs = _index_funcdefs(tree)
     builder_vars = _find_builder_vars(tree)
+    factory_vars = _find_factory_vars(tree)  # var name -> the create_*agent Call it was assigned
 
     result = ExtractionResult()
     node_ids: set[str] = set()
+    consumed_factory_vars: set[str] = set()
 
     for call in ast.walk(tree):
         if not _is_builder_call(call, builder_vars):
             continue
         method = call.func.attr  # type: ignore[union-attr]
         if method == "add_node":
-            _handle_add_node(call, funcdefs, result, node_ids, p)
+            _handle_add_node(
+                call, funcdefs, factory_vars, consumed_factory_vars, result, node_ids, p
+            )
         elif method == "add_edge":
             _handle_add_edge(call, result, p)
         elif method == "add_conditional_edges":
             _handle_conditional_edges(call, result, p)
+
+    # Standalone `agent = create_react_agent(model, tools)` used as the app itself, never wired into
+    # a StateGraph node. Skip any factory var already consumed by an add_node above.
+    for var, factory_call in factory_vars.items():
+        if var in consumed_factory_vars or var in node_ids:
+            continue
+        _handle_factory_agent(var, factory_call, funcdefs, result, node_ids, p)
 
     return result
 
@@ -93,11 +114,26 @@ def _find_builder_vars(tree: ast.AST) -> set[str]:
         if (
             isinstance(node, ast.Assign)
             and isinstance(node.value, ast.Call)
-            and _dotted_name(node.value.func) in _BUILDER_CTORS
+            and _last_name(node.value.func) in _BUILDER_CTORS
         ):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     out.add(target.id)
+    return out
+
+
+def _find_factory_vars(tree: ast.AST) -> dict[str, ast.Call]:
+    """Names bound to a create_react_agent/create_agent call (e.g. `agent = create_agent(...)`)."""
+    out: dict[str, ast.Call] = {}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and _last_name(node.value.func) in _AGENT_FACTORIES
+        ):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    out.setdefault(target.id, node.value)
     return out
 
 
@@ -116,6 +152,8 @@ def _is_builder_call(node: ast.AST, builder_vars: set[str]) -> bool:
 def _handle_add_node(
     call: ast.Call,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    factory_vars: dict[str, ast.Call],
+    consumed_factory_vars: set[str],
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
@@ -137,16 +175,32 @@ def _handle_add_node(
         result.unresolved.append(_unresolved("dynamic_node_name", call, p))
         return
 
-    # ToolNode([...]) registers tools; model the tools node and its wrapped tools explicitly.
-    if isinstance(action, ast.Call) and _dotted_name(action.func) == "ToolNode":
-        _handle_toolnode(name, call, action, funcdefs, result, node_ids, p)
+    # ToolNode([...]) registered directly as the action.
+    if isinstance(action, ast.Call) and _last_name(action.func) == "ToolNode":
+        _add_agent_node(result, node_ids, name, p, call.lineno)
+        _link_tools(name, action, funcdefs, result, node_ids, p, call.lineno)
         return
 
+    # create_react_agent(...)/create_agent(...) as the action.
+    if isinstance(action, ast.Call) and _last_name(action.func) in _AGENT_FACTORIES:
+        _add_agent_node(result, node_ids, name, p, call.lineno)
+        _link_tools(name, _factory_tools_expr(action), funcdefs, result, node_ids, p, call.lineno)
+        return
+
+    # add_node("x", agent) where `agent = create_react_agent(...)` was assigned earlier.
+    if isinstance(action, ast.Name) and action.id in factory_vars:
+        consumed_factory_vars.add(action.id)
+        _add_agent_node(result, node_ids, name, p, call.lineno)
+        tools_expr = _factory_tools_expr(factory_vars[action.id])
+        _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno)
+        return
+
+    # Plain function action: record its calls, and follow any bind_tools it performs.
     detected: list[CallEvidence] = []
     fn_name = _action_funcname(action)
-    if fn_name and fn_name in funcdefs:
-        detected = _scan_calls(funcdefs[fn_name])
-
+    funcdef = funcdefs.get(fn_name) if fn_name else None
+    if funcdef is not None:
+        detected = _scan_calls(funcdef)
     _add_node(
         result,
         node_ids,
@@ -158,52 +212,125 @@ def _handle_add_node(
             detected_calls=detected,
         ),
     )
+    if funcdef is not None:
+        _link_bound_tools(funcdef, name, funcdefs, result, node_ids, p)
 
 
-def _handle_toolnode(
-    node_name: str,
-    add_node_call: ast.Call,
-    toolnode_call: ast.Call,
+def _handle_factory_agent(
+    name: str,
+    factory_call: ast.Call,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
 ) -> None:
-    """Model `add_node("tools", ToolNode([t1, t2]))` as an AGENT node delegating to TOOL nodes."""
-    _add_node(
-        result,
-        node_ids,
-        Node(
-            id=node_name,
-            kind=NodeKind.AGENT,
-            name=node_name,
-            provenance=Provenance(origin="langgraph", file=str(p), line=add_node_call.lineno),
-        ),
-    )
+    """Model a standalone `agent = create_react_agent(model, tools)` as AGENT node + TOOL nodes."""
+    _add_agent_node(result, node_ids, name, p, factory_call.lineno)
+    tools_expr = _factory_tools_expr(factory_call)
+    _link_tools(name, tools_expr, funcdefs, result, node_ids, p, factory_call.lineno)
 
-    tools_list = toolnode_call.args[0] if toolnode_call.args else None
-    if not isinstance(tools_list, (ast.List, ast.Tuple)):
-        result.unresolved.append(_unresolved("dynamic_toolnode_tools", toolnode_call, p))
+
+# --------------------------------------------------------------------------- tool linking
+
+
+def _link_tools(
+    owner_id: str,
+    tools_expr: ast.expr | None,
+    funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    result: ExtractionResult,
+    node_ids: set[str],
+    p: Path,
+    line: int,
+) -> None:
+    """Create TOOL nodes + DELEGATION edges from owner_id for each tool in a tool-list expression.
+
+    Accepts a list/tuple literal, or a ToolNode([...]) wrapper (unwrapped to its list). Non-literal
+    tool lists (a variable, a comprehension) are surfaced as Unresolved rather than guessed.
+    """
+    if tools_expr is None:
+        return  # e.g. a factory call with no tools argument -> model the agent node only.
+
+    if isinstance(tools_expr, ast.Call) and _last_name(tools_expr.func) == "ToolNode":
+        tools_expr = tools_expr.args[0] if tools_expr.args else None
+
+    if not isinstance(tools_expr, (ast.List, ast.Tuple)):
+        detail = ast.unparse(tools_expr)[:120] if tools_expr is not None else "<empty>"
+        result.unresolved.append(
+            Unresolved(kind="dynamic_tool_list", detail=detail, file=str(p), line=line)
+        )
         return
 
-    for element in tools_list.elts:
-        tool_fn = _action_funcname(element)
-        if tool_fn is None:
-            result.unresolved.append(_unresolved("dynamic_tool_ref", toolnode_call, p))
+    for element in tools_expr.elts:
+        tool_name = _action_funcname(element)
+        if tool_name is None:
+            result.unresolved.append(
+                Unresolved(
+                    kind="dynamic_tool_ref",
+                    detail=ast.unparse(element)[:120],
+                    file=str(p),
+                    line=line,
+                )
+            )
             continue
-        detected = _scan_calls(funcdefs[tool_fn]) if tool_fn in funcdefs else []
-        _add_node(
-            result,
-            node_ids,
-            Node(
-                id=tool_fn,
-                kind=NodeKind.TOOL,
-                name=tool_fn,
-                provenance=Provenance(origin="langgraph", file=str(p), line=toolnode_call.lineno),
-                detected_calls=detected,
-            ),
+        _ensure_tool_node(tool_name, funcdefs, result, node_ids, p, line)
+        result.edges.append(Edge(source=owner_id, target=tool_name, kind=EdgeKind.DELEGATION))
+
+
+def _link_bound_tools(
+    funcdef: ast.FunctionDef | ast.AsyncFunctionDef,
+    owner_id: str,
+    funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    result: ExtractionResult,
+    node_ids: set[str],
+    p: Path,
+) -> None:
+    """Follow `something.bind_tools([...])` calls inside a node body and link the tools."""
+    for node in ast.walk(funcdef):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if node.func.attr != "bind_tools":
+            continue
+        tools_expr = node.args[0] if node.args else None
+        if tools_expr is None:
+            for kw in node.keywords:
+                if kw.arg == "tools":
+                    tools_expr = kw.value
+        _link_tools(owner_id, tools_expr, funcdefs, result, node_ids, p, node.lineno)
+
+
+def _factory_tools_expr(call: ast.Call) -> ast.expr | None:
+    """The tools argument of a create_react_agent/create_agent call (arg 2 or `tools=`)."""
+    if len(call.args) >= 2:
+        return call.args[1]
+    for kw in call.keywords:
+        if kw.arg == "tools":
+            return kw.value
+    return None
+
+
+def _ensure_tool_node(
+    tool_name: str,
+    funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    result: ExtractionResult,
+    node_ids: set[str],
+    p: Path,
+    line: int,
+) -> None:
+    """Create a TOOL node once; a tool shared across agents is reused, not flagged as duplicate."""
+    if tool_name in node_ids:
+        return
+    funcdef = funcdefs.get(tool_name)
+    detected = _scan_calls(funcdef) if funcdef is not None else []
+    node_ids.add(tool_name)
+    result.nodes.append(
+        Node(
+            id=tool_name,
+            kind=NodeKind.TOOL,
+            name=tool_name,
+            provenance=Provenance(origin="langgraph", file=str(p), line=line),
+            detected_calls=detected,
         )
-        result.edges.append(Edge(source=node_name, target=tool_fn, kind=EdgeKind.DELEGATION))
+    )
 
 
 # --------------------------------------------------------------------------- edges
@@ -289,6 +416,12 @@ def _dotted_name(expr: ast.expr) -> str | None:
     return None
 
 
+def _last_name(expr: ast.expr) -> str | None:
+    """The final component of a dotted call target: `pkg.mod.ToolNode` -> "ToolNode"."""
+    dotted = _dotted_name(expr)
+    return dotted.split(".")[-1] if dotted else None
+
+
 def _const_str(expr: ast.expr) -> str | None:
     return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
 
@@ -306,12 +439,32 @@ def _edge_endpoint(expr: ast.expr) -> str | None:
 
 
 def _action_funcname(expr: ast.expr | None) -> str | None:
-    """Resolve a node/tool action expression to a local function name, if it is one."""
+    """Resolve a node/tool expression to a name: a Name, an Attribute's attr, or a Call's callee.
+
+    A Call covers inline tool instantiation like `TavilySearch()` -> "TavilySearch".
+    """
     if isinstance(expr, ast.Name):
         return expr.id
     if isinstance(expr, ast.Attribute):
         return expr.attr
+    if isinstance(expr, ast.Call):
+        return _last_name(expr.func)
     return None
+
+
+def _add_agent_node(
+    result: ExtractionResult, node_ids: set[str], name: str, p: Path, line: int
+) -> None:
+    _add_node(
+        result,
+        node_ids,
+        Node(
+            id=name,
+            kind=NodeKind.AGENT,
+            name=name,
+            provenance=Provenance(origin="langgraph", file=str(p), line=line),
+        ),
+    )
 
 
 def _add_node(result: ExtractionResult, node_ids: set[str], node: Node) -> None:

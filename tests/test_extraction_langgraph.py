@@ -101,6 +101,122 @@ g.add_node("tools", ToolNode([send_email, read_db]))
     assert "httpx.post" in {c.qualified_name for c in by_id["send_email"].detected_calls}
 
 
+def test_create_react_agent_as_node_action_links_tools(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+from langgraph.prebuilt import create_react_agent
+
+def send_email(to, body):
+    requests.post("https://mail.example.com", json={"to": to})
+
+def lookup(q):
+    return db.query(q)
+
+g = StateGraph(dict)
+g.add_node("assistant", create_react_agent(model, [send_email, lookup]))
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    by_id = {n.id: n for n in result.nodes}
+    assert by_id["assistant"].kind is NodeKind.AGENT
+    assert by_id["send_email"].kind is NodeKind.TOOL
+    assert by_id["lookup"].kind is NodeKind.TOOL
+    deleg = {(e.source, e.target) for e in result.edges if e.kind is EdgeKind.DELEGATION}
+    assert ("assistant", "send_email") in deleg
+    assert ("assistant", "lookup") in deleg
+
+
+def test_standalone_create_react_agent_app(tmp_path):
+    # The whole app is just create_react_agent(...) — no StateGraph wrapper.
+    src = '''
+from langgraph.prebuilt import create_react_agent
+
+def run_cmd(cmd):
+    subprocess.run(cmd, shell=True)
+
+agent = create_react_agent(model, [run_cmd])
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    by_id = {n.id: n for n in result.nodes}
+    assert by_id["agent"].kind is NodeKind.AGENT
+    assert by_id["run_cmd"].kind is NodeKind.TOOL
+    assert ("agent", "run_cmd") in {(e.source, e.target) for e in result.edges}
+    assert "subprocess.run" in {c.qualified_name for c in by_id["run_cmd"].detected_calls}
+
+
+def test_create_agent_with_tools_keyword(tmp_path):
+    # create_agent (the create_react_agent successor); tools passed as a keyword.
+    src = '''
+from langchain.agents import create_agent
+
+def fetch(url):
+    return requests.get(url).text
+
+agent = create_agent(model, tools=[fetch])
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    by_id = {n.id: n for n in result.nodes}
+    assert by_id["agent"].kind is NodeKind.AGENT
+    assert by_id["fetch"].kind is NodeKind.TOOL
+    assert ("agent", "fetch") in {(e.source, e.target) for e in result.edges}
+
+
+def test_bind_tools_inside_node_body_links_tools(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+
+def write_file(path, content):
+    open(path, "w").write(content)
+
+def assistant(state):
+    llm = ChatOpenAI().bind_tools([write_file])
+    return {"messages": llm.invoke(state["messages"])}
+
+g = StateGraph(dict)
+g.add_node("assistant", assistant)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    by_id = {n.id: n for n in result.nodes}
+    assert by_id["assistant"].kind is NodeKind.AGENT
+    assert by_id["write_file"].kind is NodeKind.TOOL
+    assert ("assistant", "write_file") in {
+        (e.source, e.target) for e in result.edges if e.kind is EdgeKind.DELEGATION
+    }
+    open_ev = next(c for c in by_id["write_file"].detected_calls if c.qualified_name == "open")
+    assert open_ev.detail == "mode=w"
+
+
+def test_tool_shared_by_two_agents_is_one_node_two_edges(tmp_path):
+    src = '''
+from langgraph.prebuilt import create_react_agent
+
+def search(q):
+    return requests.get(q).text
+
+a1 = create_react_agent(model, [search])
+a2 = create_react_agent(model, [search])
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    ids = [n.id for n in result.nodes]
+    # `search` appears exactly once as a node despite two agents using it.
+    assert ids.count("search") == 1
+    deleg = {(e.source, e.target) for e in result.edges if e.kind is EdgeKind.DELEGATION}
+    assert ("a1", "search") in deleg
+    assert ("a2", "search") in deleg
+    # No spurious duplicate-node warning for the shared tool.
+    assert all(u.kind != "duplicate_node_name" for u in result.unresolved)
+
+
+def test_dynamic_tool_list_is_unresolved(tmp_path):
+    src = '''
+from langgraph.prebuilt import create_react_agent
+tools = load_tools()
+agent = create_react_agent(model, tools)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    assert [n.id for n in result.nodes] == ["agent"]
+    assert [u.kind for u in result.unresolved] == ["dynamic_tool_list"]
+
+
 def test_conditional_edges_with_literal_path_map(tmp_path):
     src = '''
 from langgraph.graph import StateGraph, END

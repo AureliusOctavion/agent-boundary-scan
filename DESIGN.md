@@ -166,8 +166,12 @@ flowchart LR
 ```
 
 - **Extraction**: parses MCP manifests (JSON tool schemas) and LangGraph Python source (AST-walked
-  for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges`/`ToolNode` calls, since these are
-  explicit, statically-visible graph-construction calls) into a normalized IR of nodes and edges.
+  for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
+  tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
+  `llm.bind_tools(...)` — that link an agent to its tools) into a normalized IR of nodes and edges.
+  Agent tool-wiring is covered beyond the explicit `ToolNode` form because `create_react_agent` /
+  `create_agent` / `bind_tools` is the mainstream way real LangGraph apps bind tools; missing it
+  would blind the analyzer to the common case (see §7).
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
   category, and confidence.
 - **Graph construction**: builds a `networkx.DiGraph` — nodes carry classification metadata, edges
@@ -244,6 +248,14 @@ one, not just as a report generator):
 - Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is out of
   scope for v1 and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
   receiving side.
+- **No interprocedural analysis (tracked for v1.1).** The LangGraph parser scans a node/tool
+  function's own body but does not follow calls into local helper functions. A dangerous operation
+  factored into a helper (e.g. a node calling `_do_write(...)` where `_do_write` calls
+  `open(..., "w")`) is currently under-reported. Planned v1.1 remediation: bounded, module-local,
+  cycle-guarded call-graph expansion. This cannot be fully closed — calls into imported/third-party
+  code and dynamic dispatch remain outside static reach — but it raises the ceiling on the common
+  factored-code case. The tool-wiring idioms (`ToolNode`, `create_react_agent`, `create_agent`,
+  `bind_tools`) that were the other major LangGraph coverage gap are handled as of Phase 2.
 
 ## 8. Output formats
 
