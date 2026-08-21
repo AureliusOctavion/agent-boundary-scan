@@ -195,12 +195,10 @@ def _handle_add_node(
         _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno)
         return
 
-    # Plain function action: record its calls, and follow any bind_tools it performs.
-    detected: list[CallEvidence] = []
+    # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     fn_name = _action_funcname(action)
     funcdef = funcdefs.get(fn_name) if fn_name else None
-    if funcdef is not None:
-        detected = _scan_calls(funcdef)
+    detected, has_rejection, has_allowlist = _scan_body(funcdef)
     _add_node(
         result,
         node_ids,
@@ -210,6 +208,8 @@ def _handle_add_node(
             name=name,
             provenance=Provenance(origin="langgraph", file=str(p), line=call.lineno),
             detected_calls=detected,
+            has_rejection=has_rejection,
+            has_allowlist_check=has_allowlist,
         ),
     )
     if funcdef is not None:
@@ -320,7 +320,7 @@ def _ensure_tool_node(
     if tool_name in node_ids:
         return
     funcdef = funcdefs.get(tool_name)
-    detected = _scan_calls(funcdef) if funcdef is not None else []
+    detected, has_rejection, has_allowlist = _scan_body(funcdef)
     node_ids.add(tool_name)
     result.nodes.append(
         Node(
@@ -329,6 +329,8 @@ def _ensure_tool_node(
             name=tool_name,
             provenance=Provenance(origin="langgraph", file=str(p), line=line),
             detected_calls=detected,
+            has_rejection=has_rejection,
+            has_allowlist_check=has_allowlist,
         )
     )
 
@@ -376,6 +378,30 @@ def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path)
 
 
 # --------------------------------------------------------------------------- call scanning
+
+
+def _scan_body(
+    funcdef: ast.FunctionDef | ast.AsyncFunctionDef | None,
+) -> tuple[list[CallEvidence], bool, bool]:
+    """Scan a function body for (calls, has_rejection, has_allowlist_check).
+
+    A missing funcdef (unresolved/imported action) yields empty/False signals. `has_rejection`
+    marks a raise/assert; `has_allowlist_check` marks an in/not-in membership comparison. Together
+    with recognized validation calls these drive trust-boundary detection (DESIGN.md §3).
+    """
+    if funcdef is None:
+        return [], False, False
+    calls = _scan_calls(funcdef)
+    has_rejection = False
+    has_allowlist_check = False
+    for node in ast.walk(funcdef):
+        if isinstance(node, (ast.Raise, ast.Assert)):
+            has_rejection = True
+        elif isinstance(node, ast.Compare) and any(
+            isinstance(op, (ast.In, ast.NotIn)) for op in node.ops
+        ):
+            has_allowlist_check = True
+    return calls, has_rejection, has_allowlist_check
 
 
 def _scan_calls(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> list[CallEvidence]:

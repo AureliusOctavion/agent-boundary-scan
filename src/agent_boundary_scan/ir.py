@@ -92,6 +92,11 @@ class Node(BaseModel):
     input_schema: dict[str, Any] | None = None
     output_schema: dict[str, Any] | None = None
     detected_calls: list[CallEvidence] = Field(default_factory=list)
+    # Boundary signals (LangGraph only; MCP nodes have no body to inspect). `has_rejection` = a
+    # raise/assert in the body (a "stop on invalid" path); `has_allowlist_check` = an in/not-in
+    # membership comparison. Consumed by trust-boundary detection (DESIGN.md §3).
+    has_rejection: bool = False
+    has_allowlist_check: bool = False
 
     # --- classification result (Phase 3; left unset by extraction) ---
     # `capabilities` is a set (a single function can do several dangerous things, e.g. read a secret

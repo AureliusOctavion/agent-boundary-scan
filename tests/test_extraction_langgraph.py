@@ -264,6 +264,32 @@ g.add_node(name, a)
     assert [u.kind for u in result.unresolved] == ["dynamic_node_name"]
 
 
+def test_boundary_signals_captured(tmp_path):
+    src = '''
+from langgraph.graph import StateGraph
+
+def gate(state):
+    cmd = state["cmd"]
+    if cmd not in ALLOWED_COMMANDS:
+        raise ValueError("blocked")
+    return state
+
+def passthrough(state):
+    return {"cleaned": state["text"].strip()}
+
+g = StateGraph(dict)
+g.add_node("gate", gate)
+g.add_node("passthrough", passthrough)
+'''
+    result = parse_langgraph_source(_write(tmp_path, src))
+    by_id = {n.id: n for n in result.nodes}
+    assert by_id["gate"].has_rejection is True
+    assert by_id["gate"].has_allowlist_check is True
+    # A sanitizer that only transforms has neither signal.
+    assert by_id["passthrough"].has_rejection is False
+    assert by_id["passthrough"].has_allowlist_check is False
+
+
 def test_no_stategraph_yields_empty_result(tmp_path):
     src = "x = 1\ndef f():\n    return 2\n"
     result = parse_langgraph_source(_write(tmp_path, src))
