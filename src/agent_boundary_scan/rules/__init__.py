@@ -10,6 +10,7 @@ from agent_boundary_scan.rules.boundaries import (
     classify_boundary,
     detect_boundaries,
 )
+from agent_boundary_scan.rules.engine import Finding, run_rules
 from agent_boundary_scan.rules.taint import TaintAnalysis, TaintPath, enumerate_taint_paths
 
 __all__ = [
@@ -19,4 +20,6 @@ __all__ = [
     "TaintAnalysis",
     "TaintPath",
     "enumerate_taint_paths",
+    "Finding",
+    "run_rules",
 ]

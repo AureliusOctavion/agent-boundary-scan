@@ -58,6 +58,13 @@ class EdgeKind(StrEnum):
     DELEGATION = "DELEGATION"
 
 
+class Severity(StrEnum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
 class Provenance(BaseModel):
     """Where a node/edge was extracted from, for traceable reporting (SARIF needs a location)."""
 

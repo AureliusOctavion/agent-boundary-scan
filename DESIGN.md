@@ -248,6 +248,19 @@ one, not just as a report generator):
 - Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is out of
   scope for v1 and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
   receiving side.
+- **Rule 3 (cyclic delegation) excludes agent<->tool ReAct loops (can under-flag).** A normal ReAct
+  agent is an `agent -> tools -> agent` cycle; flagging every cycle would fire on nearly every real
+  LangGraph app. So cycle detection runs on the AGENT-node subgraph with tool-executor nodes (agents
+  that delegate to TOOL nodes) removed, catching agent-to-agent delegation cycles. The trade is that
+  a genuine cycle passing through an agent that also wraps tools is missed — the one place v1
+  deliberately favors fewer false positives over the usual false-negative-aversion, because cycles
+  are inherently ambiguous.
+- **Rule 4 (guardrail-only) is detected structurally, not by reading prompts.** The tool does not
+  model prompt text, so it cannot literally see "the prompt says don't do X." It detects the pattern
+  as: an unmitigated path whose only intermediate control is a node that *looks like* a guard (a
+  guard/filter/moderation/policy/check name, or a sanitizer-only body) but is not a real §3 boundary.
+  This catches the common "moderation node that just asks the LLM if the content is safe" case, but
+  will not flag a bypassable control that carries no such structural signal.
 - **MCP co-reachability is an assumption (can over-flag).** Because an MCP manifest has no edges,
   the analyzer synthesizes one implicit client node connected to every tool (Phase 3 decision A),
   modeling that all of a server's tools are exposed to one agent session. If in reality a deployment
