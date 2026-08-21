@@ -248,6 +248,18 @@ one, not just as a report generator):
 - Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is out of
   scope for v1 and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
   receiving side.
+- **MCP co-reachability is an assumption (can over-flag).** Because an MCP manifest has no edges,
+  the analyzer synthesizes one implicit client node connected to every tool (Phase 3 decision A),
+  modeling that all of a server's tools are exposed to one agent session. If in reality a deployment
+  only exposes a subset of tools to a given agent, this can report a source→sink path that isn't
+  actually reachable — a false positive. This is the conservative direction (a security tool should
+  err toward flagging), and it is surfaced as an assumption in the report.
+- **Per-node confidence is a single value even for multi-capability nodes (v1 simplification).** A
+  node classified with a HIGH-confidence capability (e.g. `subprocess.run` → CODE_EXEC) and, on the
+  same node, a keyword-only LOW-confidence capability is reported at the node's best tier (HIGH). A
+  path that uses the weaker capability as its sink is therefore scored slightly more confidently than
+  ideal. A per-capability confidence model would remove this but deviates from the §6 design; it is
+  logged as possible future refinement.
 - **No interprocedural analysis (tracked for v1.1).** The LangGraph parser scans a node/tool
   function's own body but does not follow calls into local helper functions. A dangerous operation
   factored into a helper (e.g. a node calling `_do_write(...)` where `_do_write` calls

@@ -94,9 +94,15 @@ class Node(BaseModel):
     detected_calls: list[CallEvidence] = Field(default_factory=list)
 
     # --- classification result (Phase 3; left unset by extraction) ---
-    capability: Capability | None = None
+    # `capabilities` is a set (a single function can do several dangerous things, e.g. read a secret
+    # AND post it — the lethal-trifecta rule needs all of them). Empty means "not yet classified";
+    # after classification every node has at least READ_ONLY_QUERY. `confidence` is one value per
+    # node = the best evidence tier that classified it (DESIGN.md §6). `classification_evidence`
+    # holds short human-readable reasons ("call:subprocess.run -> CODE_EXEC") for explainability.
+    capabilities: list[Capability] = Field(default_factory=list)
     source_category: SourceCategory | None = None
     confidence: Confidence | None = None
+    classification_evidence: list[str] = Field(default_factory=list)
 
 
 class Edge(BaseModel):

@@ -40,7 +40,7 @@ def test_parses_tools_object_shape(tmp_path):
     assert run_shell.mcp_annotations == {"destructiveHint": True, "openWorldHint": True}
     assert run_shell.input_schema is not None
     # No capability is assigned during extraction — that is Phase 3's job.
-    assert run_shell.capability is None
+    assert run_shell.capabilities == []
     assert run_shell.source_category is None
 
 

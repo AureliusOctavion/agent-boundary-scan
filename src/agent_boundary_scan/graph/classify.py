@@ -1,7 +1,294 @@
-"""Capability and source classification (Phase 3).
+"""Capability and source classification.
 
-Assigns each node a capability (CODE_EXEC, FILE_WRITE, FILE_READ, NETWORK_EGRESS,
-CREDENTIAL_ACCESS, AGENT_DELEGATION, READ_ONLY_QUERY) and a source category
-(UNTRUSTED_EXTERNAL, USER_INPUT, TRUSTED_INTERNAL), plus a confidence level derived from
-the signal hierarchy in DESIGN.md §2c (HIGH=AST, MEDIUM=MCP hint, LOW=keyword heuristic).
+Turns the raw evidence extraction collected (call signatures, MCP annotation hints, and the
+node's name/description) into the taxonomy of DESIGN.md §2, following the signal hierarchy of
+§2c:
+
+    HIGH   - AST-detected calls in a resolved function body (ground truth from code)
+    MEDIUM - MCP annotation hints (server-supplied claims; untrusted per the MCP spec)
+    LOW    - name/description keyword heuristics (least reliable, always surfaced as such)
+
+Design notes:
+  - `capabilities` is a SET: one function can hold several (e.g. read a secret AND make a network
+    call). Every classified node gets at least READ_ONLY_QUERY as a floor.
+  - `confidence` is ONE value per node = the best evidence tier that classified it (§6). A node with
+    a HIGH capability and a keyword-only LOW capability reports HIGH; that is a documented v1
+    simplification (§7), not a per-capability confidence model.
+  - The heuristic tables below are intentionally kept as readable data, not buried in code, because
+    DESIGN.md §7 requires the false-negative surface of these heuristics to be auditable. They will
+    both under- and over-classify; that is expected and the reason confidence is reported alongside.
 """
+
+from __future__ import annotations
+
+import re
+
+from agent_boundary_scan.ir import (
+    CallEvidence,
+    Capability,
+    Confidence,
+    Node,
+    SourceCategory,
+)
+
+_TIER_ORDER = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
+
+
+def _stronger(a: Confidence, b: Confidence) -> Confidence:
+    return a if _TIER_ORDER[a] >= _TIER_ORDER[b] else b
+
+
+# --------------------------------------------------------------------------- HIGH: call signatures
+
+# Matched by prefix against a call's qualified name (e.g. "subprocess.run" ~ "subprocess.").
+_CALL_PREFIX_CAPABILITY: list[tuple[tuple[str, ...], Capability]] = [
+    (
+        ("subprocess.", "os.system", "os.popen", "os.spawn", "pty.spawn", "commands."),
+        Capability.CODE_EXEC,
+    ),
+    (("shutil.rmtree", "shutil.move", "shutil.copy", "os.remove", "os.unlink", "os.rename",
+      "os.rmdir", "os.mkdir", "os.makedirs"), Capability.FILE_WRITE),
+    (("requests.", "httpx.", "urllib.request.", "http.client.", "aiohttp.", "socket.",
+      "smtplib.", "ftplib.", "boto3.client", "boto3.resource"), Capability.NETWORK_EGRESS),
+    (("os.getenv", "os.environ.get", "keyring.", "dotenv."), Capability.CREDENTIAL_ACCESS),
+]
+
+# Matched by exact bare-builtin name.
+_CALL_EXACT_CAPABILITY: dict[str, Capability] = {
+    "eval": Capability.CODE_EXEC,
+    "exec": Capability.CODE_EXEC,
+    "compile": Capability.CODE_EXEC,
+}
+
+# Matched by suffix (bound-method calls whose receiver we can't resolve, e.g. `p.write_text(...)`).
+_CALL_SUFFIX_CAPABILITY: list[tuple[tuple[str, ...], Capability]] = [
+    ((".write_text", ".write_bytes", ".writelines"), Capability.FILE_WRITE),
+    ((".read_text", ".read_bytes"), Capability.FILE_READ),
+]
+
+# Call prefixes that indicate the node pulls in externally-controlled data (a taint source).
+_CALL_PREFIX_SOURCE: list[tuple[tuple[str, ...], SourceCategory]] = [
+    (("requests.get", "httpx.get", "urllib.request.urlopen", "requests.request",
+      "feedparser.", "bs4.", "BeautifulSoup"), SourceCategory.UNTRUSTED_EXTERNAL),
+]
+
+_WRITE_MODES = ("w", "a", "x", "+")
+
+
+def _capabilities_from_calls(calls: list[CallEvidence]) -> list[tuple[Capability, str]]:
+    out: list[tuple[Capability, str]] = []
+    for call in calls:
+        name = call.qualified_name
+        if name == "open":
+            # open() is FILE_WRITE only when the resolved mode is a write mode; else FILE_READ.
+            mode = (call.detail or "").removeprefix("mode=")
+            if any(m in mode for m in _WRITE_MODES):
+                out.append((Capability.FILE_WRITE, f"call:open({call.detail}) -> FILE_WRITE"))
+            else:
+                out.append((Capability.FILE_READ, "call:open(read) -> FILE_READ"))
+            continue
+        if name in _CALL_EXACT_CAPABILITY:
+            cap = _CALL_EXACT_CAPABILITY[name]
+            out.append((cap, f"call:{name} -> {cap.value}"))
+            continue
+        matched = False
+        for prefixes, cap in _CALL_PREFIX_CAPABILITY:
+            if name.startswith(prefixes):
+                out.append((cap, f"call:{name} -> {cap.value}"))
+                matched = True
+                break
+        if matched:
+            continue
+        for suffixes, cap in _CALL_SUFFIX_CAPABILITY:
+            if name.endswith(suffixes):
+                out.append((cap, f"call:{name} -> {cap.value}"))
+                break
+    return out
+
+
+def _source_from_calls(calls: list[CallEvidence]) -> tuple[SourceCategory, str] | None:
+    for call in calls:
+        for prefixes, src in _CALL_PREFIX_SOURCE:
+            if call.qualified_name.startswith(prefixes):
+                return src, f"call:{call.qualified_name} -> {src.value}"
+    return None
+
+
+# --------------------------------------------------------------------------- MEDIUM: MCP hints
+
+
+def _capabilities_from_hints(hints: dict[str, bool]) -> list[tuple[Capability, str]]:
+    out: list[tuple[Capability, str]] = []
+    if hints.get("openWorldHint"):
+        out.append((Capability.NETWORK_EGRESS, "hint:openWorldHint -> NETWORK_EGRESS"))
+    if hints.get("destructiveHint"):
+        out.append((Capability.FILE_WRITE, "hint:destructiveHint -> FILE_WRITE"))
+    if hints.get("readOnlyHint"):
+        out.append((Capability.READ_ONLY_QUERY, "hint:readOnlyHint -> READ_ONLY_QUERY"))
+    return out
+
+
+def _source_from_hints(hints: dict[str, bool]) -> tuple[SourceCategory, str] | None:
+    if hints.get("openWorldHint"):
+        return SourceCategory.UNTRUSTED_EXTERNAL, "hint:openWorldHint -> UNTRUSTED_EXTERNAL"
+    return None
+
+
+# --------------------------------------------------------------------------- LOW: name/description
+
+# Whole-word matches over a TOKENIZED name+description. Tokenization (below) splits snake_case and
+# camelCase into words first, so `\bsend\b` matches `send_email`/`sendEmail` (the dominant naming
+# style) while NOT matching substrings like "put" inside "input" or "sh" inside "publish". Single
+# short/ambiguous tokens (put, sh, run, code, agent) are deliberately omitted to limit false
+# positives — these are LOW-confidence signals and confidence is always reported alongside (§7).
+_CAMEL_SPLIT = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
+def _tokenize(text: str) -> str:
+    """Normalize a name/description to space-separated lowercased word tokens."""
+    spaced = _CAMEL_SPLIT.sub(" ", text).lower()
+    return _NON_ALNUM.sub(" ", spaced).strip()
+
+
+def _words(alternatives: str) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:{alternatives})\b")
+
+
+_KEYWORD_CAPABILITY: list[tuple[re.Pattern[str], Capability]] = [
+    (_words(r"exec|shell|subprocess|command|eval|bash"), Capability.CODE_EXEC),
+    (_words(r"write|delete|remove|update|create|save|modify|drop|overwrite"),
+     Capability.FILE_WRITE),
+    (_words(r"send|email|smtp|webhook|notify|publish|upload|post|http|slack"),
+     Capability.NETWORK_EGRESS),
+    (_words(r"fetch|scrape|browse|crawl|download|url|request"), Capability.NETWORK_EGRESS),
+    (_words(r"key|token|secret|credential|password|auth|apikey"), Capability.CREDENTIAL_ACCESS),
+    (_words(r"delegate|handoff|spawn|route|dispatch"), Capability.AGENT_DELEGATION),
+    (_words(r"read|load|cat|readfile"), Capability.FILE_READ),
+]
+
+_KEYWORD_SOURCE: list[tuple[re.Pattern[str], SourceCategory]] = [
+    (_words(r"user|input|chat|prompt|message|question"), SourceCategory.USER_INPUT),
+    (_words(r"fetch|scrape|browse|crawl|web|url|rag|retrieve|document|search|email|inbox|external|api|response"),
+     SourceCategory.UNTRUSTED_EXTERNAL),
+]
+
+
+def _capabilities_from_text(tokens: str) -> list[tuple[Capability, str]]:
+    out: list[tuple[Capability, str]] = []
+    for pattern, cap in _KEYWORD_CAPABILITY:
+        m = pattern.search(tokens)
+        if m:
+            out.append((cap, f"keyword:'{m.group(0)}' -> {cap.value}"))
+    return out
+
+
+def _source_from_text(tokens: str) -> tuple[SourceCategory, str] | None:
+    # UNTRUSTED_EXTERNAL wins over USER_INPUT if both match (more dangerous).
+    hits: dict[SourceCategory, str] = {}
+    for pattern, src in _KEYWORD_SOURCE:
+        m = pattern.search(tokens)
+        if m and src not in hits:
+            hits[src] = f"keyword:'{m.group(0)}' -> {src.value}"
+    if SourceCategory.UNTRUSTED_EXTERNAL in hits:
+        return SourceCategory.UNTRUSTED_EXTERNAL, hits[SourceCategory.UNTRUSTED_EXTERNAL]
+    if SourceCategory.USER_INPUT in hits:
+        return SourceCategory.USER_INPUT, hits[SourceCategory.USER_INPUT]
+    return None
+
+
+# --------------------------------------------------------------------------- top-level
+
+
+def classify_node(node: Node) -> Node:
+    """Populate node.capabilities / source_category / confidence / classification_evidence in place.
+
+    Returns the same node for convenience. Idempotent-ish: re-running re-derives from the same raw
+    evidence, so it is safe to call more than once.
+    """
+    cap_tier: dict[Capability, Confidence] = {}
+    source: tuple[SourceCategory, Confidence] | None = None
+    evidence: list[str] = []
+
+    def add_cap(cap: Capability, tier: Confidence, why: str) -> None:
+        cap_tier[cap] = _stronger(cap_tier[cap], tier) if cap in cap_tier else tier
+        evidence.append(why)
+
+    def add_source(src: SourceCategory, tier: Confidence, why: str) -> None:
+        nonlocal source
+        if source is None or _TIER_ORDER[tier] > _TIER_ORDER[source[1]]:
+            source = (src, tier)
+            evidence.append(why)
+
+    # HIGH — call evidence
+    for cap, why in _capabilities_from_calls(node.detected_calls):
+        add_cap(cap, Confidence.HIGH, why)
+    call_src = _source_from_calls(node.detected_calls)
+    if call_src:
+        add_source(call_src[0], Confidence.HIGH, call_src[1])
+
+    # MEDIUM — MCP annotation hints
+    for cap, why in _capabilities_from_hints(node.mcp_annotations):
+        add_cap(cap, Confidence.MEDIUM, why)
+    hint_src = _source_from_hints(node.mcp_annotations)
+    if hint_src:
+        add_source(hint_src[0], Confidence.MEDIUM, hint_src[1])
+
+    # LOW — name/description keywords (over tokenized text; see _tokenize)
+    tokens = _tokenize(f"{node.name} {node.description or ''}")
+    for cap, why in _capabilities_from_text(tokens):
+        add_cap(cap, Confidence.LOW, why)
+    text_src = _source_from_text(tokens)
+    if text_src:
+        add_source(text_src[0], Confidence.LOW, text_src[1])
+
+    # Floor: a node with no detected sink capability is a read-only/closed-world lookup.
+    if not cap_tier:
+        cap_tier[Capability.READ_ONLY_QUERY] = Confidence.LOW
+
+    node.capabilities = sorted(cap_tier, key=lambda c: _SEVERITY_ORDER.get(c, 0), reverse=True)
+    node.source_category = source[0] if source else SourceCategory.TRUSTED_INTERNAL
+    node.confidence = _node_confidence(cap_tier, source)
+    node.classification_evidence = evidence
+    return node
+
+
+def _node_confidence(
+    cap_tier: dict[Capability, Confidence],
+    source: tuple[SourceCategory, Confidence] | None,
+) -> Confidence:
+    """Best evidence tier among all signals that classified the node (DESIGN.md §6)."""
+    tiers = list(cap_tier.values())
+    if source is not None:
+        tiers.append(source[1])
+    if not tiers:
+        return Confidence.LOW
+    best = tiers[0]
+    for t in tiers[1:]:
+        best = _stronger(best, t)
+    return best
+
+
+# Ordering only used to present the most dangerous capability first; not a severity score itself.
+_SEVERITY_ORDER = {
+    Capability.CODE_EXEC: 6,
+    Capability.CREDENTIAL_ACCESS: 5,
+    Capability.NETWORK_EGRESS: 4,
+    Capability.FILE_WRITE: 3,
+    Capability.AGENT_DELEGATION: 2,
+    Capability.FILE_READ: 1,
+    Capability.READ_ONLY_QUERY: 0,
+}
+
+
+_NON_SINK = (Capability.READ_ONLY_QUERY, Capability.FILE_READ)
+
+
+def is_sink(node: Node) -> bool:
+    """A node is a privileged sink if it holds any capability beyond read-only/read."""
+    return any(c not in _NON_SINK for c in node.capabilities)
+
+
+def is_source(node: Node) -> bool:
+    """A node is a taint source if it introduces user or externally-controlled data."""
+    return node.source_category in (SourceCategory.UNTRUSTED_EXTERNAL, SourceCategory.USER_INPUT)

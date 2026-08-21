@@ -54,7 +54,7 @@ g.add_edge("act", END)
     assert "subprocess.run" in act_calls
     assert "open" in act_calls
     # Extraction records evidence only — no capability assigned yet.
-    assert act.capability is None
+    assert act.capabilities == []
 
     # open() write mode is captured as literal detail for the classifier.
     open_ev = next(c for c in act.detected_calls if c.qualified_name == "open")
