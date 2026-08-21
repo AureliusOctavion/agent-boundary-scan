@@ -130,11 +130,11 @@ usage/scan error. That makes `scan` usable directly as a CI gate.
 ### Console output
 
 ```
-2 finding(s) across 1 file(s): 1 critical, 1 high
+1 finding(s) across 1 file(s): 1 critical
 
 1. [CRITICAL] confused-deputy  (confidence: high, CWE-441)  confused_deputy_langgraph.py:31
-   Untrusted data from 'fetch_page' can reach privileged sink 'run_command' (CODE_EXEC) with no
-   trust boundary in between. Path: fetch_page -> run_command.
+   Untrusted data (from: fetch_page) can reach privileged sink 'run_command' (CODE_EXEC) with no
+   trust boundary in between. Example path: fetch_page -> run_command.
    path: fetch_page -> run_command
 ```
 
@@ -147,7 +147,7 @@ confidence maps to `properties.precision` (the CodeQL convention).
 {
   "ruleId": "confused-deputy",
   "level": "error",
-  "message": { "text": "Untrusted data from 'fetch_page' can reach privileged sink 'run_command' (CODE_EXEC) ..." },
+  "message": { "text": "Untrusted data (from: fetch_page) can reach privileged sink 'run_command' (CODE_EXEC) ..." },
   "properties": { "security-severity": "9.0", "precision": "high", "cwe": "CWE-441" },
   "locations": [ { "physicalLocation": {
     "artifactLocation": { "uri": "confused_deputy_langgraph.py" },
