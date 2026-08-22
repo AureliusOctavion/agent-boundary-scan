@@ -11,7 +11,7 @@ Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, and **MCP** (both
 bodies). Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: working v1 (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.0** (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem

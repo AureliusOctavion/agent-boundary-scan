@@ -9,7 +9,7 @@ from agent_boundary_scan.cli import app
 
 
 def test_version_is_exposed():
-    assert agent_boundary_scan.__version__ == "0.1.0"
+    assert agent_boundary_scan.__version__ == "1.0.0"
 
 
 def test_cli_app_exists():
