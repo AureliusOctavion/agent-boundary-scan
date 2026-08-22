@@ -23,6 +23,7 @@ VULNERABLE = {
     "guardrail_only_langgraph.py": "guardrail-only",
     "fastmcp_server.py": "confused-deputy",
     "openai_agents_handoff.py": "confused-deputy",
+    "crewai_crew.py": "confused-deputy",
 }
 
 SAFE = [

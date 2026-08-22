@@ -134,6 +134,47 @@ def _source_from_hints(hints: dict[str, bool]) -> tuple[SourceCategory, str] | N
     return None
 
 
+# --------------------------------------------------------------------------- MEDIUM: known tools
+
+# Well-known dangerous tool CLASSES across frameworks (CrewAI crewai_tools, LangChain community).
+# When a tool node's name is exactly one of these, the class name is a reliable capability signal —
+# stronger than a keyword guess (MEDIUM), since the framework ships the implementation.
+_KNOWN_TOOL_CLASS_CAPABILITY: dict[str, Capability] = {
+    "CodeInterpreterTool": Capability.CODE_EXEC,
+    "PythonREPLTool": Capability.CODE_EXEC,
+    "PythonAstREPLTool": Capability.CODE_EXEC,
+    "ShellTool": Capability.CODE_EXEC,
+    "TerminalTool": Capability.CODE_EXEC,
+    "FileWriterTool": Capability.FILE_WRITE,
+    "WriteFileTool": Capability.FILE_WRITE,
+    "FileReadTool": Capability.FILE_READ,
+    "ReadFileTool": Capability.FILE_READ,
+    "DirectoryReadTool": Capability.FILE_READ,
+}
+# Tool classes that fetch external content: both a network egress AND an untrusted source.
+_KNOWN_UNTRUSTED_TOOL_CLASSES: frozenset[str] = frozenset({
+    "ScrapeWebsiteTool", "SeleniumScrapingTool", "FirecrawlScrapeWebsiteTool", "SpiderTool",
+    "WebsiteSearchTool", "SerperDevTool", "BraveSearchTool", "GithubSearchTool",
+    "YoutubeSearchTool",
+})
+
+
+def _capabilities_from_tool_class(name: str) -> list[tuple[Capability, str]]:
+    out: list[tuple[Capability, str]] = []
+    if name in _KNOWN_TOOL_CLASS_CAPABILITY:
+        cap = _KNOWN_TOOL_CLASS_CAPABILITY[name]
+        out.append((cap, f"tool-class:{name} -> {cap.value}"))
+    if name in _KNOWN_UNTRUSTED_TOOL_CLASSES:
+        out.append((Capability.NETWORK_EGRESS, f"tool-class:{name} -> NETWORK_EGRESS"))
+    return out
+
+
+def _source_from_tool_class(name: str) -> tuple[SourceCategory, str] | None:
+    if name in _KNOWN_UNTRUSTED_TOOL_CLASSES:
+        return SourceCategory.UNTRUSTED_EXTERNAL, f"tool-class:{name} -> UNTRUSTED_EXTERNAL"
+    return None
+
+
 # --------------------------------------------------------------------------- LOW: name/description
 
 # Whole-word matches over a TOKENIZED name+description. Tokenization (below) splits snake_case and
@@ -235,6 +276,13 @@ def classify_node(node: Node) -> Node:
     hint_src = _source_from_hints(node.mcp_annotations)
     if hint_src:
         add_source(hint_src[0], Confidence.MEDIUM, hint_src[1])
+
+    # MEDIUM — known dangerous tool classes (by exact node name)
+    for cap, why in _capabilities_from_tool_class(node.name):
+        add_cap(cap, Confidence.MEDIUM, why)
+    class_src = _source_from_tool_class(node.name)
+    if class_src:
+        add_source(class_src[0], Confidence.MEDIUM, class_src[1])
 
     # LOW — name/description keywords (over tokenized text; see _tokenize)
     tokens = _tokenize(f"{node.name} {node.description or ''}")

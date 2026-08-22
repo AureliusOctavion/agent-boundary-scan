@@ -105,6 +105,17 @@ def test_evidence_is_recorded_for_explainability():
     assert any("subprocess.run" in e for e in node.classification_evidence)
 
 
+def test_known_dangerous_tool_class_is_classified():
+    # A built-in tool class name is a MEDIUM-confidence capability signal.
+    code = classify_node(_node(name="CodeInterpreterTool"))
+    assert Capability.CODE_EXEC in code.capabilities
+    assert code.confidence is Confidence.MEDIUM
+
+    scraper = classify_node(_node(name="ScrapeWebsiteTool"))
+    assert Capability.NETWORK_EGRESS in scraper.capabilities
+    assert scraper.source_category is SourceCategory.UNTRUSTED_EXTERNAL
+
+
 def test_snake_case_and_camel_case_names_match_keywords():
     snake = classify_node(_node(name="send_email_report"))
     camel = classify_node(_node(name="sendEmailReport"))

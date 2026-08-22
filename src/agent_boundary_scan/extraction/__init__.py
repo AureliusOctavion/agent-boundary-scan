@@ -4,6 +4,7 @@ Supported inputs (v1): MCP server manifests (mcp.py) and LangGraph Python source
 (langgraph.py). Other frameworks are out of scope for v1 (see DESIGN.md §10).
 """
 
+from agent_boundary_scan.extraction.crewai import parse_crewai_source
 from agent_boundary_scan.extraction.fastmcp import parse_fastmcp_source
 from agent_boundary_scan.extraction.langgraph import parse_langgraph_source
 from agent_boundary_scan.extraction.mcp import parse_mcp_manifest
@@ -15,21 +16,23 @@ __all__ = [
     "parse_langgraph_source",
     "parse_fastmcp_source",
     "parse_openai_agents_source",
+    "parse_crewai_source",
     "parse_python_source",
 ]
 
 
 def parse_python_source(path) -> ExtractionResult:
-    """Parse a `.py` file as LangGraph, FastMCP, and OpenAI Agents, merging the results.
+    """Parse a `.py` file against every supported Python framework, merging the results.
 
-    Each parser returns an empty result on a file that isn't its framework (the OpenAI parser is
-    additionally gated on an `agents` import to avoid mis-parsing CrewAI/Pydantic-AI `Agent(...)`),
+    Each parser returns an empty result on a file that isn't its framework (the OpenAI and CrewAI
+    parsers are gated on their respective imports to avoid mis-parsing each other's `Agent(...)`),
     so this correctly handles any one framework, or (rarely) a file mixing them.
     """
     return _merge(
         parse_langgraph_source(path),
         parse_fastmcp_source(path),
         parse_openai_agents_source(path),
+        parse_crewai_source(path),
     )
 
 

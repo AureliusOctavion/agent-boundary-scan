@@ -6,10 +6,10 @@ exec, file write, credential access, network egress, agent delegation) with no t
 between. It reads an agent/tool graph and reports where the unvalidated paths are, the way a SAST
 tool flags SQL injection before the query ever runs.
 
-Supports **LangGraph**, the **OpenAI Agents SDK**, and **MCP** (both server manifests and **FastMCP**
-`@mcp.tool` server source, the latter giving HIGH-confidence analysis of the real tool bodies).
-Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning, and
-returns a CI-friendly exit code.
+Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, and **MCP** (both server manifests and
+**FastMCP** `@mcp.tool` server source, the latter giving HIGH-confidence analysis of the real tool
+bodies). Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
+and returns a CI-friendly exit code.
 
 > Status: working v1 (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
@@ -36,7 +36,7 @@ before deployment) is the gap this fills.
 flowchart LR
     subgraph Extraction
         A1[LangGraph parser]
-        A2[OpenAI Agents parser]
+        A2[OpenAI Agents / CrewAI parsers]
         A3[FastMCP / MCP manifest parser]
     end
     B[Capability + source<br/>classification]
@@ -74,9 +74,10 @@ flowchart LR
    points). Each node's calls — **including those in local helper functions it calls**
    (interprocedural) — are recorded as evidence. Anything too dynamic to resolve is reported as
    `unresolved` rather than silently dropped.
-2. **Classification** assigns each node capabilities and a source category using a three-tier signal
-   hierarchy: AST-detected calls (HIGH) > MCP annotation hints (MEDIUM) > name/description keywords
-   (LOW). Confidence is reported alongside every finding.
+2. **Classification** assigns each node capabilities and a source category using a signal hierarchy:
+   AST-detected calls (HIGH) > MCP annotation hints / known dangerous tool classes like
+   `CodeInterpreterTool`/`ShellTool` (MEDIUM) > name/description keywords (LOW). Confidence is
+   reported alongside every finding.
 3. **Graph** construction assembles a `networkx` digraph. A flat MCP manifest (no edges) gets a
    synthesized client hub wired to every tool, modeling that one session can call them all.
 4. **Analysis** detects trust boundaries, enumerates source→sink paths that don't cross one, and
@@ -224,7 +225,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
-- **CrewAI, AutoGen, Google ADK, Pydantic AI** extraction, and cross-framework tracing.
+- **AutoGen / ag2, Google ADK, Pydantic AI** extraction, and cross-framework tracing.
+- **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
   MCP-only confidence from MEDIUM to HIGH).
@@ -233,7 +235,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 137 tests
+pytest -q          # 142 tests
 ruff check .       # lint
 ```
 
