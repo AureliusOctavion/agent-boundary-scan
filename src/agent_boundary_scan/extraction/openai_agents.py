@@ -1,0 +1,159 @@
+"""OpenAI Agents SDK parser.
+
+Parses agent graphs built with the OpenAI Agents SDK (`from agents import Agent`) — agents defined
+as `Agent(name=..., tools=[...], handoffs=[...])`, function tools, and agent-to-agent handoffs.
+
+  - `x = Agent(name="X", tools=[fn1, fn2], handoffs=[other_agent, handoff(third)])`
+    -> an AGENT node (id = the variable name), DELEGATION edges to each tool (bodies scanned
+       interprocedurally), and CALL edges to each handoff target agent.
+
+`Agent(...)` is ambiguous — CrewAI and Pydantic-AI reuse the name — so this parser only activates on
+a file that imports from `agents` (the OpenAI SDK), to avoid mis-parsing those frameworks.
+
+NOTE: the AST scan/link helpers are imported from the langgraph module; if a further consumer
+appears they should be lifted into a shared extraction._scan module.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+from agent_boundary_scan.extraction.langgraph import (
+    _add_node,
+    _const_str,
+    _index_funcdefs,
+    _last_name,
+    _link_tools,
+)
+from agent_boundary_scan.ir import (
+    Edge,
+    EdgeKind,
+    ExtractionResult,
+    Node,
+    NodeKind,
+    Provenance,
+    Unresolved,
+)
+
+_ORIGIN = "openai_agents"
+
+
+def parse_openai_agents_source(path: str | Path) -> ExtractionResult:
+    """Parse an OpenAI Agents SDK file. Empty if it isn't one (no `agents` import / no Agent)."""
+    p = Path(path)
+    src = p.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(src, filename=str(p))
+    except SyntaxError as exc:
+        raise ValueError(f"{p}: could not parse Python source: {exc}") from exc
+
+    if not _imports_agents_sdk(tree):
+        return ExtractionResult()
+
+    agent_vars = _find_agent_vars(tree)
+    if not agent_vars:
+        return ExtractionResult()
+
+    funcdefs = _index_funcdefs(tree)
+    result = ExtractionResult()
+    node_ids: set[str] = set()
+
+    for var, call in agent_vars.items():
+        name = _str_kwarg(call, "name") or var
+        _add_node(
+            result,
+            node_ids,
+            Node(
+                id=var,
+                kind=NodeKind.AGENT,
+                name=name,
+                provenance=Provenance(origin=_ORIGIN, file=str(p), line=call.lineno),
+            ),
+        )
+
+    for var, call in agent_vars.items():
+        _link_tools(var, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno)
+        _link_handoffs(var, _kwarg(call, "handoffs"), result, p, call.lineno)
+
+    # Normalize origin on tool nodes (created by the shared linker with a langgraph origin).
+    for node in result.nodes:
+        node.provenance.origin = _ORIGIN
+
+    return result
+
+
+def _imports_agents_sdk(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "agents" or node.module.startswith("agents."):
+                return True
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "agents" or alias.name.startswith("agents."):
+                    return True
+    return False
+
+
+def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
+    out: dict[str, ast.Call] = {}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and _last_name(node.value.func) == "Agent"
+        ):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    out.setdefault(target.id, node.value)
+    return out
+
+
+def _link_handoffs(
+    owner_id: str, expr: ast.expr | None, result: ExtractionResult, p: Path, line: int
+) -> None:
+    """Create agent-to-agent CALL edges for an Agent's handoffs=[...] list."""
+    if expr is None:
+        return
+    if not isinstance(expr, (ast.List, ast.Tuple)):
+        detail = ast.unparse(expr)[:120]
+        result.unresolved.append(
+            Unresolved(kind="dynamic_handoffs", detail=detail, file=str(p), line=line)
+        )
+        return
+    for element in expr.elts:
+        target = _handoff_target(element)
+        if target is None:
+            result.unresolved.append(
+                Unresolved(
+                    kind="dynamic_handoff",
+                    detail=ast.unparse(element)[:120],
+                    file=str(p),
+                    line=line,
+                )
+            )
+            continue
+        result.edges.append(Edge(source=owner_id, target=target, kind=EdgeKind.CALL))
+
+
+def _handoff_target(element: ast.expr) -> str | None:
+    """A handoff target: a bare agent variable, or handoff(agent, ...) wrapping one."""
+    if isinstance(element, ast.Name):
+        return element.id
+    if isinstance(element, ast.Call) and _last_name(element.func) == "handoff" and element.args:
+        first = element.args[0]
+        if isinstance(first, ast.Name):
+            return first.id
+    return None
+
+
+def _kwarg(call: ast.Call, key: str) -> ast.expr | None:
+    for kw in call.keywords:
+        if kw.arg == key:
+            return kw.value
+    return None
+
+
+def _str_kwarg(call: ast.Call, key: str) -> str | None:
+    value = _kwarg(call, key)
+    return _const_str(value) if value is not None else None

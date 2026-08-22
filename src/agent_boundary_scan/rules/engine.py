@@ -159,13 +159,18 @@ def _confused_deputy_and_guardrail(
 
 
 def _best_path_confidence(graph: nx.DiGraph, paths: list) -> Confidence:
-    """Highest (most certain) weakest-link confidence among the paths reaching a sink.
+    """Highest (most certain) confidence among the paths reaching a sink.
 
-    One solid path is enough to confirm the sink is reachable, so take the best path's confidence.
+    A path's confidence is the weaker of its SOURCE and SINK classifications — the two nodes whose
+    classification actually drives the finding. Intermediate routing nodes (agents that just hand
+    off) are left out: their default READ_ONLY classification should not dilute confidence in a
+    HIGH-evidence source->sink. Across paths we take the best, since one solid path confirms reach.
     """
     best: Confidence | None = None
     for tp in paths:
-        conf = min_confidence([get_node(graph, n).confidence for n in tp.path])
+        source_conf = get_node(graph, tp.source_id).confidence
+        sink_conf = get_node(graph, tp.sink_id).confidence
+        conf = min_confidence([source_conf, sink_conf])
         if best is None or confidence_rank(conf) > confidence_rank(best):
             best = conf
     return best if best is not None else Confidence.LOW

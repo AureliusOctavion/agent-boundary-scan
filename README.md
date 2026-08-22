@@ -6,10 +6,10 @@ exec, file write, credential access, network egress, agent delegation) with no t
 between. It reads an agent/tool graph and reports where the unvalidated paths are, the way a SAST
 tool flags SQL injection before the query ever runs.
 
-Supports **MCP** (both server manifests and **FastMCP** `@mcp.tool` server source, the latter giving
-HIGH-confidence analysis of the real tool bodies) and **LangGraph** Python source today. Outputs a
-console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning, and returns a
-CI-friendly exit code.
+Supports **LangGraph**, the **OpenAI Agents SDK**, and **MCP** (both server manifests and **FastMCP**
+`@mcp.tool` server source, the latter giving HIGH-confidence analysis of the real tool bodies).
+Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning, and
+returns a CI-friendly exit code.
 
 > Status: working v1 (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
@@ -62,10 +62,10 @@ flowchart LR
     G --> H1 & H2 & H3
 ```
 
-1. **Extraction** parses MCP manifests, FastMCP server source (`@mcp.tool`), and LangGraph source
-   into a normalized IR of nodes and edges. A `.py` file is parsed as both LangGraph and FastMCP
-   (each ignores files that aren't its framework). For LangGraph it AST-walks graph construction
-   (`StateGraph`, `add_node`, `add_edge`,
+1. **Extraction** parses LangGraph source, OpenAI Agents SDK source, FastMCP server source
+   (`@mcp.tool`), and MCP manifests into a normalized IR of nodes and edges. A `.py` file is parsed
+   against each framework (each ignores files that aren't its own). For LangGraph it AST-walks graph
+   construction (`StateGraph`, `add_node`, `add_edge`,
    `add_conditional_edges`), the four tool-wiring idioms (`ToolNode`, `create_react_agent`,
    `create_agent`, in-body `llm.bind_tools`), and modern multi-agent control flow
    (`Command(goto=...)` and `Send(...)` handoffs, `compile(interrupt_before/after=[...])` pause
@@ -222,7 +222,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
-- **CrewAI, AutoGen, Google ADK, OpenAI Agents SDK** extraction, and cross-framework tracing.
+- **CrewAI, AutoGen, Google ADK, Pydantic AI** extraction, and cross-framework tracing.
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
   MCP-only confidence from MEDIUM to HIGH).
@@ -231,7 +231,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 131 tests
+pytest -q          # 137 tests
 ruff check .       # lint
 ```
 

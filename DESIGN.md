@@ -218,9 +218,13 @@ risk §7 requires surfacing.
 | Guardrail-only boundary present (rule 4) | one tier down from the no-boundary case for that sink, floored at MEDIUM — a prompt-based check helps a little, never enough to fully clear |
 | Cyclic delegation with no immediately reachable dangerous sink, or trifecta-adjacent path touching only `READ_ONLY_QUERY`/`FILE_READ` | LOW |
 
-**Confidence** — the *minimum* confidence (§2c) among all nodes on the path (weakest link):
-`HIGH` if every node's classification came from AST-detected dangerous calls; `MEDIUM` if any node
-relied on an MCP annotation hint; `LOW` if any node relied on keyword heuristics only.
+**Confidence** — the weaker of the **source** and **sink** classifications (§2c) — the two nodes
+whose classification actually drives the finding. Intermediate routing nodes (agents that just hand
+off) are deliberately excluded: their default `READ_ONLY_QUERY` classification should not dilute
+confidence in an otherwise HIGH-evidence source→sink. When a sink is reachable from several sources
+(aggregated per §5), the finding takes the most-confident source's path (one solid path confirms
+reach). So confidence is `HIGH` when both source and sink came from AST-detected calls, dropping to
+`MEDIUM`/`LOW` when either relied on an MCP hint or keyword heuristics.
 
 **How the two axes surface in the integration targets** (so the tool is usable in a pipeline on day
 one, not just as a report generator):

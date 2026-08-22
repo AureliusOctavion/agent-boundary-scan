@@ -55,6 +55,14 @@ def build_graph(result: ExtractionResult) -> nx.DiGraph:
         _ensure_endpoint(graph, edge.target)
         graph.add_edge(edge.source, edge.target, kind=edge.kind)
 
+    # A tool returns its result to the agent that called it: add a data-flow back-edge for each
+    # delegation, so an untrusted tool's output can flow back into the agent and on to a sink tool
+    # (mirrors the MCP hub's bidirectional wiring). Without this, agent->tool-only graphs would only
+    # ever fire the co-occurrence trifecta rule, never a source->sink path through an agent's tools.
+    for source, target, data in list(graph.edges(data=True)):
+        if data.get("kind") is EdgeKind.DELEGATION and not graph.has_edge(target, source):
+            graph.add_edge(target, source, kind=EdgeKind.DATA_FLOW)
+
     return graph
 
 
