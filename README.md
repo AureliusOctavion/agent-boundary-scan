@@ -236,6 +236,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
+- **OpenAI Agents SDK guardrails** — recognize `tool_input_guardrails` / `output_guardrails` hooks
+  as trust boundaries (surfaced by the real-corpus benchmark; see [benchmark/](./benchmark)).
 - **AutoGen / ag2, Google ADK, Pydantic AI** extraction, and cross-framework tracing.
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.

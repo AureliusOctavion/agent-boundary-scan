@@ -45,8 +45,19 @@ def test_parses_tools_object_shape(tmp_path):
 
 
 def test_parses_bare_array_shape(tmp_path):
-    result = parse_mcp_manifest(_write(tmp_path, [{"name": "a"}, {"name": "b"}]))
+    tools = [{"name": "a", "inputSchema": {"type": "object"}}, {"name": "b"}]
+    result = parse_mcp_manifest(_write(tmp_path, tools))
     assert [n.id for n in result.nodes] == ["a", "b"]
+
+
+def test_tool_catalog_without_schemas_is_rejected(tmp_path):
+    # A framework tool CATALOG (name + description, no inputSchema/annotations) is not a manifest.
+    catalog = {"tools": [
+        {"name": "ScrapeTool", "description": "scrape", "env_vars": ["KEY"]},
+        {"name": "ExecTool", "description": "run code", "package_dependencies": ["daytona"]},
+    ]}
+    with pytest.raises(ValueError, match="does not look like an MCP manifest"):
+        parse_mcp_manifest(_write(tmp_path, catalog))
 
 
 def test_only_known_annotation_hints_are_recorded(tmp_path):
@@ -67,14 +78,14 @@ def test_only_known_annotation_hints_are_recorded(tmp_path):
 
 
 def test_tool_missing_name_is_unresolved_not_dropped_silently(tmp_path):
-    manifest = {"tools": [{"description": "no name"}, {"name": "ok"}]}
+    manifest = {"tools": [{"description": "no name"}, {"name": "ok", "inputSchema": {}}]}
     result = parse_mcp_manifest(_write(tmp_path, manifest))
     assert [n.id for n in result.nodes] == ["ok"]
     assert [u.kind for u in result.unresolved] == ["tool_missing_name"]
 
 
 def test_duplicate_tool_name_keeps_first_and_flags(tmp_path):
-    manifest = {"tools": [{"name": "dup"}, {"name": "dup"}]}
+    manifest = {"tools": [{"name": "dup", "inputSchema": {}}, {"name": "dup"}]}
     result = parse_mcp_manifest(_write(tmp_path, manifest))
     assert [n.id for n in result.nodes] == ["dup"]
     assert [u.kind for u in result.unresolved] == ["duplicate_tool_name"]

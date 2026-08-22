@@ -53,6 +53,16 @@ def parse_mcp_manifest(path: str | Path) -> ExtractionResult:
         raise ValueError(f"{p}: invalid JSON: {exc}") from exc
 
     tools = _tool_entries(raw, p)
+    if not _looks_like_mcp_manifest(tools):
+        # A JSON with a `tools` array is not necessarily an MCP manifest — e.g. a framework's tool
+        # *catalog* (name + description + env_vars, no schema). Real MCP tools carry inputSchema (or
+        # annotations) per spec. Reject those so a directory scan skips them instead of inventing a
+        # server that exposes every catalogued tool at once. (Found by the OSS-corpus benchmark.)
+        raise ValueError(
+            f"{p}: has a 'tools' array but no tool declares inputSchema/annotations — "
+            f"does not look like an MCP manifest (a tool catalog?)"
+        )
+
     result = ExtractionResult()
     seen: set[str] = set()
 
@@ -117,3 +127,17 @@ def _tool_entries(raw: object, p: Path) -> list:
 
 def _as_object(value: object) -> dict | None:
     return value if isinstance(value, dict) else None
+
+
+def _looks_like_mcp_manifest(tools: list) -> bool:
+    """An empty list is a (trivially valid) manifest; a non-empty one must carry an MCP signal.
+
+    Real MCP tools declare an `inputSchema` (spec-required) and often `annotations`; framework tool
+    catalogs carry neither. Requiring at least one to be present rejects catalogs without breaking
+    real manifests.
+    """
+    entries = [t for t in tools if isinstance(t, dict)]
+    if not entries:
+        return True
+    return any(isinstance(t.get("inputSchema"), dict) or isinstance(t.get("annotations"), dict)
+               for t in entries)
