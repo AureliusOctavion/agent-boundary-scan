@@ -24,6 +24,7 @@ VULNERABLE = {
     "fastmcp_server.py": "confused-deputy",
     "openai_agents_handoff.py": "confused-deputy",
     "crewai_crew.py": "confused-deputy",
+    "tool_injection_fastmcp.py": "tool-injection",
 }
 
 SAFE = [

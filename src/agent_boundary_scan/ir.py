@@ -85,6 +85,10 @@ class CallEvidence(BaseModel):
     qualified_name: str
     line: int | None = None
     detail: str | None = None
+    # True if this call's arguments include a value derived (unsanitized) from a function
+    # parameter — i.e. the tool's own input flows into this call. Drives intra-tool taint (the
+    # tool-injection rule); only meaningful for calls in a tool's own body (extraction.common).
+    tainted: bool = False
 
 
 class Node(BaseModel):
@@ -117,6 +121,9 @@ class Node(BaseModel):
     source_category: SourceCategory | None = None
     confidence: Confidence | None = None
     classification_evidence: list[str] = Field(default_factory=list)
+    # Dangerous capabilities whose granting call is reached (unsanitized) by this node's own input
+    # parameter — i.e. the tool is directly injectable. Set by classification for TOOL nodes.
+    injectable: list[Capability] = Field(default_factory=list)
 
 
 class Edge(BaseModel):

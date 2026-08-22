@@ -34,6 +34,7 @@ from agent_boundary_scan.ir import (
 )
 from agent_boundary_scan.rules.boundaries import BoundaryInfo
 from agent_boundary_scan.rules.scoring import (
+    CWE_BY_INJECTION_SINK,
     CWE_BY_RULE,
     confidence_rank,
     guardrail_severity,
@@ -86,6 +87,7 @@ def run_rules(
     findings += _confused_deputy_and_guardrail(graph, taint, boundaries)
     findings += _lethal_trifecta(graph)
     findings += _cyclic_delegation(graph)
+    findings += _tool_injection(graph, boundaries)
     findings.sort(
         key=lambda f: (-severity_rank(f.severity), -confidence_rank(f.confidence), f.rule_id)
     )
@@ -284,6 +286,49 @@ def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
                 ),
                 nodes_involved=list(cycle),
                 evidence=_nodes_evidence(graph, cycle),
+                file=file,
+                line=line,
+            )
+        )
+    return findings
+
+
+# --------------------------------------------------------------------------- rule 5: tool-injection
+
+
+def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> list[Finding]:
+    """A tool whose own input flows (unsanitized) to a dangerous sink — directly injectable.
+
+    This is intra-tool value-level taint (the VIPER-MCP axis), complementary to the graph-reach
+    rules: it flags a classic injection bug in the tool's implementation (command injection, SSRF,
+    unsafe file write) independent of whether untrusted data reaches it across the graph. A tool
+    that validates its input (a trust boundary) is not treated as injectable.
+    """
+    findings: list[Finding] = []
+    for node_id in graph.nodes:
+        if node_id in boundaries:
+            continue
+        node = get_node(graph, node_id)
+        if not node.injectable:
+            continue
+        worst = node.injectable[0]  # sorted most-dangerous first
+        file, line = _loc(graph, node_id)
+        caps = ", ".join(node.injectable)
+        findings.append(
+            Finding(
+                rule_id="tool-injection",
+                title="Tool input flows unsanitized to a dangerous sink (directly injectable)",
+                severity=sink_severity(node.injectable),
+                confidence=Confidence.HIGH,  # value-level flow observed in the tool body
+                cwe=CWE_BY_INJECTION_SINK.get(worst, CWE_BY_RULE["tool-injection"]),
+                message=(
+                    f"Tool '{node.name}' passes its own input to a dangerous sink ({caps}) without "
+                    f"validation — an attacker-controllable argument (prompt injection) can inject "
+                    f"into it directly, independent of the surrounding graph."
+                ),
+                sink_id=node_id,
+                nodes_involved=[node_id],
+                evidence=_nodes_evidence(graph, [node_id]),
                 file=file,
                 line=line,
             )

@@ -195,6 +195,35 @@ flowchart LR
 | 2 | **Lethal trifecta configuration** | A single agent/reachable subgraph simultaneously has: access to a `CREDENTIAL_ACCESS`-or-sensitive-`READ`-capability node, a reachable `UNTRUSTED_EXTERNAL` source, and a reachable `NETWORK_EGRESS` sink | Willison's lethal trifecta (private data + untrusted content + external communication); this is a co-occurrence check over the reachable subgraph, not a path check — it flags the *configuration* even before a concrete exploit path is confirmed |
 | 3 | **Cyclic delegation** | A cycle exists in the `AGENT_DELEGATION` subgraph (A→B→...→A) | pajaMAS's MAS-hijacking findings and the "toxic agent flow" framing (arXiv 2506.23260) show that individually-authorized hops can compose into an unauthorized outcome; a delegation cycle is the concrete mechanism for re-entering a privileged path and bypassing per-hop limits. "Capability Gates Are Not Authorization" (2606.28679) is the direct argument for why gating each hop isn't enough on its own |
 | 4 | **Guardrail-only enforcement** | The only node between a source and sink that looks like a control is classified as a prompt-based instruction, not a §3 boundary | PFI's core thesis: prompt-based instructions are not a systems-security control; MCP spec language that annotation hints are claims to verify, not approval gates, reinforces treating any purely-prompt "check" as non-mitigating |
+| 5 | **Tool injection** | A TOOL node's own input parameter flows (unsanitized) to a dangerous sink within its body — intra-tool value-level taint | The other axis of agent security (see §5a): a classic injection bug in the tool implementation, independent of the graph. Validated by VIPER-MCP (arXiv 2605.21392), which found 106 zero-day CVEs across ~40k MCP servers with this analysis. Per-capability CWE: CODE_EXEC→CWE-78, NETWORK_EGRESS→CWE-918 (SSRF), FILE_WRITE→CWE-22 |
+
+### 5a. Why two axes — and why the inter-node dataflow is reachability, not value-tracking
+
+There are two independent questions in agent security, and the published static-analysis literature
+separates them the same way:
+
+- **Cross-agent reachability** (rules 1–4): *can* untrusted data reach a privileged sink across the
+  agent graph? The definitive framing is **AgentFlow** (arXiv 2607.01640, "the first static analysis
+  framework" for agent programs, covering the same frameworks we do). It deliberately **treats the
+  LLM as a taint-propagating conduit and models dataflow as reachability over an over-approximating
+  graph, not fine-grained value-level analysis.** This is the correct model, not a shortcut: between
+  nodes, data flows through the model's context, and the confused-deputy threat *assumes* the LLM
+  will carry poisoned content forward (that is what prompt injection does). "The value provably does
+  not flow" is almost never a safe conclusion at the graph level — which is exactly why runtime
+  defenses (PFI, MiniScope, CaMeL) exist. Full inter-node value-level dataflow is therefore
+  deliberately **not** attempted: it would add false negatives (the unacceptable failure mode) for
+  no real precision gain.
+- **Intra-tool injectability** (rule 5): does a single tool's *own* declared input flow to a
+  dangerous sink inside its implementation? This is classic, tractable value-level taint (VIPER-MCP),
+  applied only within a TOOL body — no LLM conduit involved, so no false-negative risk. It is
+  **additive** (a distinct finding, never used to suppress a reachability finding), and only fires
+  for TOOL nodes, whose parameters are the LLM-provided arguments (AGENT nodes take the graph `state`
+  and are covered by the reachability rules). Sanitizers (`shlex.quote`, `int()`, …) and constant
+  arguments neutralize taint; the sanitizer set is kept short so the tool under-sanitizes toward
+  flagging (a false positive, the safe direction) rather than missing a real injection.
+
+`agent-boundary-scan` runs both axes; AgentFlow does the first, VIPER-MCP the second — combining them
+in one tool is the distinguishing position.
 
 CWE mapping is informal, per the spec's own instruction — LLM-specific agent patterns don't have
 precise CWE numbers yet. Rules 1 and 3 map cleanly to **CWE-441**. Rules 2 and 4 don't have a

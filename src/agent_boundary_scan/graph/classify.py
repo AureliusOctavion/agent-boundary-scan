@@ -28,6 +28,7 @@ from agent_boundary_scan.ir import (
     Capability,
     Confidence,
     Node,
+    NodeKind,
     SourceCategory,
 )
 
@@ -300,7 +301,35 @@ def classify_node(node: Node) -> Node:
     node.source_category = source[0] if source else SourceCategory.TRUSTED_INTERNAL
     node.confidence = _node_confidence(cap_tier, source)
     node.classification_evidence = evidence
+    node.injectable = _injectable_capabilities(node)
     return node
+
+
+# Dangerous sink capabilities that a tool's own input reaching them constitutes an injection.
+_INJECTION_SINKS = (
+    Capability.CODE_EXEC,
+    Capability.FILE_WRITE,
+    Capability.NETWORK_EGRESS,
+    Capability.CREDENTIAL_ACCESS,
+)
+
+
+def _injectable_capabilities(node: Node) -> list[Capability]:
+    """Dangerous capabilities granted by a call that is tainted by the node's own parameter.
+
+    Only meaningful for TOOL nodes, whose parameters are the LLM-provided tool arguments. AGENT
+    nodes take the graph `state` as their parameter, which the graph-level rules already reason
+    over, so they are excluded to avoid conflating the two analyses.
+    """
+    if node.kind is not NodeKind.TOOL:
+        return []
+    tainted_calls = [call for call in node.detected_calls if call.tainted]
+    caps = {cap for cap, _ in _capabilities_from_calls(tainted_calls)}
+    return sorted(
+        (cap for cap in caps if cap in _INJECTION_SINKS),
+        key=lambda c: _SEVERITY_ORDER.get(c, 0),
+        reverse=True,
+    )
 
 
 def _node_confidence(

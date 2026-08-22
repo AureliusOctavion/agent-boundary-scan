@@ -37,6 +37,15 @@ CWE_BY_RULE: dict[str, str] = {
     "cyclic-delegation": "CWE-441",
     "lethal-trifecta": "CWE-668",
     "guardrail-only": "CWE-863",
+    "tool-injection": "CWE-77",  # improper neutralization; refined per-capability below
+}
+
+# tool-injection CWE by the injected sink capability (command injection / SSRF / path write).
+CWE_BY_INJECTION_SINK: dict[Capability, str] = {
+    Capability.CODE_EXEC: "CWE-78",  # OS command injection
+    Capability.NETWORK_EGRESS: "CWE-918",  # server-side request forgery
+    Capability.FILE_WRITE: "CWE-22",  # path traversal / unsafe file write
+    Capability.CREDENTIAL_ACCESS: "CWE-200",  # exposure of sensitive information
 }
 
 

@@ -81,7 +81,7 @@ flowchart LR
 3. **Graph** construction assembles a `networkx` digraph. A flat MCP manifest (no edges) gets a
    synthesized client hub wired to every tool, modeling that one session can call them all.
 4. **Analysis** detects trust boundaries, enumerates source→sink paths that don't cross one, and
-   applies four rules.
+   applies five rules (four graph-reachability + intra-tool value taint).
 5. **Reporting** renders findings as console / JSON / SARIF and sets the exit code.
 
 ## What it detects
@@ -92,6 +92,12 @@ flowchart LR
 | **lethal-trifecta** | One subgraph with untrusted input **+** private data **+** external egress ([Willison](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)) | CWE-668 |
 | **cyclic-delegation** | An agent-to-agent delegation cycle that can bypass per-hop capability limits | CWE-441 |
 | **guardrail-only** | A path whose only control is a prompt-based/sanitizer guard, not a structural boundary | CWE-863 |
+| **tool-injection** | A tool whose own input flows unsanitized to a dangerous sink (intra-tool value taint) | CWE-78 / 918 / 22 |
+
+Rules 1–4 are **cross-agent reachability** (can untrusted data *reach* a sink across the graph);
+rule 5 is **intra-tool value taint** (is a single tool's own input passed to a dangerous sink — a
+classic injection bug). See [DESIGN.md §5a](./DESIGN.md) for why the inter-node analysis is
+reachability rather than value-tracking, grounded in the AgentFlow / VIPER-MCP literature.
 
 **Capabilities:** `CODE_EXEC`, `FILE_WRITE`, `FILE_READ`, `NETWORK_EGRESS`, `CREDENTIAL_ACCESS`,
 `AGENT_DELEGATION`, `READ_ONLY_QUERY`. **Sources:** `UNTRUSTED_EXTERNAL`, `USER_INPUT`,
@@ -209,9 +215,14 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 - **Prompt Flow Integrity** (Kim, Choi, Lee, 2025) and **MiniScope** (2025): runtime enforcement /
   least-privilege reconstruction — complementary to this tool's static, pre-deploy analysis.
 - **OWASP Top 10 for Agentic Applications** (2026) and Simon Willison's **lethal trifecta** (2025).
-- **"Capability Gates Are Not Authorization"** (2026): frameworks gate *which* tools a model sees but
-  don't re-authorize the specific arguments of a specific call — the gap confused-deputy paths
-  exploit.
+- **"Capability Gates Are Not Authorization"** ([arXiv 2606.28679](https://arxiv.org/abs/2606.28679),
+  2026): frameworks gate *which* tools a model sees but don't re-authorize the specific arguments of
+  a specific call — the gap confused-deputy paths exploit.
+- **AgentFlow** ([arXiv 2607.01640](https://arxiv.org/abs/2607.01640), 2026): the first static
+  analysis framework for agent programs — independently validates this tool's approach (LLM as a
+  taint conduit; reachability over an over-approximating dependency graph).
+- **VIPER-MCP** ([arXiv 2605.21392](https://arxiv.org/abs/2605.21392), 2026): intra-tool taint of MCP
+  servers (106 zero-day CVEs) — the basis for the `tool-injection` rule.
 
 Fixtures under [`fixtures/`](./fixtures) recreate the *patterns* (not verbatim code) of these
 scenarios; the test suite asserts every vulnerable fixture is flagged and every safe fixture is not.
@@ -235,7 +246,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 142 tests
+pytest -q          # 152 tests
 ruff check .       # lint
 ```
 

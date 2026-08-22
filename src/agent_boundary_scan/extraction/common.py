@@ -32,6 +32,11 @@ from agent_boundary_scan.ir import (
 _MAX_INTERPROC_FUNCS = 100
 _START_END = {"START": START_ID, "END": END_ID}
 
+# Calls that neutralize taint for injection purposes. Deliberately short — under-sanitizing errs
+# toward flagging (a false positive), which is the safe direction versus missing a real injection.
+_SANITIZER_DOTTED = frozenset({"shlex.quote", "urllib.parse.quote", "html.escape"})
+_SANITIZER_BARE = frozenset({"int", "float", "bool"})
+
 
 # --------------------------------------------------------------------------- ast utilities
 
@@ -109,6 +114,59 @@ def _open_mode(call: ast.Call) -> str | None:
     return f"mode={mode}" if isinstance(mode, str) else None
 
 
+def _is_sanitizer(call: ast.Call) -> bool:
+    return _dotted_name(call.func) in _SANITIZER_DOTTED or _last_name(call.func) in _SANITIZER_BARE
+
+
+def _refs_tainted(expr: ast.expr, tainted: set[str]) -> bool:
+    """Does `expr` reference a tainted name, not counting names inside a sanitizer call?"""
+    if isinstance(expr, ast.Call) and _is_sanitizer(expr):
+        return False  # a sanitized subtree lets no taint escape
+    if isinstance(expr, ast.Name):
+        return expr.id in tainted
+    return any(_refs_tainted(child, tainted) for child in ast.iter_child_nodes(expr))
+
+
+def _param_names(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    a = funcdef.args
+    return {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+
+
+def _param_tainted_calls(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
+    """Ids of Call nodes in `funcdef` whose arguments are reached by the function's own parameters.
+
+    Intra-procedural forward taint (VIPER-MCP style): parameters are the taint sources; taint
+    propagates monotonically through assignments to fixpoint (order/loop independent, conservative);
+    a call is tainted if any argument references a tainted value not passed through a sanitizer.
+    """
+    tainted: set[str] = _param_names(funcdef)
+    if not tainted:
+        return set()
+
+    assigns = [node for node in ast.walk(funcdef) if isinstance(node, (ast.Assign, ast.AugAssign))]
+    changed = True
+    while changed:
+        changed = False
+        for assign in assigns:
+            if not _refs_tainted(assign.value, tainted):
+                continue
+            targets = assign.targets if isinstance(assign, ast.Assign) else [assign.target]
+            for target in targets:
+                for name in (n.id for n in ast.walk(target) if isinstance(n, ast.Name)):
+                    if name not in tainted:
+                        tainted.add(name)
+                        changed = True
+
+    tainted_calls: set[int] = set()
+    for node in ast.walk(funcdef):
+        if isinstance(node, ast.Call) and any(
+            _refs_tainted(arg, tainted)
+            for arg in (*node.args, *(kw.value for kw in node.keywords))
+        ):
+            tainted_calls.add(id(node))
+    return tainted_calls
+
+
 def _scan_body(
     funcdef: ast.FunctionDef | ast.AsyncFunctionDef | None,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
@@ -128,6 +186,10 @@ def _scan_body(
     if funcdef is None:
         return [], False, False
 
+    # Intra-tool taint: which calls in the tool's OWN body are reached by its parameters. Helper
+    # bodies (followed for capability detection below) are not taint-analyzed in v1.
+    tainted_call_ids = _param_tainted_calls(funcdef)
+
     calls: list[CallEvidence] = []
     has_rejection = False
     has_allowlist_check = False
@@ -146,7 +208,12 @@ def _scan_body(
                     continue
                 detail = _open_mode(node) if qualified == "open" else None
                 calls.append(
-                    CallEvidence(qualified_name=qualified, line=node.lineno, detail=detail)
+                    CallEvidence(
+                        qualified_name=qualified,
+                        line=node.lineno,
+                        detail=detail,
+                        tainted=id(node) in tainted_call_ids,
+                    )
                 )
                 # Follow into a local function (bare-name calls only key into funcdefs).
                 target = funcdefs.get(qualified)
