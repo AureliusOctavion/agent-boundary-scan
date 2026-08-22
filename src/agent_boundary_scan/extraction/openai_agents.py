@@ -19,7 +19,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from agent_boundary_scan.extraction.langgraph import (
+from agent_boundary_scan.extraction.common import (
     _add_node,
     _const_str,
     _index_funcdefs,
