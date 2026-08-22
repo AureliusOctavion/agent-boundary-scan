@@ -298,6 +298,13 @@ one, not just as a report generator):
   guard/filter/moderation/policy/check name, or a sanitizer-only body) but is not a real §3 boundary.
   This catches the common "moderation node that just asks the LLM if the content is safe" case, but
   will not flag a bypassable control that carries no such structural signal.
+- **OpenAI Agents SDK guardrails are trusted as declared, not verified.** A node with a declared
+  guardrail (`Agent(input_guardrails=/output_guardrails=)`, or `tool.tool_input_guardrails = [...]`)
+  is treated as a trust boundary, since it is a deliberate code-level reject control — the same
+  trust we extend to a detected `re.fullmatch`+`raise` validator or a config override. We do not
+  analyze the guardrail's implementation, so a weak or LLM-based guardrail could clear a path it
+  does not actually protect (a false negative). A future strict mode could downgrade rather than
+  clear. (Surfaced by the real-corpus benchmark on `examples/basic/tool_guardrails.py`.)
 - **Hardcoded-exec sink suppression is CODE_EXEC-only (a deliberate FN/FP tradeoff).** A TOOL whose
   only dangerous capability is a hardcoded/sanitized `subprocess`/`os.system`/`eval` call (the
   command is not reached by the tool's own parameters) is not treated as an exploitable path sink —

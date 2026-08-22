@@ -110,6 +110,9 @@ class Node(BaseModel):
     has_rejection: bool = False
     has_allowlist_check: bool = False
     is_interrupt_point: bool = False
+    # An OpenAI Agents SDK guardrail is attached to this node (input/output/tool guardrail) — a
+    # declared, code-level reject control. Consumed by trust-boundary detection (DESIGN.md §3).
+    has_sdk_guardrail: bool = False
 
     # --- classification result (Phase 3; left unset by extraction) ---
     # `capabilities` is a set (a single function can do several dangerous things, e.g. read a secret

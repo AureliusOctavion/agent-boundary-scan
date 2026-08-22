@@ -76,11 +76,42 @@ def parse_openai_agents_source(path: str | Path) -> ExtractionResult:
         _link_tools(var, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno)
         _link_handoffs(var, _kwarg(call, "handoffs"), result, p, call.lineno)
 
-    # Normalize origin on tool nodes (created by the shared linker with a langgraph origin).
+    guarded = _guarded_nodes(tree, agent_vars)
     for node in result.nodes:
-        node.provenance.origin = _ORIGIN
+        node.provenance.origin = _ORIGIN  # shared linker stamps a langgraph origin; normalize
+        if node.id in guarded:
+            node.has_sdk_guardrail = True
 
     return result
+
+
+# Guardrail hooks: agent-level (Agent(input_guardrails=/output_guardrails=)) and tool-level
+# (`tool.tool_input_guardrails = [...]` / `.tool_output_guardrails = [...]` attribute assignments).
+_AGENT_GUARDRAIL_KWARGS = ("input_guardrails", "output_guardrails")
+_TOOL_GUARDRAIL_ATTRS = ("tool_input_guardrails", "tool_output_guardrails")
+
+
+def _guarded_nodes(tree: ast.AST, agent_vars: dict[str, ast.Call]) -> set[str]:
+    """Node ids that have an SDK guardrail attached (agent kwarg or tool attribute assignment)."""
+    guarded: set[str] = set()
+    for var, call in agent_vars.items():
+        if any(_is_nonempty_list(_kwarg(call, kw)) for kw in _AGENT_GUARDRAIL_KWARGS):
+            guarded.add(var)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if (
+                isinstance(target, ast.Attribute)
+                and target.attr in _TOOL_GUARDRAIL_ATTRS
+                and isinstance(target.value, ast.Name)
+            ):
+                guarded.add(target.value.id)
+    return guarded
+
+
+def _is_nonempty_list(expr: ast.expr | None) -> bool:
+    return isinstance(expr, (ast.List, ast.Tuple)) and bool(expr.elts)
 
 
 def _imports_agents_sdk(tree: ast.AST) -> bool:

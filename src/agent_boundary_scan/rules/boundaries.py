@@ -80,6 +80,16 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             reason="human-in-the-loop: compile(interrupt_before/after=[...])",
         )
 
+    if node.has_sdk_guardrail:
+        # A declared OpenAI Agents SDK guardrail (input/output/tool). Trusted as a boundary the way
+        # a config override is — the developer added it intentionally — though its sufficiency is
+        # not verified (it could be LLM-based; DESIGN.md §3/§7).
+        return BoundaryInfo(
+            node_id=node.id,
+            kind="sdk_guardrail",
+            reason="SDK guardrail attached (trusted as declared, not verified)",
+        )
+
     self_rejecting = _match_call(node, _SELF_REJECTING_PREFIXES, _SELF_REJECTING_SUFFIXES)
     if self_rejecting is not None:
         return BoundaryInfo(
