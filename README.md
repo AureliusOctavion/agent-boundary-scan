@@ -35,8 +35,9 @@ before deployment) is the gap this fills.
 ```mermaid
 flowchart LR
     subgraph Extraction
-        A1[MCP manifest parser]
-        A2[LangGraph AST parser]
+        A1[LangGraph parser]
+        A2[OpenAI Agents parser]
+        A3[FastMCP / MCP manifest parser]
     end
     B[Capability + source<br/>classification]
     C[networkx graph]
@@ -53,6 +54,7 @@ flowchart LR
     end
     A1 --> B
     A2 --> B
+    A3 --> B
     B --> C
     C --> D
     C --> E
