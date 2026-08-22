@@ -208,16 +208,34 @@ def test_lethal_trifecta_finding():
 
 
 def test_agent_to_agent_cycle_is_flagged():
+    # A supervisor<->worker cycle that can reach a dangerous action from the cycle.
     result = ExtractionResult(
-        nodes=[_node("supervisor", name="supervisor"), _node("worker", name="worker")],
+        nodes=[
+            _node("supervisor", name="supervisor"),
+            _node("worker", name="worker"),
+            _node("danger", calls=["subprocess.run"], name="danger"),
+        ],
         edges=[
             Edge(source="supervisor", target="worker", kind=EdgeKind.CALL),
             Edge(source="worker", target="supervisor", kind=EdgeKind.CALL),
+            Edge(source="worker", target="danger", kind=EdgeKind.CALL),
         ],
     )
     findings = _by_rule(_findings(result), "cyclic-delegation")
     assert len(findings) == 1
     assert set(findings[0].nodes_involved) == {"supervisor", "worker"}
+
+
+def test_cycle_with_no_reachable_dangerous_sink_is_not_flagged():
+    # A pure routing cycle that can't reach any privileged action has nothing to bypass to.
+    result = ExtractionResult(
+        nodes=[_node("a", name="agent_a"), _node("b", name="agent_b")],
+        edges=[
+            Edge(source="a", target="b", kind=EdgeKind.CALL),
+            Edge(source="b", target="a", kind=EdgeKind.CALL),
+        ],
+    )
+    assert _by_rule(_findings(result), "cyclic-delegation") == []
 
 
 def test_react_agent_tool_loop_is_not_a_cycle_finding():
@@ -238,25 +256,27 @@ def test_react_agent_tool_loop_is_not_a_cycle_finding():
 
 
 def test_findings_sorted_by_severity_descending():
-    # A CRITICAL confused-deputy and a LOW cycle should come out worst-first.
+    # A CRITICAL confused-deputy and a HIGH lethal-trifecta should come out worst-first.
     result = ExtractionResult(
         nodes=[
-            _node("web_search", name="web_search"),
+            _node("asst", name="assistant"),
+            _node("t_web", name="web_search", kind=NodeKind.TOOL),
+            _node("t_key", calls=["os.getenv"], name="get_key", kind=NodeKind.TOOL),
+            _node("t_post", calls=["requests.post"], name="post", kind=NodeKind.TOOL),
             _node("run_shell", calls=["subprocess.run"], name="run_shell"),
-            _node("a", name="agent_a"),
-            _node("b", name="agent_b"),
+            _node("web2", name="web_scrape"),
         ],
         edges=[
-            Edge(source="web_search", target="run_shell", kind=EdgeKind.CALL),
-            Edge(source="a", target="b", kind=EdgeKind.CALL),
-            Edge(source="b", target="a", kind=EdgeKind.CALL),
+            Edge(source="asst", target="t_web", kind=EdgeKind.DELEGATION),
+            Edge(source="asst", target="t_key", kind=EdgeKind.DELEGATION),
+            Edge(source="asst", target="t_post", kind=EdgeKind.DELEGATION),
+            Edge(source="web2", target="run_shell", kind=EdgeKind.CALL),
         ],
     )
     findings = _findings(result)
     severities = [f.severity for f in findings]
     assert severities[0] is Severity.CRITICAL
-    assert Severity.LOW in severities
-    # sorted non-increasing by rank
+    assert Severity.HIGH in severities
     from agent_boundary_scan.rules.scoring import severity_rank
 
     ranks = [severity_rank(s) for s in severities]

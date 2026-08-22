@@ -285,13 +285,16 @@ one, not just as a report generator):
 - Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is out of
   scope for v1 and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
   receiving side.
-- **Rule 3 (cyclic delegation) excludes agent<->tool ReAct loops (can under-flag).** A normal ReAct
-  agent is an `agent -> tools -> agent` cycle; flagging every cycle would fire on nearly every real
-  LangGraph app. So cycle detection runs on the AGENT-node subgraph with tool-executor nodes (agents
-  that delegate to TOOL nodes) removed, catching agent-to-agent delegation cycles. The trade is that
-  a genuine cycle passing through an agent that also wraps tools is missed — the one place v1
-  deliberately favors fewer false positives over the usual false-negative-aversion, because cycles
-  are inherently ambiguous.
+- **Rule 3 (cyclic delegation) is filtered to reduce ReAct-loop noise (can under-flag).** A normal
+  ReAct agent is an `agent -> tools -> agent` cycle; flagging every cycle would fire on nearly every
+  real LangGraph app (the real-corpus benchmark produced 24 such findings on LangGraph, mostly
+  `agent <-> action` loops). Three filters apply: cycle detection runs on the AGENT-node subgraph
+  with tool-executor nodes (agents that delegate to TOOL nodes) removed; trust-boundary/HITL nodes
+  are excluded (an approval loop is not delegation abuse); and a cycle is only reported if a
+  dangerous sink is reachable from it (no reachable privilege → nothing to bypass to). The trade is
+  that a genuine cycle whose only tool-executor also participates, or one with no *statically*
+  reachable sink, is missed — the one place the tool deliberately favors fewer false positives over
+  the usual false-negative-aversion, because cycles are inherently ambiguous.
 - **Rule 4 (guardrail-only) is detected structurally, not by reading prompts.** The tool does not
   model prompt text, so it cannot literally see "the prompt says don't do X." It detects the pattern
   as: an unmitigated path whose only intermediate control is a node that *looks like* a guard (a

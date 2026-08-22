@@ -86,7 +86,7 @@ def run_rules(
     findings: list[Finding] = []
     findings += _confused_deputy_and_guardrail(graph, taint, boundaries)
     findings += _lethal_trifecta(graph)
-    findings += _cyclic_delegation(graph)
+    findings += _cyclic_delegation(graph, boundaries)
     findings += _tool_injection(graph, boundaries)
     findings.sort(
         key=lambda f: (-severity_rank(f.severity), -confidence_rank(f.confidence), f.rule_id)
@@ -256,10 +256,14 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
 # --------------------------------------------------------------------------- rule 3
 
 
-def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
+def _cyclic_delegation(
+    graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]
+) -> list[Finding]:
     agent_ids = [n for n in graph.nodes if get_node(graph, n).kind is NodeKind.AGENT]
-    tool_executors = {n for n in agent_ids if _delegates_to_tool(graph, n)}
-    candidates = [n for n in agent_ids if n not in tool_executors]
+    # Exclude tool-executors (ReAct tool loops) and trust-boundary nodes (e.g. human-approval
+    # interrupts): a cycle through those is a tool/approval loop, not delegation abuse.
+    excluded = {n for n in agent_ids if _delegates_to_tool(graph, n) or n in boundaries}
+    candidates = [n for n in agent_ids if n not in excluded]
     subgraph = graph.subgraph(candidates)
 
     # Canonicalize each cycle (rotate to start at its min node) and sort them, so both the finding
@@ -270,6 +274,10 @@ def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
     findings: list[Finding] = []
     for cycle in islice(cycles, _MAX_CYCLE_FINDINGS):
         severity, sinks = _cycle_severity(graph, cycle)
+        if not sinks:
+            # A cycle that cannot reach any dangerous sink has no privilege to bypass to — the
+            # rule's premise is re-entering a privileged path, so this is not an actionable finding.
+            continue
         confidence = min_confidence([get_node(graph, n).confidence for n in cycle])
         names = " -> ".join(get_node(graph, n).name for n in cycle)
         file, line = _loc(graph, cycle[0])
@@ -282,13 +290,8 @@ def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
                 cwe=CWE_BY_RULE["cyclic-delegation"],
                 message=(
                     f"Delegation cycle {names} -> {get_node(graph, cycle[0]).name} can re-enter a "
-                    f"privileged path and bypass per-hop capability limits."
-                    + (
-                        f" Reachable privileged sink(s): "
-                        f"{', '.join(get_node(graph, s).name for s in sinks)}."
-                        if sinks
-                        else " No dangerous sink is immediately reachable from the cycle."
-                    )
+                    f"privileged path and bypass per-hop capability limits. Reachable privileged "
+                    f"sink(s): {', '.join(get_node(graph, s).name for s in sinks)}."
                 ),
                 nodes_involved=list(cycle),
                 evidence=_nodes_evidence(graph, cycle),

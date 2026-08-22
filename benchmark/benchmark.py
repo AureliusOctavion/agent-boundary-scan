@@ -23,8 +23,11 @@ from collections import Counter
 from pathlib import Path
 
 DEFAULT_REPOS = [
-    "openai/openai-agents-python",
-    "crewAIInc/crewAI",
+    "openai/openai-agents-python",   # OpenAI Agents SDK
+    "crewAIInc/crewAI",              # CrewAI
+    "crewAIInc/crewAI-examples",     # real CrewAI crews
+    "langchain-ai/langgraph",        # LangGraph
+    "modelcontextprotocol/servers",  # real MCP server implementations
 ]
 
 
