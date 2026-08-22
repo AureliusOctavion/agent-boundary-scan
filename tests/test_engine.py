@@ -152,6 +152,41 @@ def test_findings_aggregated_by_sink_with_sources_listed():
     assert set(findings[0].sources) == {"web_a", "web_b"}
 
 
+def _mcp_tool(node_id, calls):
+    return Node(
+        id=node_id,
+        kind=NodeKind.TOOL,
+        name=node_id,
+        provenance=Provenance(origin="mcp"),
+        detected_calls=calls,
+    )
+
+
+def test_hardcoded_exec_tool_is_not_a_confused_deputy_sink():
+    # A tool with a hardcoded command (subprocess with a constant arg) is reachable from the MCP hub
+    # but not exploitable — it must not be over-flagged as confused-deputy.
+    result = ExtractionResult(
+        nodes=[_mcp_tool("uptime", [CallEvidence(qualified_name="subprocess.run", tainted=False)])]
+    )
+    assert _by_rule(_findings(result), "confused-deputy") == []
+
+
+def test_injectable_exec_tool_is_still_flagged():
+    result = ExtractionResult(
+        nodes=[_mcp_tool("run", [CallEvidence(qualified_name="subprocess.run", tainted=True)])]
+    )
+    assert _by_rule(_findings(result), "confused-deputy")
+
+
+def test_file_write_with_constant_open_is_never_suppressed():
+    # A fixed open(path, "w") is not injectable through open's args, yet the tool may still write
+    # untrusted content. CODE_EXEC-only suppression must NOT clear FILE_WRITE (no false negative).
+    write_tool = _mcp_tool(
+        "save", [CallEvidence(qualified_name="open", detail="mode=w", tainted=False)]
+    )
+    assert _by_rule(_findings(ExtractionResult(nodes=[write_tool])), "confused-deputy")
+
+
 def test_lethal_trifecta_finding():
     result = ExtractionResult(
         nodes=[

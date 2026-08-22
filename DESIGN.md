@@ -298,6 +298,15 @@ one, not just as a report generator):
   guard/filter/moderation/policy/check name, or a sanitizer-only body) but is not a real §3 boundary.
   This catches the common "moderation node that just asks the LLM if the content is safe" case, but
   will not flag a bypassable control that carries no such structural signal.
+- **Hardcoded-exec sink suppression is CODE_EXEC-only (a deliberate FN/FP tradeoff).** A TOOL whose
+  only dangerous capability is a hardcoded/sanitized `subprocess`/`os.system`/`eval` call (the
+  command is not reached by the tool's own parameters) is not treated as an exploitable path sink —
+  fixing the over-flag on tools like `subprocess.run("uptime")`. This is applied *only* to CODE_EXEC,
+  where the dangerous argument is the call's own argument; for FILE_WRITE / NETWORK_EGRESS /
+  CREDENTIAL_ACCESS the injection surface differs from the capability call's args (a fixed
+  `open(path, "w")` still writes untrusted `.write()` content), so those are never suppressed.
+  Residual false-negative risk: a CODE_EXEC command assembled through a dataflow the intra-tool taint
+  does not track (e.g. list mutation, `parts.append(param)`) could be wrongly treated as hardcoded.
 - **Taint is graph-reachability, not full argument-level dataflow.** A path source→sink is flagged
   when the graph connects them; the analyzer does not (yet) track whether the specific untrusted
   *value* flows into the sink's dangerous *argument*. Two false-positive-safe precision refinements

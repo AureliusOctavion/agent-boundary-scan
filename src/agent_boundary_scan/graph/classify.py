@@ -371,3 +371,33 @@ def is_sink(node: Node) -> bool:
 def is_source(node: Node) -> bool:
     """A node is a taint source if it introduces user or externally-controlled data."""
     return node.source_category in (SourceCategory.UNTRUSTED_EXTERNAL, SourceCategory.USER_INPUT)
+
+
+def is_exploitable_sink(node: Node) -> bool:
+    """A sink that untrusted input could actually trigger — used by the path rules (§5).
+
+    Refines is_sink to remove the one over-flag we can drop *soundly*: a TOOL whose ONLY dangerous
+    capability is a HARDCODED or SANITIZED `CODE_EXEC` call (present in the scanned body, but not
+    reached by the tool's own parameters — not in `injectable`). For code execution the dangerous
+    argument IS the call's argument (the command), so "the parameter does not reach it" reliably
+    means the command is fixed and cannot be hijacked (e.g. `subprocess.run("uptime")`).
+
+    Suppression is restricted to CODE_EXEC ON PURPOSE: for FILE_WRITE / NETWORK_EGRESS /
+    CREDENTIAL_ACCESS the injection surface is not the capability call's own argument (e.g. a fixed
+    `open(path, "w")` still `.write()`s untrusted content), so those are never suppressed. AGENT
+    nodes, body-less TOOLs (MCP manifests), and keyword/annotation-derived capabilities are also
+    kept conservatively. Residual risk (DESIGN.md §7): a CODE_EXEC command built via a flow the
+    intra-tool taint misses (e.g. list mutation) could be wrongly treated as hardcoded.
+    """
+    if not is_sink(node):
+        return False
+    if node.kind is not NodeKind.TOOL or not node.detected_calls:
+        return True
+    from_calls = {cap for cap, _ in _capabilities_from_calls(node.detected_calls)}
+    for cap in (c for c in node.capabilities if c not in _NON_SINK):
+        hardcoded_exec = (
+            cap is Capability.CODE_EXEC and cap in from_calls and cap not in node.injectable
+        )
+        if not hardcoded_exec:
+            return True  # any dangerous capability other than a hardcoded exec keeps this a sink
+    return False  # every dangerous capability was a hardcoded/sanitized CODE_EXEC call

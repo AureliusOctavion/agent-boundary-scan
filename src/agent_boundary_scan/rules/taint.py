@@ -16,7 +16,7 @@ import networkx as nx
 from pydantic import BaseModel, Field
 
 from agent_boundary_scan.graph.builder import get_node
-from agent_boundary_scan.graph.classify import is_sink, is_source
+from agent_boundary_scan.graph.classify import is_exploitable_sink, is_source
 from agent_boundary_scan.ir import Capability, SourceCategory
 from agent_boundary_scan.rules.boundaries import BoundaryInfo
 
@@ -58,7 +58,7 @@ def enumerate_taint_paths(
     max_total_paths: int = DEFAULT_MAX_TOTAL_PATHS,
 ) -> TaintAnalysis:
     sources = [n for n in graph.nodes if is_source(get_node(graph, n))]
-    sinks = [n for n in graph.nodes if is_sink(get_node(graph, n))]
+    sinks = [n for n in graph.nodes if is_exploitable_sink(get_node(graph, n))]
 
     analysis = TaintAnalysis()
     total = 0
