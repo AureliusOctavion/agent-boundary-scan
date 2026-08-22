@@ -209,7 +209,10 @@ def _has_sanitizer_call(node) -> bool:
 
 def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
     findings: list[Finding] = []
-    for component in nx.weakly_connected_components(graph):
+    # Sort components and their nodes so the chosen representative nodes (and thus the message and
+    # nodes_involved) are deterministic — set iteration order varies across processes.
+    components = sorted(sorted(c) for c in nx.weakly_connected_components(graph))
+    for component in components:
         untrusted, private, egress = [], [], []
         for node_id in component:
             node = get_node(graph, node_id)
@@ -259,10 +262,13 @@ def _cyclic_delegation(graph: nx.DiGraph) -> list[Finding]:
     candidates = [n for n in agent_ids if n not in tool_executors]
     subgraph = graph.subgraph(candidates)
 
+    # Canonicalize each cycle (rotate to start at its min node) and sort them, so both the finding
+    # order and each cycle's node order are deterministic — simple_cycles' order is not guaranteed.
+    raw_cycles = [c for c in nx.simple_cycles(subgraph) if len(c) >= 2]
+    cycles = sorted(_canonical_cycle(c) for c in raw_cycles)
+
     findings: list[Finding] = []
-    for cycle in islice(nx.simple_cycles(subgraph), _MAX_CYCLE_FINDINGS):
-        if len(cycle) < 2:
-            continue
+    for cycle in islice(cycles, _MAX_CYCLE_FINDINGS):
         severity, sinks = _cycle_severity(graph, cycle)
         confidence = min_confidence([get_node(graph, n).confidence for n in cycle])
         names = " -> ".join(get_node(graph, n).name for n in cycle)
@@ -305,7 +311,7 @@ def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> l
     that validates its input (a trust boundary) is not treated as injectable.
     """
     findings: list[Finding] = []
-    for node_id in graph.nodes:
+    for node_id in sorted(graph.nodes):
         if node_id in boundaries:
             continue
         node = get_node(graph, node_id)
@@ -334,6 +340,12 @@ def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> l
             )
         )
     return findings
+
+
+def _canonical_cycle(cycle: list[str]) -> list[str]:
+    """Rotate a cycle to start at its smallest node, for a stable, deterministic representation."""
+    start = cycle.index(min(cycle))
+    return cycle[start:] + cycle[:start]
 
 
 def _delegates_to_tool(graph: nx.DiGraph, node_id: str) -> bool:
