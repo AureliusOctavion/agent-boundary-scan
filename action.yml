@@ -1,0 +1,79 @@
+name: "agent-boundary-scan"
+description: "Static analysis for confused-deputy vulnerabilities in MCP, LangGraph, OpenAI Agents, and CrewAI agent systems."
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  path:
+    description: "File or directory to scan."
+    required: false
+    default: "."
+  fail-on:
+    description: "Severity gate for the build: CRITICAL | HIGH | MEDIUM | LOW."
+    required: false
+    default: "HIGH"
+  output:
+    description: "SARIF output file path."
+    required: false
+    default: "agent-boundary-scan.sarif"
+  config:
+    description: "Path to an .agent-boundary-scan.yml (optional)."
+    required: false
+    default: ""
+  upload-sarif:
+    description: "Upload the SARIF to GitHub code scanning (needs security-events: write)."
+    required: false
+    default: "false"
+  python-version:
+    description: "Python version to run under."
+    required: false
+    default: "3.11"
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF report."
+    value: ${{ inputs.output }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install agent-boundary-scan
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      run: |
+        set +e
+        config_arg=""
+        if [ -n "${{ inputs.config }}" ]; then config_arg="--config ${{ inputs.config }}"; fi
+        agent-boundary-scan scan "${{ inputs.path }}" \
+          --format sarif --output "${{ inputs.output }}" \
+          --fail-on "${{ inputs.fail-on }}" $config_arg
+        echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+        # Also print the human-readable report to the job log.
+        agent-boundary-scan scan "${{ inputs.path }}" --fail-on "${{ inputs.fail-on }}" $config_arg || true
+
+    - name: Upload SARIF to code scanning
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.output }}
+
+    - name: Enforce severity gate
+      shell: bash
+      run: |
+        if [ "${{ steps.scan.outputs.exit_code }}" = "2" ]; then
+          echo "::error::agent-boundary-scan failed (usage/scan error)"; exit 2
+        fi
+        if [ "${{ steps.scan.outputs.exit_code }}" = "1" ]; then
+          echo "::error::agent-boundary-scan found a finding at or above '${{ inputs.fail-on }}'"; exit 1
+        fi
+        echo "No findings at or above '${{ inputs.fail-on }}'."

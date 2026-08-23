@@ -1,0 +1,19 @@
+# Consume this from another repo's .pre-commit-config.yaml:
+#
+#   repos:
+#     - repo: https://github.com/AureliusOctavion/agent-boundary-scan
+#       rev: v1.0.0
+#       hooks:
+#         - id: agent-boundary-scan
+#
+# Scans the whole repo on commit (the analysis is graph-based, so it needs the
+# full tree, not just changed files). Override the target or gate via `args:`,
+# e.g.  args: ["scan", "src/", "--fail-on", "CRITICAL"].
+- id: agent-boundary-scan
+  name: agent-boundary-scan (confused-deputy scan)
+  description: Static analysis for confused-deputy vulnerabilities in MCP/LangGraph/OpenAI/CrewAI agent graphs.
+  entry: agent-boundary-scan
+  language: python
+  args: ["scan", "."]
+  pass_filenames: false
+  require_serial: true

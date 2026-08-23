@@ -113,6 +113,12 @@ sanitizer (`re.sub`, `.strip`) or an LLM "is this safe?" check is **not** a boun
 Requires Python 3.11+.
 
 ```bash
+pip install agent-boundary-scan
+```
+
+Or from source:
+
+```bash
 git clone https://github.com/AureliusOctavion/agent-boundary-scan.git
 cd agent-boundary-scan
 pip install -e .
@@ -180,14 +186,42 @@ fail_on_severity: HIGH
 Keeping overrides in a checked-in file (rather than an in-code decorator) means they work for
 MCP-manifest-only scans too, and every trust decision is visible in one PR-reviewable place.
 
-### GitHub Actions
+### GitHub Action
+
+A reusable action ships in this repo. It installs the scanner, runs it, and gates the build; set
+`upload-sarif: true` (with `security-events: write`) to feed findings into GitHub code scanning:
 
 ```yaml
-- run: pip install -e . && agent-boundary-scan scan . -f sarif -o abs.sarif
-- uses: github/codeql-action/upload-sarif@v3
-  with:
-    sarif_file: abs.sarif
+permissions:
+  security-events: write   # only needed for upload-sarif
+jobs:
+  agent-boundary-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: AureliusOctavion/agent-boundary-scan@v1
+        with:
+          path: .
+          fail-on: HIGH
+          upload-sarif: true
 ```
+
+Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `output` (SARIF path), `config`,
+`upload-sarif` (default `false`), `python-version` (default `3.11`).
+
+### pre-commit hook
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/AureliusOctavion/agent-boundary-scan
+    rev: v1.0.0
+    hooks:
+      - id: agent-boundary-scan
+```
+
+Scans the whole tree on commit (the analysis is graph-based). Override the target or gate with
+`args: ["scan", "src/", "--fail-on", "CRITICAL"]`.
 
 ## Limitations (read these)
 

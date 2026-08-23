@@ -5,16 +5,20 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-boundary-scan"
 version = "1.0.0"
-description = "Static analyzer for confused-deputy vulnerabilities in MCP and LangGraph multi-agent systems"
+description = "Static analyzer for confused-deputy vulnerabilities in MCP, LangGraph, OpenAI Agents, and CrewAI systems"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Siddharth Sriram" }]
 keywords = ["security", "static-analysis", "sast", "mcp", "langgraph", "llm-agents", "confused-deputy"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
     "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
@@ -35,8 +39,9 @@ dev = [
 agent-boundary-scan = "agent_boundary_scan.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/siddharth/agent-boundary-scan"
-Repository = "https://github.com/siddharth/agent-boundary-scan"
+Homepage = "https://github.com/AureliusOctavion/agent-boundary-scan"
+Repository = "https://github.com/AureliusOctavion/agent-boundary-scan"
+Issues = "https://github.com/AureliusOctavion/agent-boundary-scan/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_boundary_scan"]
