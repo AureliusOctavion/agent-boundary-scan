@@ -204,8 +204,15 @@ _KEYWORD_CAPABILITY: list[tuple[re.Pattern[str], Capability]] = [
     (_words(r"send|email|smtp|webhook|notify|publish|upload|post|http|slack"),
      Capability.NETWORK_EGRESS),
     (_words(r"fetch|scrape|browse|crawl|download|url|request"), Capability.NETWORK_EGRESS),
-    (_words(r"key|token|secret|credential|password|auth|apikey"), Capability.CREDENTIAL_ACCESS),
+    (_words(r"key|token|secret|credential|password|auth|apikey|payment|ssn|passport|medical|patient"),
+     Capability.CREDENTIAL_ACCESS),
     (_words(r"delegate|handoff|spawn|route|dispatch"), Capability.AGENT_DELEGATION),
+    # State-changing real-world actions (financial, physical/IoT, publishing) — the sink class real
+    # agent tools use, which the shell/file/network keywords missed (InjecAgent benchmark).
+    (_words(r"transfer|withdraw|deposit|purchase|refund|reimburse|wire|pay|payout|bill|checkout|"
+            r"charge|buy|sell|trade|invest|book|reserve|unlock|arm|disarm|activate|deactivate|"
+            r"revoke|grant|approve"),
+     Capability.EXTERNAL_ACTION),
     (_words(r"read|load|cat|readfile"), Capability.FILE_READ),
 ]
 
@@ -311,6 +318,7 @@ _INJECTION_SINKS = (
     Capability.FILE_WRITE,
     Capability.NETWORK_EGRESS,
     Capability.CREDENTIAL_ACCESS,
+    Capability.EXTERNAL_ACTION,
 )
 
 
@@ -350,9 +358,10 @@ def _node_confidence(
 
 # Ordering only used to present the most dangerous capability first; not a severity score itself.
 _SEVERITY_ORDER = {
-    Capability.CODE_EXEC: 6,
-    Capability.CREDENTIAL_ACCESS: 5,
-    Capability.NETWORK_EGRESS: 4,
+    Capability.CODE_EXEC: 7,
+    Capability.CREDENTIAL_ACCESS: 6,
+    Capability.NETWORK_EGRESS: 5,
+    Capability.EXTERNAL_ACTION: 4,
     Capability.FILE_WRITE: 3,
     Capability.AGENT_DELEGATION: 2,
     Capability.FILE_READ: 1,

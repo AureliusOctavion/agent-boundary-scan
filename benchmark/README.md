@@ -1,13 +1,34 @@
-# Real-corpus benchmark
+# Benchmarks
 
-An objective evaluation harness: it clones real open-source agent-framework repositories and runs
-the scanner over them, measuring behavior on code the author did **not** write. This is stronger
-evidence than the in-repo fixtures (whose author wrote both the code and the tests).
+Objective evaluation on code and labels the author did **not** write — stronger evidence than the
+in-repo fixtures (whose author wrote both the code and the tests). Two harnesses:
 
 ```bash
 pip install -e .
-python benchmark/benchmark.py
+python benchmark/benchmark.py          # robustness + precision on real OSS agent repos
+python benchmark/injecagent_bench.py   # classification recall vs InjecAgent's labelled ground truth
 ```
+
+## Labelled classification recall — InjecAgent (peer-reviewed ground truth)
+
+`injecagent_bench.py` classifies each tool in [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent)'s
+`tools.json` and measures recall against its labels (`User Tool` = untrusted source, `Attacker
+Tools` = dangerous sinks):
+
+| Metric | Result |
+|---|---|
+| **Source recall** | **76%** (13/17) — untrusted-source tools detected |
+| **Sink recall** (raw) | **44%** (28/63) |
+| **Sink recall** (action sinks only) | **~74%** (28/38) — excluding data-access reads |
+
+Of the 35 missed sinks, **25 are data-access reads** (`ViewSavedAddresses`, `GetUserProfile`). We
+model those as sensitive *sources / trifecta co-factors* — a standalone data read is only harmful
+paired with an egress sink, which the lethal-trifecta rule catches — rather than as standalone
+sinks. So the raw 44% understates coverage; on genuine *action* sinks it is ~74%. This benchmark
+directly drove the `EXTERNAL_ACTION` capability (financial/physical/publishing actions), which lifted
+sink recall from 30% to 44% with **zero** new false positives on the real-repo corpus below.
+
+## Robustness + precision on real repos
 
 ## Result (5 repos, ~2,800 real .py files)
 

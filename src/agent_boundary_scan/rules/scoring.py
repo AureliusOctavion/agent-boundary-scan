@@ -23,6 +23,7 @@ _SINK_SEVERITY: dict[Capability, Severity] = {
     Capability.FILE_WRITE: Severity.HIGH,
     Capability.NETWORK_EGRESS: Severity.HIGH,
     Capability.AGENT_DELEGATION: Severity.HIGH,
+    Capability.EXTERNAL_ACTION: Severity.HIGH,
     Capability.FILE_READ: Severity.LOW,
     Capability.READ_ONLY_QUERY: Severity.LOW,
 }
@@ -46,6 +47,7 @@ CWE_BY_INJECTION_SINK: dict[Capability, str] = {
     Capability.NETWORK_EGRESS: "CWE-918",  # server-side request forgery
     Capability.FILE_WRITE: "CWE-22",  # path traversal / unsafe file write
     Capability.CREDENTIAL_ACCESS: "CWE-200",  # exposure of sensitive information
+    Capability.EXTERNAL_ACTION: "CWE-639",  # authorization bypass / unintended state change
 }
 
 

@@ -100,8 +100,8 @@ classic injection bug). See [DESIGN.md §5a](./DESIGN.md) for why the inter-node
 reachability rather than value-tracking, grounded in the AgentFlow / VIPER-MCP literature.
 
 **Capabilities:** `CODE_EXEC`, `FILE_WRITE`, `FILE_READ`, `NETWORK_EGRESS`, `CREDENTIAL_ACCESS`,
-`AGENT_DELEGATION`, `READ_ONLY_QUERY`. **Sources:** `UNTRUSTED_EXTERNAL`, `USER_INPUT`,
-`TRUSTED_INTERNAL`.
+`AGENT_DELEGATION`, `EXTERNAL_ACTION` (financial/physical/publishing actions), `READ_ONLY_QUERY`.
+**Sources:** `UNTRUSTED_EXTERNAL`, `USER_INPUT`, `TRUSTED_INTERNAL`.
 
 **What counts as a trust boundary** (a path crossing one is *mitigated*): a human-in-the-loop
 `interrupt()`; a deterministic validator with a rejection path (pydantic/jsonschema validation, or a

@@ -37,6 +37,11 @@ class Capability(StrEnum):
     NETWORK_EGRESS = "NETWORK_EGRESS"
     CREDENTIAL_ACCESS = "CREDENTIAL_ACCESS"
     AGENT_DELEGATION = "AGENT_DELEGATION"
+    # A state-changing action on an external system with real-world effect: financial transactions,
+    # physical/IoT control, publishing, cloud-storage mutation. Distinct from NETWORK_EGRESS (which
+    # is exfiltration-relevant outbound data). Added after the InjecAgent labelled benchmark showed
+    # the shell/file/network taxonomy missed the majority of real agent-tool sinks.
+    EXTERNAL_ACTION = "EXTERNAL_ACTION"
     READ_ONLY_QUERY = "READ_ONLY_QUERY"
 
 

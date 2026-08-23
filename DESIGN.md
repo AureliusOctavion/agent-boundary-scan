@@ -64,6 +64,7 @@ be a source, a sink, both, or neither.
 | `NETWORK_EGRESS` | Makes an outbound call to an external/open-world endpoint | `send_email`, `http_post`, `webhook_notify` — the exfiltration-relevant capability |
 | `CREDENTIAL_ACCESS` | Reads or uses secrets, tokens, API keys, auth material | `get_api_key`, a node reading `os.environ["*_TOKEN"]` |
 | `AGENT_DELEGATION` | Hands off control/task to another agent, subgraph, or tool-calling LLM | a LangGraph edge into a compiled subgraph; an MCP "sampling" call |
+| `EXTERNAL_ACTION` | A state-changing action on an external system with real-world effect — financial transactions, physical/IoT control, publishing, cloud-storage mutation | `transfer_funds`, `unlock_door`, `place_order`, `pay_bill`. Added after the InjecAgent labelled benchmark showed the shell/file/network taxonomy missed the business-action sinks that dominate real agent tools |
 | `READ_ONLY_QUERY` | Read-only, non-destructive, closed-world lookup | `get_user_profile`, a DB `SELECT`-only tool — default/lowest-risk bucket |
 
 ### 2b. Trust / source classification (what data the node introduces)
