@@ -215,7 +215,7 @@ Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `output` (SARIF path),
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-    rev: v1.0.0
+    rev: v1.1.0
     hooks:
       - id: agent-boundary-scan
 ```
