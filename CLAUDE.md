@@ -2,6 +2,8 @@
 
 Guidance for Claude Code (or any coding agent) working in this repository.
 
+Always keep the task-observer skill active during this session to log improvement observations.
+
 ## Rules and what to follow to build reliable tooling and software:
 
 # ULTIMATE GENERAL-PURPOSE AUTONOMOUS SOFTWARE ENGINEERING CONSTITUTION

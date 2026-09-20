@@ -11,7 +11,7 @@ Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, and **MCP** (both
 bodies). Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.0** (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.1** (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -105,8 +105,10 @@ reachability rather than value-tracking, grounded in the AgentFlow / VIPER-MCP l
 
 **What counts as a trust boundary** (a path crossing one is *mitigated*): a human-in-the-loop
 `interrupt()`; a deterministic validator with a rejection path (pydantic/jsonschema validation, or a
-regex/allowlist check followed by `raise`); or a node you explicitly trust in the config. A bare
-sanitizer (`re.sub`, `.strip`) or an LLM "is this safe?" check is **not** a boundary.
+regex/allowlist check followed by `raise`); an OpenAI Agents SDK guardrail (`tool_input_guardrails`
+/ `output_guardrails`, trusted as declared, not independently verified); or a node you explicitly
+trust in the config. A bare sanitizer (`re.sub`, `.strip`) or an LLM "is this safe?" check is **not**
+a boundary.
 
 ## Installation
 
@@ -270,8 +272,6 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
-- **OpenAI Agents SDK guardrails** — recognize `tool_input_guardrails` / `output_guardrails` hooks
-  as trust boundaries (surfaced by the real-corpus benchmark; see [benchmark/](./benchmark)).
 - **AutoGen / ag2, Google ADK, Pydantic AI** extraction, and cross-framework tracing.
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
@@ -282,7 +282,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 152 tests
+pytest -q          # 166 tests
 ruff check .       # lint
 ```
 
