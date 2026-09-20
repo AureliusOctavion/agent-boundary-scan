@@ -6,6 +6,7 @@ from agent_boundary_scan.ir import Confidence, Severity
 from agent_boundary_scan.pipeline import ScanResult
 from agent_boundary_scan.reporting import render_console, render_json, render_sarif
 from agent_boundary_scan.rules.engine import Finding
+from agent_boundary_scan.rules.scoring import CWE_BY_RULE
 
 
 def _finding():
@@ -54,7 +55,7 @@ def test_sarif_structure_is_spec_shaped():
     assert sarif["version"] == "2.1.0"
     run = sarif["runs"][0]
     assert run["tool"]["driver"]["name"] == "agent-boundary-scan"
-    assert len(run["tool"]["driver"]["rules"]) == 4
+    assert len(run["tool"]["driver"]["rules"]) == len(CWE_BY_RULE)
 
     res = run["results"][0]
     assert res["ruleId"] == "confused-deputy"
@@ -71,3 +72,30 @@ def test_sarif_omits_location_when_no_file():
     f.file = None
     sarif = json.loads(render_sarif(ScanResult(findings=[f])))
     assert "locations" not in sarif["runs"][0]["results"][0]
+
+
+def test_sarif_declares_every_engine_rule_id():
+    """Every rule_id the engine can emit (CWE_BY_RULE is the independent registry of them) must
+    appear in tool.driver.rules — else that finding's ruleIndex silently resolves to the wrong
+    rule (SARIF spec 3.27.5)."""
+    sarif = json.loads(render_sarif(ScanResult()))
+    declared = {r["id"] for r in sarif["runs"][0]["tool"]["driver"]["rules"]}
+    assert declared == set(CWE_BY_RULE)
+
+
+def test_sarif_rule_index_matches_rule_id_for_every_rule():
+    findings = [
+        Finding(
+            rule_id=rule_id,
+            title=rule_id,
+            severity=Severity.HIGH,
+            confidence=Confidence.LOW,
+            cwe=cwe,
+            message="m",
+        )
+        for rule_id, cwe in CWE_BY_RULE.items()
+    ]
+    sarif = json.loads(render_sarif(ScanResult(findings=findings)))
+    rules = sarif["runs"][0]["tool"]["driver"]["rules"]
+    for result in sarif["runs"][0]["results"]:
+        assert rules[result["ruleIndex"]]["id"] == result["ruleId"]

@@ -51,7 +51,12 @@ def scan(
         typer.echo(f"error: unknown format '{output_format}' (expected: {formats})", err=True)
         raise typer.Exit(code=2)
 
-    config = _resolve_config(path, config_path, fail_on)
+    try:
+        config = _resolve_config(path, config_path, fail_on)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
     threshold = _parse_severity(config.fail_on_severity)
     if threshold is None:
         typer.echo(f"error: invalid fail-on severity '{config.fail_on_severity}'", err=True)

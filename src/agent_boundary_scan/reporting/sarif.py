@@ -59,6 +59,12 @@ _RULES = [
         "shortDescription": "Only control on an untrusted->privileged path is a bypassable guard",
         "cwe": "CWE-863",
     },
+    {
+        "id": "tool-injection",
+        "name": "ToolInputInjection",
+        "shortDescription": "Tool input flows unsanitized to a dangerous sink, directly injectable",
+        "cwe": "CWE-77",
+    },
 ]
 _RULE_INDEX = {rule["id"]: i for i, rule in enumerate(_RULES)}
 

@@ -50,6 +50,17 @@ def test_unsupported_file_exits_2(write_file):
     assert res.exit_code == 2
 
 
+def test_invalid_config_file_exits_2_not_a_traceback(write_file, safe_langgraph, tmp_path):
+    """A malformed .agent-boundary-scan.yml must be reported like any other bad input, not
+    crash with an uncaught ValueError (config resolution happens before scan_path's try/except)."""
+    p = write_file("graph.py", safe_langgraph)
+    (tmp_path / ".agent-boundary-scan.yml").write_text("trusted_boundaries: [unclosed\n")
+    res = runner.invoke(app, ["scan", str(p)])
+    assert res.exit_code == 2
+    assert isinstance(res.exception, SystemExit)  # a clean typer.Exit, not an uncaught ValueError
+    assert "error:" in res.output
+
+
 def test_fail_on_critical_does_not_trip_on_high_only(write_file, mcp_manifest):
     # An MCP path finding is HIGH (NETWORK_EGRESS); raising the gate to CRITICAL should pass.
     p = write_file("server.json", mcp_manifest)
