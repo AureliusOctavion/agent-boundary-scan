@@ -10,8 +10,8 @@ as `Agent(name=..., tools=[...], handoffs=[...])`, function tools, and agent-to-
 `Agent(...)` is ambiguous — CrewAI and Pydantic-AI reuse the name — so this parser only activates on
 a file that imports from `agents` (the OpenAI SDK), to avoid mis-parsing those frameworks.
 
-NOTE: the AST scan/link helpers are imported from the langgraph module; if a further consumer
-appears they should be lifted into a shared extraction._scan module.
+AST scan/link helpers, including `Agent(...)`-variable discovery, live in `extraction.common` —
+shared with the CrewAI parser, the other consumer of the ambiguous `Agent` constructor name.
 """
 
 from __future__ import annotations
@@ -21,10 +21,12 @@ from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
     _add_node,
-    _const_str,
+    _find_agent_vars,
     _index_funcdefs,
+    _kwarg,
     _last_name,
     _link_tools,
+    _str_kwarg,
 )
 from agent_boundary_scan.ir import (
     Edge,
@@ -126,20 +128,6 @@ def _imports_agents_sdk(tree: ast.AST) -> bool:
     return False
 
 
-def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
-    out: dict[str, ast.Call] = {}
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _last_name(node.value.func) == "Agent"
-        ):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    out.setdefault(target.id, node.value)
-    return out
-
-
 def _link_handoffs(
     owner_id: str, expr: ast.expr | None, result: ExtractionResult, p: Path, line: int
 ) -> None:
@@ -176,15 +164,3 @@ def _handoff_target(element: ast.expr) -> str | None:
         if isinstance(first, ast.Name):
             return first.id
     return None
-
-
-def _kwarg(call: ast.Call, key: str) -> ast.expr | None:
-    for kw in call.keywords:
-        if kw.arg == key:
-            return kw.value
-    return None
-
-
-def _str_kwarg(call: ast.Call, key: str) -> str | None:
-    value = _kwarg(call, key)
-    return _const_str(value) if value is not None else None

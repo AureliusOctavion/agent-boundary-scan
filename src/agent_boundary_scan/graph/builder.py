@@ -98,13 +98,19 @@ def _ensure_endpoint(graph: nx.DiGraph, node_id: str) -> None:
     if node_id in graph:
         return
     if node_id in _CONTROL_IDS:
-        graph.add_node(node_id, node=_control_node(node_id))
+        name = "START" if node_id == START_ID else "END"
+        node = _synthetic_node(
+            node_id, name, Confidence.HIGH, f"synthetic: {name} control sentinel"
+        )
     else:
-        graph.add_node(node_id, node=_unknown_node(node_id))
+        # An edge endpoint that was never declared as a node (e.g. after a dynamic construct).
+        node = _synthetic_node(
+            node_id, node_id, Confidence.LOW, "synthetic: undeclared edge endpoint (unknown node)"
+        )
+    graph.add_node(node_id, node=node)
 
 
-def _control_node(node_id: str) -> Node:
-    name = "START" if node_id == START_ID else "END"
+def _synthetic_node(node_id: str, name: str, confidence: Confidence, evidence: str) -> Node:
     return Node(
         id=node_id,
         kind=NodeKind.AGENT,
@@ -112,20 +118,6 @@ def _control_node(node_id: str) -> Node:
         provenance=Provenance(origin="synthetic"),
         capabilities=[Capability.READ_ONLY_QUERY],
         source_category=SourceCategory.TRUSTED_INTERNAL,
-        confidence=Confidence.HIGH,
-        classification_evidence=[f"synthetic: {name} control sentinel"],
-    )
-
-
-def _unknown_node(node_id: str) -> Node:
-    """An edge endpoint that was never declared as a node (e.g. after a dynamic construct)."""
-    return Node(
-        id=node_id,
-        kind=NodeKind.AGENT,
-        name=node_id,
-        provenance=Provenance(origin="synthetic"),
-        capabilities=[Capability.READ_ONLY_QUERY],
-        source_category=SourceCategory.TRUSTED_INTERNAL,
-        confidence=Confidence.LOW,
-        classification_evidence=["synthetic: undeclared edge endpoint (unknown node)"],
+        confidence=confidence,
+        classification_evidence=[evidence],
     )

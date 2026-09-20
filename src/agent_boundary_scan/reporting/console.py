@@ -5,10 +5,8 @@ Plain text (no ANSI/rich dependency) so output is deterministic and pipe-friendl
 
 from __future__ import annotations
 
-from agent_boundary_scan.ir import Severity
 from agent_boundary_scan.pipeline import ScanResult
-
-_SEVERITY_ORDER = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+from agent_boundary_scan.rules.scoring import SEVERITY_DESCENDING as _SEVERITY_ORDER
 
 
 def render_console(result: ScanResult) -> str:

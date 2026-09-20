@@ -30,6 +30,8 @@ _SINK_SEVERITY: dict[Capability, Severity] = {
 
 _SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
 _SEVERITY_BY_RANK = {rank: sev for sev, rank in _SEVERITY_RANK.items()}
+# Worst-first ordering, shared by the console and JSON reporters for summary counts.
+SEVERITY_DESCENDING = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
 _CONFIDENCE_RANK = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
 
 # Informal CWE analogues per rule (DESIGN.md §5).

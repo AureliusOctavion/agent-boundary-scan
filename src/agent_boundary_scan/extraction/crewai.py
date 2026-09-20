@@ -12,8 +12,9 @@ a crew, that collaborate via delegation.
 `Agent(...)` is ambiguous across frameworks, so this parser only activates on a file that imports
 from `crewai`. Task/context data-flow chaining is out of scope for v1.
 
-NOTE: the AST scan/link helpers are imported from the langgraph module; a future refactor should
-lift them into a shared extraction._scan module.
+AST scan/link helpers, including `Agent(...)`-variable discovery, live in `extraction.common` —
+shared with the OpenAI Agents SDK parser, the other consumer of the ambiguous `Agent` constructor
+name.
 """
 
 from __future__ import annotations
@@ -23,10 +24,12 @@ from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
     _add_node,
-    _const_str,
+    _find_agent_vars,
     _index_funcdefs,
+    _kwarg,
     _last_name,
     _link_tools,
+    _str_kwarg,
 )
 from agent_boundary_scan.ir import (
     Edge,
@@ -130,32 +133,6 @@ def _imports_crewai(tree: ast.AST) -> bool:
                 if alias.name == "crewai" or alias.name.startswith("crewai"):
                     return True
     return False
-
-
-def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
-    out: dict[str, ast.Call] = {}
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _last_name(node.value.func) == "Agent"
-        ):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    out.setdefault(target.id, node.value)
-    return out
-
-
-def _kwarg(call: ast.Call, key: str) -> ast.expr | None:
-    for kw in call.keywords:
-        if kw.arg == key:
-            return kw.value
-    return None
-
-
-def _str_kwarg(call: ast.Call, key: str) -> str | None:
-    value = _kwarg(call, key)
-    return _const_str(value) if value is not None else None
 
 
 def _bool_kwarg(call: ast.Call, key: str) -> bool:

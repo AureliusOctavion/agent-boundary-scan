@@ -130,7 +130,7 @@ def _confused_deputy_and_guardrail(
                     sink_id=sink,
                     sources=sources,
                     path=rep,
-                    evidence=_path_evidence(graph, rep),
+                    evidence=_nodes_evidence(graph, rep),
                     file=file,
                     line=line,
                 )
@@ -152,7 +152,7 @@ def _confused_deputy_and_guardrail(
                     sources=sources,
                     path=rep,
                     nodes_involved=[guard_node],
-                    evidence=_path_evidence(graph, rep),
+                    evidence=_nodes_evidence(graph, rep),
                     file=file,
                     line=line,
                 )
@@ -395,15 +395,6 @@ def _sink_message(
         f"only control on the path is '{guard}', not a structural boundary (a prompt-based or "
         f"sanitizer check is bypassable). Example path: {chain}."
     )
-
-
-def _path_evidence(graph: nx.DiGraph, path: list[str]) -> list[str]:
-    out: list[str] = []
-    for node_id in path:
-        node = get_node(graph, node_id)
-        if node.classification_evidence:
-            out.append(f"{node.name}: {'; '.join(node.classification_evidence)}")
-    return out
 
 
 def _nodes_evidence(graph: nx.DiGraph, node_ids: list[str]) -> list[str]:

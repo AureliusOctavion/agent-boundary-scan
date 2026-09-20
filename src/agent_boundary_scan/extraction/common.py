@@ -100,6 +100,40 @@ def _unresolved(kind: str, call: ast.Call, p: Path) -> Unresolved:
     return Unresolved(kind=kind, detail=ast.unparse(call)[:120], file=str(p), line=call.lineno)
 
 
+# --------------------------------------------------------------------------- keyword args
+
+
+def _kwarg(call: ast.Call, key: str) -> ast.expr | None:
+    for kw in call.keywords:
+        if kw.arg == key:
+            return kw.value
+    return None
+
+
+def _str_kwarg(call: ast.Call, key: str) -> str | None:
+    value = _kwarg(call, key)
+    return _const_str(value) if value is not None else None
+
+
+def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
+    """Names bound to an `Agent(...)` call, e.g. the `a` in `a = Agent(...)`.
+
+    Shared by the CrewAI and OpenAI Agents SDK parsers, which both key on the (ambiguous, hence
+    import-gated) `Agent` constructor name.
+    """
+    out: dict[str, ast.Call] = {}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and _last_name(node.value.func) == "Agent"
+        ):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    out.setdefault(target.id, node.value)
+    return out
+
+
 # --------------------------------------------------------------------------- body scanning
 
 
