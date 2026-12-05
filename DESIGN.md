@@ -192,7 +192,9 @@ flowchart LR
   resolved: `Command(goto=...)` and `Send(...)` handoffs (returned from node/tool bodies, including
   handoff tools) become edges, and `compile(interrupt_before/after=[...])` marks nodes as
   human-in-the-loop boundaries. Node bodies are scanned interprocedurally (local helpers included).
-  A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
+  Tool lists given as a variable (`tools=tools`) are resolved to the list/tuple literal they were
+  assigned (also `a + b` and `*splat`); a list that is reassigned or mutated has its literal part
+  analyzed and the rest reported as Unresolved. A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
   the ambiguous `Agent(...)` constructor is import-gated (`agents` vs `crewai`) so the OpenAI and
   CrewAI parsers never mis-parse each other's files. Shared AST helpers live in `extraction/common.py`.
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
@@ -362,6 +364,17 @@ one, not just as a report generator):
   path that uses the weaker capability as its sink is therefore scored slightly more confidently than
   ideal. A per-capability confidence model would remove this but deviates from the §6 design; it is
   logged as possible future refinement.
+- **Test code is skipped in directory scans by default** (`tests/` dirs, `test_*.py`, `*_test.py`,
+  `conftest.py`; `--include-tests` / `include_tests: true` to scan it). Test-ness and the vendor-dir
+  skip list (`venv`, `build`, ...) are judged on the path *relative to the scan root*, so the root's own
+  ancestors can never cause files to be dropped (an earlier version scanned zero files for any
+  checkout under a directory named `env/`, `build/`, ...). Skipped counts are reported in notes.
+- **Unresolved constructs and empty scans do not change the exit code.** They are listed in the
+  console report ("NOT analyzed", with file:line), present in JSON, and a scan that found no
+  scannable files says so and warns on stderr — but exit `0` still means only "no finding at or above
+  the threshold". A strict mode that fails on them is possible future work.
+- **Keyword vetoes.** A name/description keyword is discarded when used in a known different sense
+  (`git checkout` is a branch operation, not the purchase sense of "checkout"; table `_KEYWORD_VETOES`).
 - **Interprocedural analysis (implemented, module-local).** The LangGraph parser scans a node/tool
   function together with the local helper functions it calls, via bounded, cycle-guarded call-graph
   expansion (see `_scan_body`). A dangerous operation factored into a helper (e.g. a node calling
@@ -387,7 +400,7 @@ one, not just as a report generator):
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (166 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (198 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. Beyond the fixtures, `benchmark/` holds two objective harnesses on code and labels the
 author did not write: a real-repo robustness/precision run and an InjecAgent labelled-recall run
@@ -409,6 +422,10 @@ Still open:
 - Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).
 - CrewAI Task/context data-flow chaining.
 - SARIF `codeFlows` for the full source→sink chain.
+- A strict mode that fails the gate on unresolved constructs / empty scans.
+- Revisit whether the synthesized MCP client hub should count as a user-input source: making it a
+  non-source cut real-corpus MCP noise only slightly (4 -> 3 findings) but stopped a FastMCP server's
+  directly-injectable tool from producing `confused-deputy` (2 existing tests), so it was left as is.
 - Cross-file analysis, e.g. matching an MCP manifest to the server source that implements it.
 - Runtime enforcement (a complement to, not a replacement for, PFI/MiniScope-style runtime gating —
   static analysis catches the shape of the problem before deploy; runtime systems catch what static

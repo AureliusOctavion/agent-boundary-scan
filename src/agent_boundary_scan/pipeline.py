@@ -48,16 +48,20 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     """Run the full analysis over a file or directory. Raises ValueError on an unusable target."""
     config = config or Config()
     p = Path(target)
-    files, strict = _discover(p)
+    files, strict, skipped_tests = _discover(p, include_tests=config.include_tests)
 
     result = ScanResult()
+    if skipped_tests:
+        result.notes.append(
+            f"skipped {skipped_tests} test file(s) (pass --include-tests to scan them)"
+        )
     for file_path, kind in files:
         try:
             extraction = _PARSERS[kind](file_path)
         except ValueError as exc:
             if strict:
                 raise
-            result.notes.append(f"skipped {file_path}: {exc}")
+            result.notes.append(f"skipped {exc}")  # the message already names the file
             continue
 
         result.files_scanned.append(str(file_path))
@@ -76,22 +80,35 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     return result
 
 
-def _discover(p: Path) -> tuple[list[tuple[Path, str]], bool]:
-    """Return (list of (path, kind), strict). strict=True for a single explicitly-named file."""
+def _discover(p: Path, include_tests: bool = False) -> tuple[list[tuple[Path, str]], bool, int]:
+    """Return (files as (path, kind), strict, number of test files skipped).
+
+    strict=True for a single explicitly-named file (never filtered: the user chose it). Skip rules
+    apply to paths *relative to the scan root*, so the root's own ancestors (e.g. a checkout under
+    `~/build/` or `~/env/`) can never cause files to be dropped.
+    """
     if p.is_file():
         kind = _kind_of(p)
         if kind is None:
             raise ValueError(f"{p}: unsupported file type (expected .py or .json)")
-        return [(p, kind)], True
+        return [(p, kind)], True, 0
     if p.is_dir():
         files: list[tuple[Path, str]] = []
+        skipped_tests = 0
         for child in sorted(p.rglob("*")):
-            if not child.is_file() or _is_skipped(child):
+            if not child.is_file():
+                continue
+            relative = child.relative_to(p)
+            if _is_skipped(relative):
                 continue
             kind = _kind_of(child)
-            if kind is not None:
-                files.append((child, kind))
-        return files, False
+            if kind is None:
+                continue
+            if not include_tests and _is_test_path(relative):
+                skipped_tests += 1
+                continue
+            files.append((child, kind))
+        return files, False, skipped_tests
     raise ValueError(f"{p}: no such file or directory")
 
 
@@ -103,5 +120,18 @@ def _kind_of(p: Path) -> str | None:
     return None
 
 
-def _is_skipped(p: Path) -> bool:
-    return any(part in _SKIP_DIRS for part in p.parts)
+def _is_skipped(relative: Path) -> bool:
+    return any(part in _SKIP_DIRS for part in relative.parts)
+
+
+_TEST_DIRS = {"tests", "test", "__tests__"}
+
+
+def _is_test_path(relative: Path) -> bool:
+    """Test code is not deployed, and tests routinely build deliberately-dangerous fake agents
+    (a benchmark of three real repos produced only test-file findings), so directory scans skip it
+    by default. `relative` is relative to the scan root, so scanning a `tests/` dir itself works."""
+    if any(part in _TEST_DIRS for part in relative.parts[:-1]):
+        return True
+    name = relative.name
+    return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")

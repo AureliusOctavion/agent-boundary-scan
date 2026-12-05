@@ -225,10 +225,27 @@ _KEYWORD_SOURCE: list[tuple[re.Pattern[str], SourceCategory]] = [
 ]
 
 
+# A keyword hit is discarded when its word is used in a known different sense. Kept as data (like
+# the tables above) so the exceptions are auditable. Found by the real-repo benchmark: the MCP git
+# server's `git_checkout` (switch branch) matched the purchase sense of "checkout".
+_KEYWORD_VETOES: list[tuple[Capability, str, re.Pattern[str]]] = [
+    (Capability.EXTERNAL_ACTION, "checkout", _words(r"git|branch|branches|commit|repo|repository")),
+]
+
+
+def _vetoed(cap: Capability, word: str, tokens: str) -> bool:
+    return any(
+        cap is veto_cap and word == veto_word and context.search(tokens)
+        for veto_cap, veto_word, context in _KEYWORD_VETOES
+    )
+
+
 def _capabilities_from_text(tokens: str) -> list[tuple[Capability, str]]:
     out: list[tuple[Capability, str]] = []
     for pattern, cap in _KEYWORD_CAPABILITY:
-        m = pattern.search(tokens)
+        # First non-vetoed hit, so a vetoed word does not mask a genuine one later in the text.
+        hits = (h for h in pattern.finditer(tokens) if not _vetoed(cap, h.group(0), tokens))
+        m = next(hits, None)
         if m:
             out.append((cap, f"keyword:'{m.group(0)}' -> {cap.value}"))
     return out

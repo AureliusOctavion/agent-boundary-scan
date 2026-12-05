@@ -72,8 +72,11 @@ flowchart LR
    `create_agent`, in-body `llm.bind_tools`), and modern multi-agent control flow
    (`Command(goto=...)` and `Send(...)` handoffs, `compile(interrupt_before/after=[...])` pause
    points). Each node's calls — **including those in local helper functions it calls**
-   (interprocedural) — are recorded as evidence. Anything too dynamic to resolve is reported as
-   `unresolved` rather than silently dropped.
+   (interprocedural) — are recorded as evidence. Tool lists held in a variable
+   (`tools = [a, b]; create_react_agent(model, tools)`, including `a + b` and `*splat`) are resolved;
+   anything too dynamic to resolve (a function call, a comprehension, a list mutated after
+   assignment) is reported as `unresolved` — listed with its file and line — rather than silently
+   dropped.
 2. **Classification** assigns each node capabilities and a source category using a signal hierarchy:
    AST-detected calls (HIGH) > MCP annotation hints / known dangerous tool classes like
    `CodeInterpreterTool`/`ShellTool` (MEDIUM) > name/description keywords (LOW). Confidence is
@@ -140,9 +143,16 @@ agent-boundary-scan scan graph.py --fail-on CRITICAL
 | `-o, --output` | Write the report to a file instead of stdout |
 | `--fail-on` | Severity gate for the exit code: `CRITICAL \| HIGH \| MEDIUM \| LOW` (default `HIGH`) |
 | `--config` | Path to an `.agent-boundary-scan.yml` (default: found next to the target) |
+| `--include-tests` | Also scan test code. Directory scans skip `tests/`, `test_*.py`, `*_test.py` and `conftest.py` by default, and say how many files were skipped. An explicitly named file is always scanned |
+| `--version` | Print the version and exit |
 
 **Exit codes:** `0` clean, `1` a finding at or above the `--fail-on` severity was found, `2`
-usage/scan error. That makes `scan` usable directly as a CI gate.
+usage/scan error (including an unreadable `--config`). That makes `scan` usable directly as a CI gate.
+
+**A clean exit is not a guarantee.** Two situations exit `0` but are called out in the output: a scan
+that found no `.py`/`.json` files at all ("NO files were scanned", plus a stderr warning), and
+constructs the analyzer could not resolve (listed as "NOT analyzed" with file and line). Neither
+fails the gate today; review them.
 
 ### Console output
 
@@ -183,7 +193,13 @@ trusted_boundaries:
 
 # Severity at or above which `scan` exits non-zero (overridable with --fail-on).
 fail_on_severity: HIGH
+
+# Scan test code in directory scans too (same as --include-tests). Default: false.
+include_tests: false
 ```
+
+Unknown keys are ignored with a warning (with a "did you mean" suggestion), so a typo such as
+`trusted_boundary:` is never silently a no-op.
 
 Keeping overrides in a checked-in file (rather than an in-code decorator) means they work for
 MCP-manifest-only scans too, and every trust decision is visible in one PR-reviewable place.
@@ -240,6 +256,12 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   the co-reachability model assumes all of a manifest's tools are exposed to one agent (can
   over-flag).
 - **MCP annotation hints** are server-supplied claims, treated as untrusted per the MCP spec.
+- **Test code is skipped by default in directory scans** (it is not deployed, and tests routinely
+  build deliberately-dangerous fake agents). Use `--include-tests` to scan it.
+- **Unresolved constructs don't fail the gate.** Tool lists built from function calls, MCP session
+  results or comprehensions are reported as "NOT analyzed" but the exit code stays `0`.
+- **MCP manifests flag generously.** The synthesized client hub counts as a user-input source, so
+  an MCP server exposing any write-type tool gets a (usually low/medium-confidence) finding.
 - **Cyclic-delegation** deliberately excludes agent↔tool ReAct loops (can miss a cycle through an
   agent that also wraps tools).
 
@@ -285,7 +307,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 166 tests (fixtures + unit + CLI/SARIF)
+pytest -q          # 198 tests (fixtures + unit + CLI/SARIF)
 ruff check .       # lint
 ```
 

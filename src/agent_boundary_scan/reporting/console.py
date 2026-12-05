@@ -8,13 +8,22 @@ from __future__ import annotations
 from agent_boundary_scan.pipeline import ScanResult
 from agent_boundary_scan.rules.scoring import SEVERITY_DESCENDING as _SEVERITY_ORDER
 
+_MAX_UNRESOLVED_SHOWN = 10
+
 
 def render_console(result: ScanResult) -> str:
     lines: list[str] = []
     n_files = len(result.files_scanned)
 
     if not result.findings:
-        lines.append(f"No findings. Scanned {n_files} file(s).")
+        if n_files == 0:
+            # "No findings" would read as "clean" when in fact nothing was analyzed at all.
+            lines.append(
+                "No findings, but NO files were scanned (no .py or .json found) — "
+                "nothing was analyzed."
+            )
+        else:
+            lines.append(f"No findings. Scanned {n_files} file(s).")
         _append_footer(lines, result)
         return "\n".join(lines)
 
@@ -47,9 +56,15 @@ def render_console(result: ScanResult) -> str:
 def _append_footer(lines: list[str], result: ScanResult) -> None:
     if result.unresolved:
         lines.append(
-            f"{len(result.unresolved)} unresolved construct(s) were not analyzed "
-            f"(dynamic/unsupported) — review manually."
+            f"{len(result.unresolved)} construct(s) were NOT analyzed (dynamic/unsupported), so "
+            f"the results above do not cover them — review manually:"
         )
+        for u in result.unresolved[:_MAX_UNRESOLVED_SHOWN]:
+            where = f"{u.file or '?'}:{u.line}" if u.line else (u.file or "?")
+            lines.append(f"  - {u.kind}: {u.detail}  [{where}]")
+        hidden = len(result.unresolved) - _MAX_UNRESOLVED_SHOWN
+        if hidden > 0:
+            lines.append(f"  ... and {hidden} more (use --format json for the full list)")
     for note in result.notes:
         lines.append(f"note: {note}")
     if result.truncated:

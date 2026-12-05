@@ -77,3 +77,47 @@ def test_output_to_file(write_file, tmp_path, vulnerable_langgraph):
     assert out.is_file()
     assert json.loads(out.read_text(encoding="utf-8"))["version"] == "2.1.0"
     assert res.exit_code in (0, 1)
+
+
+def test_missing_config_is_a_clean_exit_2_not_a_traceback(write_file, safe_langgraph, tmp_path):
+    p = write_file("graph.py", safe_langgraph)
+    res = runner.invoke(app, ["scan", str(p), "--config", str(tmp_path / "nope.yml")])
+    assert res.exit_code == 2  # must never collide with exit 1 ("findings found")
+    assert "cannot read config file" in res.output
+    assert "Traceback" not in res.output
+
+
+def test_unknown_config_key_warns_but_scans(write_file, safe_langgraph, tmp_path):
+    p = write_file("graph.py", safe_langgraph)
+    cfg = tmp_path / "c.yml"
+    cfg.write_text("trusted_boundary: [x]\n", encoding="utf-8")
+    res = runner.invoke(app, ["scan", str(p), "--config", str(cfg)])
+    assert res.exit_code == 0
+    assert "unknown config key" in res.output
+    assert "did you mean 'trusted_boundaries'" in res.output
+
+
+def test_scanning_nothing_is_not_reported_as_a_plain_clean_result(tmp_path):
+    (tmp_path / "notes.txt").write_text("x", encoding="utf-8")
+    res = runner.invoke(app, ["scan", str(tmp_path)])
+    assert res.exit_code == 0
+    assert "NO files were scanned" in res.output
+    assert "warning: no scannable files" in res.output
+    assert "No findings." not in res.output  # the plain-clean sentence must not appear
+
+
+def test_unresolved_constructs_are_listed_not_just_counted(write_file):
+    src = "tools = load_tools()\nagent = create_react_agent(model, tools)\n"
+    p = write_file("graph.py", src)
+    res = runner.invoke(app, ["scan", str(p)])
+    assert "NOT analyzed" in res.output
+    assert "dynamic_tool_list: tools" in res.output  # says WHAT and (below) WHERE
+    assert "graph.py:2" in res.output
+
+
+def test_version_flag():
+    from agent_boundary_scan import __version__
+
+    res = runner.invoke(app, ["--version"])
+    assert res.exit_code == 0
+    assert res.output.strip() == f"agent-boundary-scan {__version__}"

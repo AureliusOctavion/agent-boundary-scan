@@ -27,10 +27,33 @@ def test_loads_trusted_boundaries(tmp_path):
     assert cfg.fail_on_severity == "CRITICAL"
 
 
-def test_unknown_keys_are_ignored(tmp_path):
+def test_unknown_keys_are_ignored_but_recorded(tmp_path):
     p = _write(tmp_path, "trusted_boundaries: [a]\nfuture_option: 42\n")
     cfg = load_config_file(p)
     assert cfg.trusted_boundaries == ["a"]
+    assert cfg.unknown_keys == ["'future_option'"]
+
+
+def test_typo_suggests_the_intended_key(tmp_path):
+    p = _write(tmp_path, "trusted_boundary: [a]\nfail_on: HIGH\n")
+    cfg = load_config_file(p)
+    assert cfg.trusted_boundaries == []  # the typo'd setting is not applied...
+    assert any("did you mean 'trusted_boundaries'" in k for k in cfg.unknown_keys)  # ...but loud
+
+
+def test_unknown_keys_are_not_serialized(tmp_path):
+    cfg = load_config_file(_write(tmp_path, "oops: 1\n"))
+    assert "unknown_keys" not in cfg.model_dump()
+
+
+def test_missing_config_file_raises_value_error(tmp_path):
+    with pytest.raises(ValueError, match="cannot read config file"):
+        load_config_file(tmp_path / "nope.yml")
+
+
+def test_directory_as_config_file_raises_value_error(tmp_path):
+    with pytest.raises(ValueError, match="cannot read config file"):
+        load_config_file(tmp_path)
 
 
 def test_empty_file_is_defaults(tmp_path):

@@ -132,3 +132,22 @@ def test_substring_false_positives_are_avoided():
     publish = classify_node(_node(name="publish_post", description="publish a blog post"))
     assert Capability.CODE_EXEC not in publish.capabilities
     assert Capability.NETWORK_EGRESS in publish.capabilities
+
+
+# --- keyword vetoes: a word used in a known different sense must not trigger its capability ---
+
+
+def test_git_checkout_is_not_a_purchase():
+    n = classify_node(_node("git_checkout", description="Switches branches or restores files"))
+    assert Capability.EXTERNAL_ACTION not in n.capabilities
+
+
+def test_commerce_checkout_is_still_an_external_action():
+    n = classify_node(_node("checkout_cart", description="Complete the order and pay"))
+    assert Capability.EXTERNAL_ACTION in n.capabilities
+
+
+def test_veto_does_not_mask_a_genuine_later_keyword():
+    # "checkout" is vetoed by "git", but "refund" is a real EXTERNAL_ACTION word in the same text.
+    n = classify_node(_node("git_checkout_and_refund", description="refund the customer"))
+    assert Capability.EXTERNAL_ACTION in n.capabilities

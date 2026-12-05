@@ -8,6 +8,7 @@ trust override auditable in one PR-visible place.
 
 from __future__ import annotations
 
+import difflib
 from pathlib import Path
 
 import yaml
@@ -24,6 +25,12 @@ class Config(BaseModel):
     trusted_boundaries: list[str] = Field(default_factory=list)
     # Severity at or above which `scan` exits non-zero (CI gate); CLI `--fail-on` overrides it.
     fail_on_severity: str = "HIGH"
+    # Directory scans skip test code (tests/ dirs, test_*.py, *_test.py, conftest.py) by default.
+    include_tests: bool = False
+    # Keys present in the file that this version does not recognize (typically typos). Not part of
+    # the file format; populated by `load_config_file` so the CLI can warn instead of silently
+    # ignoring a setting the user believes is active.
+    unknown_keys: list[str] = Field(default_factory=list, exclude=True)
 
 
 def load_config(target: str | Path) -> Config:
@@ -44,11 +51,24 @@ def load_config_file(path: str | Path) -> Config:
     """Parse a specific config file. Raises ValueError on invalid YAML or a non-mapping root."""
     p = Path(path)
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"{p}: cannot read config file: {exc.strerror or exc}") from exc
+    try:
+        data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ValueError(f"{p}: invalid YAML: {exc}") from exc
     if data is None:
         return Config()
     if not isinstance(data, dict):
         raise ValueError(f"{p}: config root must be a mapping")
-    return Config(**data)
+    known = set(Config.model_fields) - {"unknown_keys"}
+    unknown = sorted(str(key) for key in data if key not in known)
+    config = Config(**{k: v for k, v in data.items() if k in known})
+    config.unknown_keys = [_describe_unknown_key(key, known) for key in unknown]
+    return config
+
+
+def _describe_unknown_key(key: str, known: set[str]) -> str:
+    close = difflib.get_close_matches(key, sorted(known), n=1)
+    return f"'{key}' (did you mean '{close[0]}'?)" if close else f"'{key}'"

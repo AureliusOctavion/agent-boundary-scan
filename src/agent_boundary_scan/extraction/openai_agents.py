@@ -23,6 +23,7 @@ from agent_boundary_scan.extraction.common import (
     _add_node,
     _find_agent_vars,
     _index_funcdefs,
+    _index_list_vars,
     _kwarg,
     _last_name,
     _link_tools,
@@ -58,6 +59,7 @@ def parse_openai_agents_source(path: str | Path) -> ExtractionResult:
         return ExtractionResult()
 
     funcdefs = _index_funcdefs(tree)
+    lists = _index_list_vars(tree)
     result = ExtractionResult()
     node_ids: set[str] = set()
 
@@ -75,7 +77,9 @@ def parse_openai_agents_source(path: str | Path) -> ExtractionResult:
         )
 
     for var, call in agent_vars.items():
-        _link_tools(var, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno)
+        _link_tools(
+            var, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno, lists
+        )
         _link_handoffs(var, _kwarg(call, "handoffs"), result, p, call.lineno)
 
     guarded = _guarded_nodes(tree, agent_vars)

@@ -29,11 +29,13 @@ import ast
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
+    ListIndex,
     _action_funcname,
     _add_node,
     _const_str,
     _edge_endpoint,
     _index_funcdefs,
+    _index_list_vars,
     _last_name,
     _link_control_handoffs,
     _link_tools,
@@ -68,6 +70,7 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
         raise ValueError(f"{p}: could not parse Python source: {exc}") from exc
 
     funcdefs = _index_funcdefs(tree)
+    lists = _index_list_vars(tree)
     builder_vars = _find_builder_vars(tree)
     factory_vars = _find_factory_vars(tree)  # var name -> the create_*agent Call it was assigned
 
@@ -82,7 +85,7 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
         method = call.func.attr  # type: ignore[union-attr]
         if method == "add_node":
             _handle_add_node(
-                call, funcdefs, factory_vars, consumed_factory_vars, result, node_ids, p
+                call, funcdefs, lists, factory_vars, consumed_factory_vars, result, node_ids, p
             )
         elif method == "add_edge":
             _handle_add_edge(call, result, p)
@@ -96,7 +99,7 @@ def parse_langgraph_source(path: str | Path) -> ExtractionResult:
     for var, factory_call in factory_vars.items():
         if var in consumed_factory_vars or var in node_ids:
             continue
-        _handle_factory_agent(var, factory_call, funcdefs, result, node_ids, p)
+        _handle_factory_agent(var, factory_call, funcdefs, lists, result, node_ids, p)
 
     # Nodes named in compile(interrupt_before/after=[...]) are human-in-the-loop pause points.
     for node in result.nodes:
@@ -154,6 +157,7 @@ def _is_builder_call(node: ast.AST, builder_vars: set[str]) -> bool:
 def _handle_add_node(
     call: ast.Call,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    lists: ListIndex,
     factory_vars: dict[str, ast.Call],
     consumed_factory_vars: set[str],
     result: ExtractionResult,
@@ -180,13 +184,15 @@ def _handle_add_node(
     # ToolNode([...]) registered directly as the action.
     if isinstance(action, ast.Call) and _last_name(action.func) == "ToolNode":
         _add_agent_node(result, node_ids, name, p, call.lineno)
-        _link_tools(name, action, funcdefs, result, node_ids, p, call.lineno)
+        _link_tools(name, action, funcdefs, result, node_ids, p, call.lineno, lists)
         return
 
     # create_react_agent(...)/create_agent(...) as the action.
     if isinstance(action, ast.Call) and _last_name(action.func) in _AGENT_FACTORIES:
         _add_agent_node(result, node_ids, name, p, call.lineno)
-        _link_tools(name, _factory_tools_expr(action), funcdefs, result, node_ids, p, call.lineno)
+        _link_tools(
+            name, _factory_tools_expr(action), funcdefs, result, node_ids, p, call.lineno, lists
+        )
         return
 
     # add_node("x", agent) where `agent = create_react_agent(...)` was assigned earlier.
@@ -194,7 +200,7 @@ def _handle_add_node(
         consumed_factory_vars.add(action.id)
         _add_agent_node(result, node_ids, name, p, call.lineno)
         tools_expr = _factory_tools_expr(factory_vars[action.id])
-        _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno)
+        _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno, lists)
         return
 
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
@@ -215,7 +221,7 @@ def _handle_add_node(
         ),
     )
     if funcdef is not None:
-        _link_bound_tools(funcdef, name, funcdefs, result, node_ids, p)
+        _link_bound_tools(funcdef, name, funcdefs, lists, result, node_ids, p)
         _link_control_handoffs(funcdef, name, result, p)
 
 
@@ -223,6 +229,7 @@ def _handle_factory_agent(
     name: str,
     factory_call: ast.Call,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    lists: ListIndex,
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
@@ -230,7 +237,7 @@ def _handle_factory_agent(
     """Model a standalone `agent = create_react_agent(model, tools)` as AGENT node + TOOL nodes."""
     _add_agent_node(result, node_ids, name, p, factory_call.lineno)
     tools_expr = _factory_tools_expr(factory_call)
-    _link_tools(name, tools_expr, funcdefs, result, node_ids, p, factory_call.lineno)
+    _link_tools(name, tools_expr, funcdefs, result, node_ids, p, factory_call.lineno, lists)
 
 
 def _add_agent_node(
@@ -255,6 +262,7 @@ def _link_bound_tools(
     funcdef: ast.FunctionDef | ast.AsyncFunctionDef,
     owner_id: str,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    lists: ListIndex,
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
@@ -270,7 +278,7 @@ def _link_bound_tools(
             for kw in node.keywords:
                 if kw.arg == "tools":
                     tools_expr = kw.value
-        _link_tools(owner_id, tools_expr, funcdefs, result, node_ids, p, node.lineno)
+        _link_tools(owner_id, tools_expr, funcdefs, result, node_ids, p, node.lineno, lists)
 
 
 def _factory_tools_expr(call: ast.Call) -> ast.expr | None:

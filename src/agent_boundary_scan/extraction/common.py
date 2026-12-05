@@ -13,6 +13,7 @@ sibling parser modules but not part of the public API.
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_boundary_scan.ir import (
@@ -98,6 +99,80 @@ def _index_funcdefs(tree: ast.AST) -> dict[str, ast.FunctionDef | ast.AsyncFunct
 
 def _unresolved(kind: str, call: ast.Call, p: Path) -> Unresolved:
     return Unresolved(kind=kind, detail=ast.unparse(call)[:120], file=str(p), line=call.lineno)
+
+
+# --------------------------------------------------------------------------- tool-list variables
+
+_LIST_MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear"})
+
+
+@dataclass
+class ListIndex:
+    """Names bound to a list/tuple literal (or a `+` of them), so `tools=tools` can be resolved.
+
+    `values` maps a name to its first literal assignment. `mutated` holds names that are assigned
+    more than once, augmented (`+=`), or mutated in place (`.append(...)`): their literal is still
+    followed, but the unknown remainder is reported as Unresolved rather than silently dropped.
+    Scope is not modelled (names are matched file-wide), so a collision shows up as "mutated".
+    """
+
+    values: dict[str, ast.expr] = field(default_factory=dict)
+    mutated: set[str] = field(default_factory=set)
+
+
+def _index_list_vars(tree: ast.AST) -> ListIndex:
+    index = ListIndex()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if isinstance(node.value, (ast.List, ast.Tuple, ast.BinOp)):
+                    if target.id in index.values:
+                        index.mutated.add(target.id)
+                    else:
+                        index.values[target.id] = node.value
+                else:
+                    index.mutated.add(target.id)  # rebound to something we can't follow
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            index.mutated.add(node.target.id)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _LIST_MUTATORS
+            and isinstance(node.func.value, ast.Name)
+        ):
+            index.mutated.add(node.func.value.id)
+    return index
+
+
+def _flatten_tool_exprs(
+    expr: ast.expr, lists: ListIndex | None, _seen: frozenset[str] = frozenset()
+) -> tuple[list[ast.expr], list[str]]:
+    """Flatten a tools expression to (element exprs, descriptions of unresolvable parts)."""
+    if isinstance(expr, (ast.List, ast.Tuple)):
+        elements: list[ast.expr] = []
+        dynamic: list[str] = []
+        for elt in expr.elts:
+            if isinstance(elt, ast.Starred):
+                sub_e, sub_d = _flatten_tool_exprs(elt.value, lists, _seen)
+                elements += sub_e
+                dynamic += sub_d
+            else:
+                elements.append(elt)
+        return elements, dynamic
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left_e, left_d = _flatten_tool_exprs(expr.left, lists, _seen)
+        right_e, right_d = _flatten_tool_exprs(expr.right, lists, _seen)
+        return left_e + right_e, left_d + right_d
+    if isinstance(expr, ast.Name) and lists is not None and expr.id in lists.values:
+        if expr.id in _seen:  # `tools = tools + [x]` style self-reference
+            return [], [expr.id]
+        elements, dynamic = _flatten_tool_exprs(lists.values[expr.id], lists, _seen | {expr.id})
+        if expr.id in lists.mutated:
+            dynamic.append(f"{expr.id} (modified after assignment)")
+        return elements, dynamic
+    return [], [ast.unparse(expr)[:120]]
 
 
 # --------------------------------------------------------------------------- keyword args
@@ -324,26 +399,33 @@ def _link_tools(
     node_ids: set[str],
     p: Path,
     line: int,
+    lists: ListIndex | None = None,
 ) -> None:
     """Create TOOL nodes + DELEGATION edges from owner_id for each tool in a tool-list expression.
 
-    Accepts a list/tuple literal, or a ToolNode([...]) wrapper (unwrapped to its list). Non-literal
-    tool lists (a variable, a comprehension) are surfaced as Unresolved rather than guessed.
+    Accepts a list/tuple literal, a ToolNode([...]) wrapper (unwrapped to its list), or a variable
+    bound to such a literal (resolved via `lists`; also `a + b` and `*splat`). Anything that cannot
+    be resolved (a function call, a comprehension, an in-place-mutated list's extra items) is
+    surfaced as Unresolved rather than guessed, while the resolvable part is still linked.
     """
     if tools_expr is None:
         return  # e.g. a factory call with no tools argument -> model the agent node only.
 
     if isinstance(tools_expr, ast.Call) and _last_name(tools_expr.func) == "ToolNode":
         tools_expr = tools_expr.args[0] if tools_expr.args else None
+        if tools_expr is None:
+            result.unresolved.append(
+                Unresolved(kind="dynamic_tool_list", detail="<empty>", file=str(p), line=line)
+            )
+            return
 
-    if not isinstance(tools_expr, (ast.List, ast.Tuple)):
-        detail = ast.unparse(tools_expr)[:120] if tools_expr is not None else "<empty>"
+    elements, dynamic = _flatten_tool_exprs(tools_expr, lists)
+    for detail in dynamic:
         result.unresolved.append(
             Unresolved(kind="dynamic_tool_list", detail=detail, file=str(p), line=line)
         )
-        return
 
-    for element in tools_expr.elts:
+    for element in elements:
         tool_name = _action_funcname(element)
         if tool_name is None:
             result.unresolved.append(

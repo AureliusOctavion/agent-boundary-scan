@@ -11,6 +11,7 @@ from pathlib import Path
 
 import typer
 
+from agent_boundary_scan import __version__
 from agent_boundary_scan.config import Config, load_config, load_config_file
 from agent_boundary_scan.ir import Severity
 from agent_boundary_scan.pipeline import scan_path
@@ -24,8 +25,22 @@ app = typer.Typer(
 )
 
 
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"agent-boundary-scan {__version__}")
+        raise typer.Exit()
+
+
 @app.callback()
-def main() -> None:
+def main(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_print_version,
+        is_eager=True,
+        help="Show the version and exit.",
+    ),
+) -> None:
     """agent-boundary-scan: static analysis for confused-deputy paths in agent graphs."""
 
 
@@ -44,6 +59,9 @@ def scan(
     config_path: str | None = typer.Option(
         None, "--config", help="Path to an .agent-boundary-scan.yml (default: next to target)."
     ),
+    include_tests: bool = typer.Option(
+        False, "--include-tests", help="Also scan test code (skipped by default in directories)."
+    ),
 ) -> None:
     """Scan a path for unmitigated source->sink paths and other agent-boundary findings."""
     if output_format not in FORMATS:
@@ -52,10 +70,13 @@ def scan(
         raise typer.Exit(code=2)
 
     try:
-        config = _resolve_config(path, config_path, fail_on)
+        config = _resolve_config(path, config_path, fail_on, include_tests)
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
+
+    for key in config.unknown_keys:
+        typer.echo(f"warning: ignoring unknown config key {key}", err=True)
 
     threshold = _parse_severity(config.fail_on_severity)
     if threshold is None:
@@ -67,6 +88,10 @@ def scan(
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
+
+    if not result.files_scanned:
+        # Matters most for json/sarif, where "no findings" is indistinguishable from clean.
+        typer.echo(f"warning: no scannable files (.py or .json) found in {path}", err=True)
 
     rendered = FORMATS[output_format](result)
     if output:
@@ -80,10 +105,14 @@ def scan(
     raise typer.Exit(code=0)
 
 
-def _resolve_config(path: str, config_path: str | None, fail_on: str | None) -> Config:
+def _resolve_config(
+    path: str, config_path: str | None, fail_on: str | None, include_tests: bool = False
+) -> Config:
     config = load_config_file(config_path) if config_path else load_config(path)
     if fail_on:
         config.fail_on_severity = fail_on.upper()
+    if include_tests:
+        config.include_tests = True
     return config
 
 
