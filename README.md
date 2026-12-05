@@ -6,12 +6,13 @@ exec, file write, credential access, network egress, agent delegation) with no t
 between. It reads an agent/tool graph and reports where the unvalidated paths are, the way a SAST
 tool flags SQL injection before the query ever runs.
 
-Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, and **MCP** (both server manifests and
-**FastMCP** `@mcp.tool` server source, the latter giving HIGH-confidence analysis of the real tool
-bodies). Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
+Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, **Pydantic AI**, **AutoGen**
+(AgentChat), **Google ADK**, and **MCP** (both server manifests and **FastMCP** `@mcp.tool` server
+source, the latter giving HIGH-confidence analysis of the real tool bodies). Python only; imports
+between the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.2.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.3.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -36,7 +37,7 @@ before deployment) is the gap this fills.
 flowchart LR
     subgraph Extraction
         A1[LangGraph parser]
-        A2[OpenAI Agents / CrewAI parsers]
+        A2[OpenAI Agents / CrewAI /<br/>Pydantic AI / AutoGen / ADK parsers]
         A3[FastMCP / MCP manifest parser]
     end
     B[Capability + source<br/>classification]
@@ -250,7 +251,7 @@ Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `min-confidence` (defa
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-    rev: v1.2.0
+    rev: v1.3.0
     hooks:
       - id: agent-boundary-scan
 ```
@@ -264,6 +265,15 @@ This is a **triage/assist** tool, not a proof of safety. A clean scan means "no 
 red flags, plus here is where I couldn't see" — never "safe". Key false-negative/false-positive
 risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 
+- **Framework approval gates count as human-in-the-loop boundaries**: Pydantic AI
+  `requires_approval=True`, AutoGen `CodeExecutorAgent(approval_func=...)`, Google ADK
+  `FunctionTool(require_confirmation=True)` and `before_tool_callback` are trusted as declared, like
+  LangGraph `interrupt_before`. An approval that people click through protects nothing.
+- **Code executors are CODE_EXEC even when sandboxed** (Docker, containers, ADK's hosted executor):
+  the finding names the executor so you can judge the sandbox.
+- **Agents imported from another file** (ADK's usual `sub_agents/` layout) are listed as
+  `cross_file_agent`; graphs split across files are not joined yet. MCP toolsets/workbenches are
+  listed as `external_toolset`. AG2 (the AutoGen fork's new 1.x API) is not supported.
 - **Heuristic classification** (LOW-confidence, keyword-based) both under- and over-classifies;
   confidence is always reported so you can weigh it.
 - **Interprocedural analysis covers local helpers, `self.` methods and imports between the scanned
@@ -325,7 +335,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 307 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 352 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

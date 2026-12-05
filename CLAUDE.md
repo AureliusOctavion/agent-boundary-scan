@@ -3474,7 +3474,7 @@ _Fill in as the codebase takes shape:_
   (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
   `--fail-on` (default HIGH) and `--min-confidence` (default LOW), 2 usage/scan error. Directory scans skip test code unless
   `--include-tests`.
-- **Test:** `pytest -q` (307 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+- **Test:** `pytest -q` (352 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
   unreferenced fixture). `tests/test_golden.py` snapshots every fixture's full output; after an
   intended change run `UPDATE_GOLDEN=1 pytest tests/test_golden.py` and review the JSON diff. Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
   `python benchmark/injecagent_bench.py`.
@@ -3486,7 +3486,8 @@ _Fill in as the codebase takes shape:_
 - **Architecture notes:** pipeline is extraction -> classification -> networkx graph -> boundary
   detection -> taint reachability -> rules -> scoring -> reporting (`pipeline.scan_path`; one graph
   per file, but imports resolve across the scan's files via `extraction/project.py`). Extraction
-  (`extraction/`: langgraph, fastmcp, openai_agents, crewai, mcp, registered in `PYTHON_PARSERS`;
+  (`extraction/`: langgraph, fastmcp, openai_agents, crewai, pydantic_ai, autogen, google_adk, mcp;
+  Python parsers registered with their import gates in `PYTHON_PARSERS`;
   each file parsed once; shared helpers and the `Symbols` table in `common.py`) records evidence only; `graph/classify.py` assigns capabilities/sources.
   Five rules in `rules/engine.py`: confused-deputy, lethal-trifecta, cyclic-delegation,
   guardrail-only, tool-injection. Inter-node taint is reachability by design (DESIGN.md §5a).

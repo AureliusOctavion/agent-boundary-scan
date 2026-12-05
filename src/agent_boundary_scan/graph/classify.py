@@ -152,13 +152,32 @@ _KNOWN_TOOL_CLASS_CAPABILITY: dict[str, Capability] = {
     "FileReadTool": Capability.FILE_READ,
     "ReadFileTool": Capability.FILE_READ,
     "DirectoryReadTool": Capability.FILE_READ,
+    # Code executors run model-written code. Sandboxed ones count too (decision D11): sandboxes
+    # have escapes and usually network access; the node name shows which executor it is.
+    "LocalCommandLineCodeExecutor": Capability.CODE_EXEC,  # AutoGen
+    "DockerCommandLineCodeExecutor": Capability.CODE_EXEC,
+    "DockerJupyterCodeExecutor": Capability.CODE_EXEC,
+    "JupyterCodeExecutor": Capability.CODE_EXEC,
+    "ACADynamicSessionsCodeExecutor": Capability.CODE_EXEC,
+    "PythonCodeExecutionTool": Capability.CODE_EXEC,
+    "UnsafeLocalCodeExecutor": Capability.CODE_EXEC,  # Google ADK
+    "BuiltInCodeExecutor": Capability.CODE_EXEC,
+    "ContainerCodeExecutor": Capability.CODE_EXEC,
+    "VertexAiCodeExecutor": Capability.CODE_EXEC,
+    "GkeCodeExecutor": Capability.CODE_EXEC,
+    "AgentEngineSandboxCodeExecutor": Capability.CODE_EXEC,
 }
 # Tool classes that fetch external content: both a network egress AND an untrusted source.
 _KNOWN_UNTRUSTED_TOOL_CLASSES: frozenset[str] = frozenset({
     "ScrapeWebsiteTool", "SeleniumScrapingTool", "FirecrawlScrapeWebsiteTool", "SpiderTool",
     "WebsiteSearchTool", "SerperDevTool", "BraveSearchTool", "GithubSearchTool",
     "YoutubeSearchTool",
+    # Google ADK built-ins that fetch an arbitrary (model-chosen) URL
+    "url_context", "load_web_page",
 })
+# Tools that bring in untrusted content but only send a query to a fixed, trusted endpoint: a
+# source, not an egress sink (Google ADK's hosted search grounding).
+_KNOWN_SOURCE_ONLY_TOOLS: frozenset[str] = frozenset({"google_search", "enterprise_web_search"})
 
 
 def _capabilities_from_tool_class(name: str) -> list[tuple[Capability, str]]:
@@ -172,7 +191,7 @@ def _capabilities_from_tool_class(name: str) -> list[tuple[Capability, str]]:
 
 
 def _source_from_tool_class(name: str) -> tuple[SourceCategory, str] | None:
-    if name in _KNOWN_UNTRUSTED_TOOL_CLASSES:
+    if name in _KNOWN_UNTRUSTED_TOOL_CLASSES or name in _KNOWN_SOURCE_ONLY_TOOLS:
         return SourceCategory.UNTRUSTED_EXTERNAL, f"tool-class:{name} -> UNTRUSTED_EXTERNAL"
     return None
 

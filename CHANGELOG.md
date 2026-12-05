@@ -1,6 +1,30 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
+
+### Added (roadmap Phase 2): three more frameworks
+APIs verified against pydantic-ai-slim 2.79.0, autogen-agentchat 0.7.5 and google-adk 2.16.0.
+- **Pydantic AI**: `Agent(tools=, toolsets=)`, `@agent.tool` / `@agent.tool_plain`, `Tool(...)`,
+  `FunctionToolset`, agent delegation from inside a tool (`other.run(...)`).
+- **AutoGen AgentChat**: `AssistantAgent(tools=, handoffs=)`, `FunctionTool`, `CodeExecutorAgent`,
+  teams (shared conversation), `DiGraphBuilder` edges.
+- **Google ADK**: `Agent`/`LlmAgent` and Sequential/Parallel/Loop agents, `tools=`, `sub_agents=`,
+  `AgentTool`, `code_executor=`, built-in search and URL tools.
+- Declared approval gates are human-in-the-loop boundaries (D10): `requires_approval=True`,
+  `ApprovalRequiredToolset`, `approval_func=`, `require_confirmation=True`. ADK
+  `before_tool_callback` is a declared guardrail (D5). Code executors are CODE_EXEC even when
+  sandboxed (D11).
+- Framework-injected context parameters (`RunContext`, `RunContextWrapper`, `ToolContext`,
+  `CancellationToken`) are no longer treated as model input.
+- MCP toolsets/workbenches and agents imported from other files are reported (`external_toolset`,
+  `cross_file_agent`) instead of being silently missed.
+
+### Fixed
+- The OpenAI Agents parser claimed files of other frameworks that also import a local `agents`
+  package (an ADK or Pydantic AI app's own `agents/` module).
+- Cyclic delegation ignores data-flow edges (a result returning to its caller, shared context), as
+  rule 3's definition says; previously only latent, it would have flagged every ADK parent/sub-agent
+  pair and every AutoGen team.
 
 ### Added (roadmap Phase 1)
 - **Cross-file resolution.** Imports resolve against the scan's own Python files, so a tool or helper

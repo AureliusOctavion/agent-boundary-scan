@@ -1,9 +1,10 @@
 """Extraction stage: parse inputs into a normalized IR of nodes and edges.
 
 Supported inputs: MCP server manifests (mcp.py), FastMCP server source (fastmcp.py), and
-LangGraph (langgraph.py), OpenAI Agents SDK (openai_agents.py) and CrewAI (crewai.py) Python
-source. Shared AST helpers live in common.py. AutoGen, Google ADK etc. are future work
-(DESIGN.md §10).
+LangGraph (langgraph.py), OpenAI Agents SDK (openai_agents.py), CrewAI (crewai.py), Pydantic AI
+(pydantic_ai.py), AutoGen AgentChat (autogen.py) and Google ADK (google_adk.py) Python
+source. Shared AST helpers live in common.py; cross-file import resolution in project.py. AG2
+and other frameworks are future work (DESIGN.md §10).
 """
 
 from __future__ import annotations
@@ -13,14 +14,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_boundary_scan.extraction.autogen import imports_autogen, parse_autogen_source
 from agent_boundary_scan.extraction.common import PyModule, load_module
 from agent_boundary_scan.extraction.crewai import _imports_crewai, parse_crewai_source
 from agent_boundary_scan.extraction.fastmcp import parse_fastmcp_source
+from agent_boundary_scan.extraction.google_adk import imports_google_adk, parse_google_adk_source
 from agent_boundary_scan.extraction.langgraph import parse_langgraph_source
 from agent_boundary_scan.extraction.mcp import parse_mcp_manifest
 from agent_boundary_scan.extraction.openai_agents import (
     _imports_agents_sdk,
     parse_openai_agents_source,
+)
+from agent_boundary_scan.extraction.pydantic_ai import (
+    imports_pydantic_ai,
+    parse_pydantic_ai_source,
 )
 from agent_boundary_scan.ir import ExtractionResult
 
@@ -30,6 +37,9 @@ __all__ = [
     "parse_fastmcp_source",
     "parse_openai_agents_source",
     "parse_crewai_source",
+    "parse_pydantic_ai_source",
+    "parse_autogen_source",
+    "parse_google_adk_source",
     "parse_python_source",
     "PYTHON_PARSERS",
 ]
@@ -40,9 +50,9 @@ class PythonParser:
     """One framework parser. `gate` (when set) says whether a module imports that framework.
 
     Gates matter for frameworks that share a constructor name (`Agent(...)` exists in the OpenAI
-    Agents SDK, CrewAI, and more to come): a parser only runs on modules that import its framework,
-    so it can never mis-read another framework's `Agent`. Ungated parsers key on framework-specific
-    constructs (`StateGraph`, `@mcp.tool`) and return nothing on other files.
+    Agents SDK, CrewAI, Pydantic AI and Google ADK): a parser only runs on modules that import its
+    framework, so it can never mis-read another framework's `Agent`. Ungated parsers key on
+    framework-specific constructs (`StateGraph`, `@mcp.tool`) and return nothing on other files.
     """
 
     name: str
@@ -55,6 +65,9 @@ PYTHON_PARSERS: tuple[PythonParser, ...] = (
     PythonParser("fastmcp", parse_fastmcp_source),
     PythonParser("openai_agents", parse_openai_agents_source, _imports_agents_sdk),
     PythonParser("crewai", parse_crewai_source, _imports_crewai),
+    PythonParser("pydantic_ai", parse_pydantic_ai_source, imports_pydantic_ai),
+    PythonParser("autogen", parse_autogen_source, imports_autogen),
+    PythonParser("google_adk", parse_google_adk_source, imports_google_adk),
 )
 
 

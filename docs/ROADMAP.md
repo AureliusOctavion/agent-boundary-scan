@@ -18,6 +18,9 @@ once they ship; this file tracks the plan and its status.
 | D7 | Finding confidence (review item 2) | A finding takes the confidence of the capability that sets its severity (min with the source's), not the node's best signal. Restores the documented meaning of confidence. |
 | D8 | Override audit trail (review item 3) | Findings cleared by `trusted_boundaries` are reported as suppressed: JSON `suppressed` list, SARIF `suppressions`, console count. They never affect the exit code. |
 | D9 | Node identity (review item 8) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
+| D10 | Framework approval gates | Pydantic AI `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen `CodeExecutorAgent(approval_func=...)` and ADK `FunctionTool(require_confirmation=True)` count as human-in-the-loop boundaries (`is_interrupt_point`), like LangGraph `interrupt_before`: trusted as declared; cleared findings stay visible only via override audit if overridden, and fix advice already ranks approval last. |
+| D11 | Sandboxed code executors | Docker / container / ADK `BuiltInCodeExecutor` / Vertex / GKE executors are still CODE_EXEC (model-chosen code runs; sandboxes have escapes and network access). The evidence names the executor so a reviewer can see it is sandboxed. |
+| D12 | AG2 | AG2 1.x (the fork with a new `ag2` package) is future work, not Phase 2. Phase 2 covers Microsoft AutoGen AgentChat. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -88,7 +91,7 @@ Item 8 (qualified node ids, D9) lands with Phase 1, which needs it. Minor cleanu
 importing a private helper from `classify.py`; the cross-parser merge silently dropping duplicate
 nodes; docstrings that claim mitigated paths are reported.
 
-### Phase 1 — Cross-file symbol resolution (Python)  *(done locally 2026-12-05; CI pending push)*
+### Phase 1 — Cross-file symbol resolution (Python)  *(done 2026-12-05; CI green on all 7 jobs, commit e34499c)*
 
 Replanned at the start of the phase (changes to the agreed plan, with reasons):
 - Review item 9 (typed boundary evidence) dropped: D4 and D5 map onto the existing
@@ -109,7 +112,10 @@ langgraph's 8 `dynamic_edge` items were lists, 1 a conditional; the other 4 are 
   that defines it.
 - Follow `self.method()` calls within a tool class.
 
-### Phase 2 — Pydantic AI, AutoGen, Google ADK
+### Phase 2 — Pydantic AI, AutoGen, Google ADK  *(done locally 2026-12-05, released as 1.3.0; CI pending push)*
+
+APIs verified 2026-12-05 against the published wheels (source read, not executed):
+pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, google-adk 2.16.0.
 - Verify each framework's current API (docs + source at a pinned version) before writing a parser.
 - Pydantic AI: `Agent(tools=...)`, `@agent.tool`, `@agent.tool_plain`.
 - AutoGen: `AssistantAgent(tools=...)`, `FunctionTool`, teams and handoffs, local code executors as a
@@ -145,6 +151,17 @@ langgraph's 8 `dynamic_edge` items were lists, 1 a conditional; the other 4 are 
 - A file that builds several graphs reusing node names (common in test files) is merged into one
   graph and reports `duplicate_node_name`; this can also join unrelated graphs into false paths.
   Keying nodes per builder variable belongs in the Phase 6 design.
+
+- (Phase 2) A lethal-trifecta on one adk-samples tool whose "private data" leg is `os.getenv` reads
+  of API configuration: config env vars are classified CREDENTIAL_ACCESS. Same weak-trifecta
+  family as below; candidate fix: distinguish secrets from configuration, or require the private
+  data and egress legs to be different nodes.
+- (Phase 2) A single fetch tool whose name contains "read" (e.g. `read_status_feed`, which only
+  does an HTTP GET) satisfies all three lethal-trifecta legs by itself: untrusted input and egress
+  from the call, "private data" from the LOW keyword `read` -> FILE_READ. Pre-existing; changing
+  keyword classification is out of Phase 2's scope. Candidate fix: require the trifecta's legs to
+  come from at least two signals that are not the same call, or veto `read` -> FILE_READ when the
+  node's only calls are network calls.
 
 ### Phase 6 — Cross-file graph merge (design only)
 - Measure how often real repos split one graph across files, or connect an agent to an in-repo MCP

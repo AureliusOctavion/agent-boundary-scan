@@ -1,4 +1,10 @@
 {
+  "safe/autogen_approval.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/cross_file_app_validated/agent.py": {
     "findings": [],
     "notes": [],
@@ -11,6 +17,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/google_adk_confirmation.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/human_approval_langgraph.py": {
     "findings": [],
     "notes": [],
@@ -18,6 +30,12 @@
     "unresolved": []
   },
   "safe/interrupt_before_langgraph.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "safe/pydantic_ai_approval.py": {
     "findings": [],
     "notes": [],
     "truncated": false,
@@ -37,6 +55,71 @@
   },
   "safe/validated_langgraph.py": {
     "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/autogen_team.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "LocalCommandLineCodeExecutor: tool-class:LocalCommandLineCodeExecutor -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/autogen_team.py",
+        "line": 20,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'LocalCommandLineCodeExecutor' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> researcher -> coder -> LocalCommandLineCodeExecutor.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "researcher",
+          "coder",
+          "coder.LocalCommandLineCodeExecutor"
+        ],
+        "remediation": "Put a trust boundary in front of 'LocalCommandLineCodeExecutor': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "coder.LocalCommandLineCodeExecutor",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/autogen_team.py",
+        "line": 18,
+        "message": "Tool 'fetch_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
     "notes": [],
     "truncated": false,
     "unresolved": []
@@ -598,6 +681,72 @@
     "truncated": false,
     "unresolved": []
   },
+  "vulnerable/google_adk_agent.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/google_adk_agent.py",
+        "line": 19,
+        "message": "Tool 'run_shell' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_shell"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "google_search: tool-class:google_search -> UNTRUSTED_EXTERNAL",
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/google_adk_agent.py",
+        "line": 19,
+        "message": "Untrusted data (from: google_search) can reach privileged sink 'run_shell' (CODE_EXEC) with no trust boundary in between. Example path: google_search -> researcher -> pipeline -> operator -> run_shell.",
+        "nodes_involved": [],
+        "path": [
+          "google_search",
+          "researcher",
+          "root_agent",
+          "operator",
+          "run_shell"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_shell': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": "google_search",
+        "sources": [
+          "google_search"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "vulnerable/guardrail_only_langgraph.py": {
     "findings": [
       {
@@ -894,6 +1043,93 @@
         "rule_id": "tool-injection",
         "severity": "HIGH",
         "sink_id": "web_search",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/pydantic_ai_agent.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:httpx.get -> NETWORK_EGRESS; call:httpx.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_command: call:subprocess.run -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/pydantic_ai_agent.py",
+        "line": 23,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'run_command' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> agent -> run_command.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "agent",
+          "run_command"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_command': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_command: call:subprocess.run -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/pydantic_ai_agent.py",
+        "line": 23,
+        "message": "Tool 'run_command' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_command"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_page: call:httpx.get -> NETWORK_EGRESS; call:httpx.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/pydantic_ai_agent.py",
+        "line": 17,
+        "message": "Tool 'fetch_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
         "source_id": null,
         "sources": [],
         "suppressed_by": [],

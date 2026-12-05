@@ -2,7 +2,7 @@
 #
 #   repos:
 #     - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-#       rev: v1.2.0
+#       rev: v1.3.0
 #       hooks:
 #         - id: agent-boundary-scan
 #
@@ -11,7 +11,7 @@
 # e.g.  args: ["scan", "src/", "--fail-on", "CRITICAL"].
 - id: agent-boundary-scan
   name: agent-boundary-scan (confused-deputy scan)
-  description: Static analysis for confused-deputy vulnerabilities in MCP/LangGraph/OpenAI/CrewAI agent graphs.
+  description: Static analysis for confused-deputy vulnerabilities in MCP/LangGraph/OpenAI/CrewAI/Pydantic AI/AutoGen/ADK agent graphs.
   entry: agent-boundary-scan
   language: python
   args: ["scan", "."]

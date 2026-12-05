@@ -118,16 +118,31 @@ def _is_nonempty_list(expr: ast.expr | None) -> bool:
     return isinstance(expr, (ast.List, ast.Tuple)) and bool(expr.elts)
 
 
+# Packages whose own `Agent` constructor shares the name with the OpenAI Agents SDK's.
+_OTHER_AGENT_FRAMEWORKS = ("crewai", "pydantic_ai", "google.adk", "autogen_agentchat")
+
+
 def _imports_agents_sdk(tree: ast.AST) -> bool:
+    """The module imports the OpenAI Agents SDK (`agents`) and its `Agent` is not another
+    framework's: an ADK or Pydantic AI app with its own local `agents` package is not an OpenAI
+    Agents app."""
+    imports_sdk = False
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == "agents" or node.module.startswith("agents."):
-                return True
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "agents" or alias.name.startswith("agents."):
-                    return True
-    return False
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            module = node.module
+            names = {a.asname or a.name for a in node.names}
+            from_sdk = module == "agents" or module.startswith("agents.")
+            if from_sdk and names & {"Agent", "*"}:
+                return True  # `Agent` itself comes from the SDK
+            imports_sdk = imports_sdk or from_sdk
+            other = any(module == f or module.startswith(f + ".") for f in _OTHER_AGENT_FRAMEWORKS)
+            if other and "Agent" in names:
+                return False  # `Agent` is another framework's
+        elif isinstance(node, ast.Import) and any(
+            a.name == "agents" or a.name.startswith("agents.") for a in node.names
+        ):
+            imports_sdk = True
+    return imports_sdk
 
 
 def _link_handoffs(

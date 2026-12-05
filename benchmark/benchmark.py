@@ -37,6 +37,10 @@ DEFAULT_REPOS = [
     "langchain-ai/langgraph@1947e3b58703d9a1f62db6a29af3376c44ad0c25",
     # real MCP server implementations (Python and TypeScript)
     "modelcontextprotocol/servers@b502fd9fc711de7285977396db3b8a732d1c9f64",
+    # added in roadmap Phase 2
+    "pydantic/pydantic-ai@e2a2da21618b51f292955c0e2e4d4014f0b78177",  # Pydantic AI
+    "microsoft/autogen@8390985108cb1e3881f5f7297765758d8ad2540c",  # AutoGen AgentChat
+    "google/adk-samples@14e4d8e3f5c1a1a11de3348204e1682cd84645b0",  # Google ADK samples
 ]
 
 

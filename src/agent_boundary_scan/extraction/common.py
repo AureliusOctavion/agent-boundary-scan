@@ -345,20 +345,84 @@ def _str_kwarg(call: ast.Call, key: str) -> str | None:
 def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
     """Names bound to an `Agent(...)` call, e.g. the `a` in `a = Agent(...)`.
 
-    Shared by the CrewAI and OpenAI Agents SDK parsers, which both key on the (ambiguous, hence
-    import-gated) `Agent` constructor name.
+    Shared by the parsers that key on the (ambiguous, hence import-gated) `Agent` constructor name.
+    """
+    return _find_constructor_vars(tree, {"Agent"})
+
+
+def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
+    """Variables bound to a call of one of the constructor `names`: `x = Name(...)` -> {x: call}.
+
+    Also `x: T = Name(...)`. First binding wins, in source order.
     """
     out: dict[str, ast.Call] = {}
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _last_name(node.value.func) == "Agent"
-        ):
-            for target in node.targets:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if isinstance(value, ast.Call) and _last_name(value.func) in names:
+            for target in targets:
                 if isinstance(target, ast.Name):
-                    out.setdefault(target.id, node.value)
+                    out.setdefault(target.id, value)
     return out
+
+
+def _imports_any(tree: ast.AST, packages) -> bool:
+    """Does the module import (absolutely) any of `packages` or a submodule of one?"""
+
+    def matches(name: str) -> bool:
+        return any(name == pkg or name.startswith(pkg + ".") for pkg in packages)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if matches(node.module):
+                return True
+        elif isinstance(node, ast.Import) and any(matches(a.name) for a in node.names):
+            return True
+    return False
+
+
+def _is_true(expr: ast.expr | None) -> bool:
+    return isinstance(expr, ast.Constant) and expr.value is True
+
+
+def _unwrap_tools(
+    expr: ast.expr | None,
+    lists: ListIndex | None,
+    wrappers,
+    approval_kw: str | None = None,
+    bound: dict[str, ast.Call] | None = None,
+) -> tuple[ast.List | None, set[str], list[str]]:
+    """Strip framework tool wrappers from a tool-list expression.
+
+    `Tool(fn, requires_approval=True)` / `FunctionTool(fn, ...)` / `FunctionTool(func=fn)` become
+    `fn`, so the shared linker scans the real function body. Returns (a list of the unwrapped
+    elements, names whose wrapper sets `approval_kw=True`, details of unresolvable parts). The
+    caller reports the unresolvable parts, since the returned list no longer contains them.
+    `bound` maps variables to the wrapper call they hold (`t = FunctionTool(fn)`; tools=[t]).
+    """
+    if expr is None:
+        return None, set(), []
+    elements, dynamic = _flatten_tool_exprs(expr, lists)
+    unwrapped: list[ast.expr] = []
+    approved: set[str] = set()
+    for element in elements:
+        if isinstance(element, ast.Name) and bound and element.id in bound:
+            element = bound[element.id]
+        if isinstance(element, ast.Call) and _last_name(element.func) in wrappers:
+            inner = (element.args[0] if element.args else None) or _kwarg(element, "func") \
+                or _kwarg(element, "function")
+            if inner is not None:
+                if approval_kw and _is_true(_kwarg(element, approval_kw)):
+                    name = _action_funcname(inner)
+                    if name:
+                        approved.add(name)
+                element = inner
+        unwrapped.append(element)
+    return ast.List(elts=unwrapped, ctx=ast.Load()), approved, dynamic
 
 
 # --------------------------------------------------------------------------- body scanning
@@ -391,9 +455,33 @@ def _refs_tainted(expr: ast.expr, tainted: set[str]) -> bool:
 def _param_names(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     a = funcdef.args
     # `self`/`cls` are the instance, not model-supplied input; counting them would taint every
-    # `self.attr` read in a class-based tool. `*args` / `**kwargs` are input like any parameter.
+    # `self.attr` read in a class-based tool. Framework-injected context objects (a RunContext, an
+    # ADK ToolContext, a cancellation token) are not chosen by the model either. `*args` /
+    # `**kwargs` are input like any parameter.
     every = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
-    return {arg.arg for arg in every if arg is not None} - {"self", "cls"}
+    return {
+        arg.arg
+        for arg in every
+        if arg is not None and arg.arg not in _NOT_INPUT_PARAMS and not _is_context(arg)
+    }
+
+
+_NOT_INPUT_PARAMS = frozenset({"self", "cls", "tool_context"})  # tool_context: ADK's convention
+_CONTEXT_TYPES = frozenset({
+    "RunContext",  # Pydantic AI
+    "RunContextWrapper",  # OpenAI Agents SDK
+    "ToolContext", "CallbackContext", "InvocationContext",  # Google ADK
+    "CancellationToken",  # AutoGen
+})
+
+
+def _is_context(arg: ast.arg) -> bool:
+    annotation = arg.annotation
+    if isinstance(annotation, ast.Subscript):  # RunContext[Deps]
+        annotation = annotation.value
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        return annotation.value.split("[")[0].split(".")[-1] in _CONTEXT_TYPES  # "RunContext[X]"
+    return annotation is not None and _last_name(annotation) in _CONTEXT_TYPES
 
 
 def _tainted_names(
@@ -462,7 +550,7 @@ def _params_receiving_taint(
             out.add(kw.arg)
         elif a.kwarg is not None:
             out.add(a.kwarg.arg)
-    return out - {"self", "cls"}
+    return out & _param_names(target)  # never the instance or an injected context
 
 
 def _param_tainted_calls(

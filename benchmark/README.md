@@ -45,6 +45,20 @@ roadmap phase is compared against them (see `docs/ROADMAP.md`).
 
 Zero crashes in all ten runs. Default scans take 0.7–15.6s per repo on an M-series Mac.
 
+**Phase 2 additions (1.3.0, 2026-12-05):** three repos for the new parsers, pinned in
+`benchmark/benchmark.py`. Every default-scan finding was triaged by reading the code:
+
+| Repo @ pinned commit | Default: findings (triage) / unresolved | With `--include-tests` |
+|---|---|---|
+| pydantic/pydantic-ai @ `e2a2da2` | 0 / 7 (5 `external_toolset`, 2 `dynamic_tool_list`) | 22, all in its own test suite (fake agents, e.g. a `calculator` tool calling `eval`) |
+| microsoft/autogen @ `8390985` | 2 / 1: a search tool's results reaching a web-fetch tool through one assistant (true positive: injected results can make it fetch an attacker URL); an MCP example server's `book_table` (the hub-as-source design) | 2 |
+| google/adk-samples @ `14e4d8e` | 1 / 22: a lethal-trifecta on one document tool reading API keys from env vars (weak: config env vars count as "private data"; logged in the roadmap) | 1 |
+
+Triage also found and fixed three false-positive patterns before they shipped: Google-hosted search
+treated as an egress sink (3 findings), parent/sub-agent result edges and AutoGen team conversations
+counted as delegation cycles (2). 17 of adk-samples' unresolved items are `cross_file_agent`
+(sub-agents defined in other files, ADK's standard layout): input for the Phase 6 design.
+
 **After roadmap Phase 1 (cross-file resolution, 2026-12-05), same pins:** findings identical in all
 ten runs. Unresolved constructs: langgraph 33 -> 29 (default) and 547 -> 520 (with tests), from
 join and conditional edges now being modelled; openai-agents-python 4 -> 6 and 15 -> 17, the 2 new

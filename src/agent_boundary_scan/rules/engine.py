@@ -350,8 +350,15 @@ def _cyclic_delegation(
     # Exclude tool-executors (ReAct tool loops) and trust-boundary nodes (e.g. human-approval
     # interrupts): a cycle through those is a tool/approval loop, not delegation abuse.
     excluded = {n for n in agent_ids if _delegates_to_tool(graph, n) or n in boundaries}
-    candidates = [n for n in agent_ids if n not in excluded]
-    subgraph = graph.subgraph(candidates)
+    candidates = set(agent_ids) - excluded
+    # Only delegation counts (DESIGN.md rule 3): CALL / DELEGATION edges. A DATA_FLOW edge is a
+    # result returning to its caller or shared context (a team conversation, the MCP hub), and
+    # following it would turn every parent/sub-agent pair into a "cycle".
+    subgraph = nx.subgraph_view(
+        graph,
+        filter_node=lambda n: n in candidates,
+        filter_edge=lambda u, v: graph.edges[u, v].get("kind") is not EdgeKind.DATA_FLOW,
+    )
 
     # Agents that can delegate around in loops form a strongly connected component (SCC). Report
     # one finding per SCC with one example cycle, rather than every elementary cycle: the number of

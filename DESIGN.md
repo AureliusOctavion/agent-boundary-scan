@@ -1,9 +1,10 @@
 # DESIGN.md — agent-boundary-scan
 
-Status: **implemented — describes the shipped v1.2.0 tool.** This began as the Phase 1 design
+Status: **implemented — describes the shipped v1.3.0 tool.** This began as the Phase 1 design
 document and has been kept in sync with the code as it evolved. Where the shipped scope grew past
-the original v1 plan (CrewAI, the OpenAI Agents SDK, FastMCP source, the `tool-injection` rule,
-the `EXTERNAL_ACTION` capability), the sections below describe the current behavior.
+the original v1 plan (CrewAI, the OpenAI Agents SDK, Pydantic AI, AutoGen, Google ADK, FastMCP
+source, the `tool-injection` rule, the `EXTERNAL_ACTION` capability), the sections below describe
+the current behavior.
 
 ## 1. Problem statement
 
@@ -47,8 +48,8 @@ The security research on this is mature on the *attack* and *runtime-defense* si
 What's missing is the **static** side: nothing inspects an agent/tool graph *before deployment*
 and reports "this path from source X to sink Y crosses no trust boundary" the way a SAST tool
 flags SQL injection before the query ever runs. That's the gap this project fills — a static
-analyzer over MCP manifests, FastMCP server source, and LangGraph / OpenAI Agents SDK / CrewAI
-source that models the graph, classifies each node's
+analyzer over MCP manifests, FastMCP server source, and LangGraph / OpenAI Agents SDK / CrewAI /
+Pydantic AI / AutoGen / Google ADK source that models the graph, classifies each node's
 capabilities, and reports unvalidated source→sink paths with severity and confidence, so a
 developer or reviewer can fix the graph shape before an attacker finds the path at runtime.
 
@@ -113,8 +114,15 @@ is one of:
 3. **Declared SDK guardrail** — an OpenAI Agents SDK guardrail attached to a node
    (`Agent(input_guardrails=/output_guardrails=)` or `tool.tool_input_guardrails = [...]`). It is a
    deliberate code-level reject control, so it is trusted as declared; its implementation is not
-   analyzed (see §7). Likewise, a node named in LangGraph's `compile(interrupt_before/after=[...])`
-   is a human-in-the-loop pause and counts under (1).
+   analyzed (see §7). Google ADK's `before_tool_callback` is treated the same way (decision D5),
+   on the agent and the tools it calls. Likewise, a node named in LangGraph's
+   `compile(interrupt_before/after=[...])` is a human-in-the-loop pause and counts under (1), as do
+   the other frameworks' declared approval gates (decision D10): Pydantic AI
+   `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen
+   `CodeExecutorAgent(approval_func=...)`, ADK `FunctionTool(require_confirmation=True)` (literal
+   `True` only; a callable decides per call and is not trusted). Framework-injected context
+   parameters (`RunContext`, `RunContextWrapper`, ADK `ToolContext`/`tool_context`, AutoGen
+   `CancellationToken`) are not treated as model input.
 4. **User-registered override** — an explicit, opt-in entry in a checked-in config file
    (`.agent-boundary-scan.yml`) naming a specific node (by qualified function name / node id) as a
    trusted boundary, for validators the static heuristics can't recognize. This is the one place
@@ -149,6 +157,7 @@ flowchart LR
         A3[LangGraph source parser]
         A4[OpenAI Agents SDK parser]
         A5[CrewAI parser]
+        A6[Pydantic AI / AutoGen / ADK parsers]
     end
     subgraph Classification
         B[Capability + source classifier]
@@ -185,7 +194,12 @@ flowchart LR
 
 - **Extraction**: parses MCP manifests (JSON tool schemas), FastMCP server source (`@mcp.tool`
   bodies, giving HIGH-confidence MCP analysis), OpenAI Agents SDK source (`Agent(tools=, handoffs=)`),
-  CrewAI source (`Agent`/`Crew`, `allow_delegation`), and LangGraph Python source (AST-walked
+  CrewAI source (`Agent`/`Crew`, `allow_delegation`), Pydantic AI source (`Agent(tools=,
+  toolsets=)`, `@agent.tool`/`@agent.tool_plain`, `Tool(...)`, agent delegation from a tool body),
+  AutoGen AgentChat source (`AssistantAgent(tools=, handoffs=)`, `FunctionTool`, `CodeExecutorAgent`,
+  teams as shared-conversation DATA_FLOW, `DiGraphBuilder` edges), Google ADK source (`Agent` /
+  `LlmAgent` and workflow agents, `tools=`, `sub_agents=`, `AgentTool`, `code_executor=`), and
+  LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
   `llm.bind_tools(...)` — that link an agent to its tools) into a normalized IR of nodes and edges.
@@ -340,6 +354,15 @@ internal id (JSON/SARIF keep the stable id).
 
 ## 7. Known limitations / false-negative risks
 
+- **Phase 2 frameworks (verified against pydantic-ai-slim 2.79.0, autogen-agentchat 0.7.5,
+  google-adk 2.16.0).** Sandboxed code executors are still CODE_EXEC (decision D11); Google-hosted
+  search (`google_search`, `enterprise_web_search`) is an untrusted source but not an egress sink
+  (its query goes to a fixed endpoint), while `url_context` / `load_web_page` fetch model-chosen
+  URLs and are both. Toolsets that cannot be seen statically (MCP servers, `McpWorkbench`, ADK
+  `*Toolset`) are `external_toolset`; their tools are not analyzed. Cycle detection (rule 3) ignores
+  DATA_FLOW edges: a result returning to its caller, a team's shared conversation and the MCP hub's
+  return path are not delegation (without this, every ADK parent/sub-agent pair and every AutoGen
+  team formed a "cycle").
 - Heuristic (LOW-confidence) classification can both under- and over-classify: a tool named
   `helper_util` with no keyword match defaults to `READ_ONLY_QUERY`/`TRUSTED_INTERNAL` even if its
   actual implementation is dangerous — this is the main false-negative source and is why AST
@@ -469,7 +492,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (307 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (352 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -480,15 +503,17 @@ author did not write: a real-repo robustness/precision run and an InjecAgent lab
 
 ## 10. Future work (not implemented)
 
-Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK and FastMCP
-source extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
+Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK, Pydantic AI,
+AutoGen AgentChat, Google ADK and FastMCP source extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
 scan's files; `Command`/`Send` handoffs and
 `interrupt_before/after`; the `tool-injection` rule; the `EXTERNAL_ACTION` capability; GitHub Action,
 pre-commit hook and PyPI publish workflow.
 
 Still open:
 
-- AutoGen / ag2, Google ADK, Pydantic AI extraction; cross-framework delegation tracing.
+- AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
+- Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
+  ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).
 - Compiled LangGraph subgraphs as nodes.
 - MCP resources and prompts as untrusted sources.

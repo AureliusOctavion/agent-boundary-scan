@@ -1,5 +1,5 @@
 name: "agent-boundary-scan"
-description: "Static analysis for confused-deputy vulnerabilities in MCP, LangGraph, OpenAI Agents, and CrewAI agent systems."
+description: "Static analysis for confused-deputy vulnerabilities in MCP, LangGraph, OpenAI Agents, CrewAI, Pydantic AI, AutoGen and Google ADK agent systems."
 branding:
   icon: "shield"
   color: "purple"

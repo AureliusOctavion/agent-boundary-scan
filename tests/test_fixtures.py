@@ -27,6 +27,9 @@ VULNERABLE = {
     "tool_injection_fastmcp.py": "tool-injection",
     "class_based_tool_langgraph.py": "tool-injection",
     "cross_file_app": "tool-injection",  # a directory: tools in one file, agent in another
+    "pydantic_ai_agent.py": "confused-deputy",
+    "autogen_team.py": "confused-deputy",
+    "google_adk_agent.py": "confused-deputy",
 }
 
 SAFE = [
@@ -36,6 +39,9 @@ SAFE = [
     "react_agent_langgraph.py",
     "interrupt_before_langgraph.py",
     "cross_file_app_validated",
+    "pydantic_ai_approval.py",
+    "autogen_approval.py",
+    "google_adk_confirmation.py",
 ]
 
 
