@@ -1,5 +1,7 @@
 """File discovery for directory scans: test-code skipping and ancestor-directory independence."""
 
+from pathlib import Path
+
 from typer.testing import CliRunner
 
 from agent_boundary_scan.cli import app
@@ -25,7 +27,7 @@ def _tree(root, vulnerable_langgraph):
 
 
 def _names(result):
-    return sorted(f.split("/")[-1] for f in result.files_scanned)
+    return sorted(Path(f).name for f in result.files_scanned)  # native separators on Windows
 
 
 def test_directory_scan_skips_test_code_by_default_and_says_so(tmp_path, vulnerable_langgraph):
