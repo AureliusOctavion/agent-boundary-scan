@@ -73,7 +73,7 @@ class Severity(StrEnum):
 class Provenance(BaseModel):
     """Where a node/edge was extracted from, for traceable reporting (SARIF needs a location)."""
 
-    origin: str  # "mcp" | "langgraph"
+    origin: str  # "mcp" | "langgraph" | "openai_agents" | "crewai" | "synthetic"
     file: str | None = None
     line: int | None = None
 

@@ -4,15 +4,16 @@ Ties the stages together: discover input files -> extract -> build graph -> dete
 enumerate taint -> run rules, aggregating findings across all scanned files.
 
 Input handling (v1):
-  - a `.py` file is parsed as both LangGraph source and a FastMCP server (each ignores files that
-    aren't its framework); a `.json` file is parsed as an MCP manifest.
+  - a `.py` file is parsed against every Python framework parser (LangGraph, FastMCP, OpenAI Agents
+    SDK, CrewAI — each ignores files that aren't its framework); a `.json` file is parsed as an
+    MCP manifest.
   - a directory is walked recursively for `.py` and `.json` files (skipping vendor/cache dirs).
     Files that fail to parse (a non-manifest JSON, a syntax-broken .py) are skipped with a note,
     so one bad file never aborts a directory scan. A single explicitly-named file is strict: a
     parse error is raised, since the user chose that file deliberately.
 
 Analysis is per-file: each file is extracted and analyzed independently (no cross-file graph
-merging in v1 — matching an MCP manifest to the LangGraph code that consumes it is future work).
+merging — matching an MCP manifest to the LangGraph code that consumes it is future work).
 """
 
 from __future__ import annotations

@@ -22,7 +22,7 @@ class Config(BaseModel):
     # Node ids/names to treat as trusted boundaries even if the static heuristics don't recognize
     # them. Every path cleared this way is labeled "boundary trusted via user override" in output.
     trusted_boundaries: list[str] = Field(default_factory=list)
-    # Severity at or above which `scan` exits non-zero (CI gate). Wired up in Phase 6.
+    # Severity at or above which `scan` exits non-zero (CI gate); CLI `--fail-on` overrides it.
     fail_on_severity: str = "HIGH"
 
 

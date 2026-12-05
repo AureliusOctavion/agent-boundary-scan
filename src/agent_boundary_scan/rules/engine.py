@@ -1,6 +1,6 @@
 """Vulnerability rule engine (DESIGN.md §5).
 
-Turns the taint analysis and graph structure into scored Finding objects for the four v1 rules:
+Turns the taint analysis and graph structure into scored Finding objects for the five rules:
 
   1. confused-deputy   - an unmitigated source->sink path with no control at all
   2. lethal-trifecta   - one weakly-connected subgraph holds untrusted input + private data +
@@ -8,6 +8,9 @@ Turns the taint analysis and graph structure into scored Finding objects for the
   3. cyclic-delegation - an agent-to-agent delegation cycle (excludes agent<->tool ReAct loops)
   4. guardrail-only    - an unmitigated source->sink path whose only "control" is a guard-named or
                          sanitizer node that is NOT a real §3 boundary (bypassable)
+
+  5. tool-injection    - a TOOL's own input parameter flows unsanitized to a dangerous sink in its
+                         body (intra-tool value taint; additive, never suppresses rules 1-4)
 
 Rules 1 and 4 are mutually exclusive per (source, sink) pair: if any path is completely open it is
 confused-deputy; only if every path is gated by a bypassable fake-guard is it guardrail-only.

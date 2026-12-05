@@ -19,7 +19,7 @@ from agent_boundary_scan.rules.scoring import severity_rank
 
 app = typer.Typer(
     name="agent-boundary-scan",
-    help="Detect confused-deputy vulnerabilities in MCP and LangGraph agent graphs.",
+    help="Detect confused-deputy vulnerabilities in MCP, LangGraph, OpenAI Agents, CrewAI graphs.",
     no_args_is_help=True,
 )
 

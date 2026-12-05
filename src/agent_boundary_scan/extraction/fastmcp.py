@@ -12,8 +12,7 @@ decorator receiver is a FastMCP instance. Names default to the function name (or
 scanned interprocedurally (local helpers included), reusing the LangGraph scanner. Resources and
 prompts are out of scope for v1.
 
-NOTE: the AST scan helpers are imported from the langgraph module; if a third consumer appears they
-should be lifted into a shared extraction._scan module.
+The AST scan helpers are shared with the other Python parsers via `extraction.common`.
 """
 
 from __future__ import annotations

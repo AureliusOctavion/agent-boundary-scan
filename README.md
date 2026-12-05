@@ -11,7 +11,7 @@ Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, and **MCP** (both
 bodies). Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.1** (research/portfolio project). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.1.1** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -260,6 +260,9 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 - **VIPER-MCP** ([arXiv 2605.21392](https://arxiv.org/abs/2605.21392), 2026): intra-tool taint of MCP
   servers (106 zero-day CVEs) — the basis for the `tool-injection` rule.
 
+Objective evaluation on code the author did not write (real OSS agent repos; InjecAgent's labelled
+tools) lives in [`benchmark/`](./benchmark/README.md).
+
 Fixtures under [`fixtures/`](./fixtures) recreate the *patterns* (not verbatim code) of these
 scenarios; the test suite asserts every vulnerable fixture is flagged and every safe fixture is not.
 
@@ -282,7 +285,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 166 tests
+pytest -q          # 166 tests (fixtures + unit + CLI/SARIF)
 ruff check .       # lint
 ```
 

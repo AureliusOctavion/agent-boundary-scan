@@ -1,7 +1,9 @@
 """Extraction stage: parse inputs into a normalized IR of nodes and edges.
 
-Supported inputs (v1): MCP server manifests (mcp.py) and LangGraph Python source
-(langgraph.py). Other frameworks are out of scope for v1 (see DESIGN.md §10).
+Supported inputs: MCP server manifests (mcp.py), FastMCP server source (fastmcp.py), and
+LangGraph (langgraph.py), OpenAI Agents SDK (openai_agents.py) and CrewAI (crewai.py) Python
+source. Shared AST helpers live in common.py. AutoGen, Google ADK etc. are future work
+(DESIGN.md §10).
 """
 
 from agent_boundary_scan.extraction.crewai import parse_crewai_source

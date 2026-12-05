@@ -1,7 +1,9 @@
 # DESIGN.md — agent-boundary-scan
 
-Status: **Phase 1 draft — architecture, not yet implemented.** Nothing described here has
-been coded. This document is the artifact to review before any implementation phase starts.
+Status: **implemented — describes the shipped v1.1.1 tool.** This began as the Phase 1 design
+document and has been kept in sync with the code as it evolved. Where the shipped scope grew past
+the original v1 plan (CrewAI, the OpenAI Agents SDK, FastMCP source, the `tool-injection` rule,
+the `EXTERNAL_ACTION` capability), the sections below describe the current behavior.
 
 ## 1. Problem statement
 
@@ -45,7 +47,8 @@ The security research on this is mature on the *attack* and *runtime-defense* si
 What's missing is the **static** side: nothing inspects an agent/tool graph *before deployment*
 and reports "this path from source X to sink Y crosses no trust boundary" the way a SAST tool
 flags SQL injection before the query ever runs. That's the gap this project fills — a static
-analyzer over MCP manifests and LangGraph source that models the graph, classifies each node's
+analyzer over MCP manifests, FastMCP server source, and LangGraph / OpenAI Agents SDK / CrewAI
+source that models the graph, classifies each node's
 capabilities, and reports unvalidated source→sink paths with severity and confidence, so a
 developer or reviewer can fix the graph shape before an attacker finds the path at runtime.
 
@@ -107,7 +110,12 @@ is one of:
    validation with rejection, a regex `fullmatch` allowlist check with a rejection branch, or
    equivalent structural gating. Never an LLM call — a second model invocation asked to
    "double check" is still non-deterministic and is exactly the failure mode rule 4 (§4) targets.
-3. **User-registered override** — an explicit, opt-in entry in a checked-in config file
+3. **Declared SDK guardrail** — an OpenAI Agents SDK guardrail attached to a node
+   (`Agent(input_guardrails=/output_guardrails=)` or `tool.tool_input_guardrails = [...]`). It is a
+   deliberate code-level reject control, so it is trusted as declared; its implementation is not
+   analyzed (see §7). Likewise, a node named in LangGraph's `compile(interrupt_before/after=[...])`
+   is a human-in-the-loop pause and counts under (1).
+4. **User-registered override** — an explicit, opt-in entry in a checked-in config file
    (`.agent-boundary-scan.yml`) naming a specific node (by qualified function name / node id) as a
    trusted boundary, for validators the static heuristics can't recognize. This is the one place
    the tool takes the user's word for it, and every finding cleared this way is labeled in the
@@ -134,7 +142,10 @@ extra flag a reviewer has to dismiss (false positive), so the default is strict.
 flowchart LR
     subgraph Extraction
         A1[MCP manifest parser]
-        A2[LangGraph source parser]
+        A2[FastMCP source parser]
+        A3[LangGraph source parser]
+        A4[OpenAI Agents SDK parser]
+        A5[CrewAI parser]
     end
     subgraph Classification
         B[Capability + source classifier]
@@ -155,6 +166,9 @@ flowchart LR
     end
     A1 --> B
     A2 --> B
+    A3 --> B
+    A4 --> B
+    A5 --> B
     B --> C
     C --> D
     C --> E
@@ -166,7 +180,9 @@ flowchart LR
     G --> H3
 ```
 
-- **Extraction**: parses MCP manifests (JSON tool schemas) and LangGraph Python source (AST-walked
+- **Extraction**: parses MCP manifests (JSON tool schemas), FastMCP server source (`@mcp.tool`
+  bodies, giving HIGH-confidence MCP analysis), OpenAI Agents SDK source (`Agent(tools=, handoffs=)`),
+  CrewAI source (`Agent`/`Crew`, `allow_delegation`), and LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
   `llm.bind_tools(...)` — that link an agent to its tools) into a normalized IR of nodes and edges.
@@ -176,15 +192,19 @@ flowchart LR
   resolved: `Command(goto=...)` and `Send(...)` handoffs (returned from node/tool bodies, including
   handoff tools) become edges, and `compile(interrupt_before/after=[...])` marks nodes as
   human-in-the-loop boundaries. Node bodies are scanned interprocedurally (local helpers included).
+  A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
+  the ambiguous `Agent(...)` constructor is import-gated (`agents` vs `crewai`) so the OpenAI and
+  CrewAI parsers never mis-parse each other's files. Shared AST helpers live in `extraction/common.py`.
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
   category, and confidence.
 - **Graph construction**: builds a `networkx.DiGraph` — nodes carry classification metadata, edges
-  represent calls/data flow/delegation.
+  represent calls/data flow/delegation. An MCP source gets a synthesized client hub wired to every
+  tool, and each delegation edge gets a data-flow back-edge (a tool's output returns to its caller).
 - **Trust boundary detection**: tags nodes matching §3 as boundaries.
 - **Taint path enumeration**: walks the graph for all simple paths from a `UNTRUSTED_EXTERNAL` (or
   semi-trusted `USER_INPUT`) source to a sink-capability node, excluding paths that cross a
   boundary node.
-- **Rule engine**: pattern-matches the graph + unmitigated paths against the four v1 rules (§5).
+- **Rule engine**: pattern-matches the graph + unmitigated paths against the five rules (§5).
 - **Scoring**: applies the deterministic severity/confidence tables (§6).
 - **Reporting**: renders findings as a console table, JSON, and SARIF.
 
@@ -244,9 +264,12 @@ risk §7 requires surfacing.
 | Condition | Severity |
 |---|---|
 | No boundary, sink ∈ {`CODE_EXEC`, `CREDENTIAL_ACCESS`} | CRITICAL |
-| No boundary, sink ∈ {`FILE_WRITE`, `NETWORK_EGRESS`, `AGENT_DELEGATION`}, or lethal-trifecta config detected | HIGH |
+| No boundary, sink ∈ {`FILE_WRITE`, `NETWORK_EGRESS`, `AGENT_DELEGATION`, `EXTERNAL_ACTION`}, or lethal-trifecta config detected | HIGH |
 | Guardrail-only boundary present (rule 4) | one tier down from the no-boundary case for that sink, floored at MEDIUM — a prompt-based check helps a little, never enough to fully clear |
 | Cyclic delegation with no immediately reachable dangerous sink, or trifecta-adjacent path touching only `READ_ONLY_QUERY`/`FILE_READ` | LOW |
+
+The `tool-injection` rule (§5, rule 5) uses the same sink-severity table applied to the injectable
+capability, always at HIGH confidence (the value-level flow is observed in the tool body).
 
 **Confidence** — the weaker of the **source** and **sink** classifications (§2c) — the two nodes
 whose classification actually drives the finding. Intermediate routing nodes (agents that just hand
@@ -262,7 +285,7 @@ one, not just as a report generator):
 - **Severity → SARIF `level`**: `error` for CRITICAL/HIGH, `warning` for MEDIUM, `note` for LOW.
   Additionally emitted as a numeric `security-severity` property (CVSS-style band) so GitHub code
   scanning ranks and sorts findings instead of showing them flat.
-- **Confidence → SARIF `properties.precision`**: `very-high` / `high` / `medium` / `low`. This
+- **Confidence → SARIF `properties.precision`**: `high` / `medium` / `low` (CodeQL's `very-high` tier is unused). This
   reuses the exact convention CodeQL uses to separate "how bad" from "how sure," so anyone who has
   used GitHub code scanning sees a familiar field rather than a bespoke one.
 - **CLI exit code**: `scan` exits non-zero if any finding is CRITICAL or HIGH **severity, regardless
@@ -271,7 +294,7 @@ one, not just as a report generator):
   out of the box without the user first writing threshold logic against the JSON output. The exact
   severity threshold that trips the exit code will be configurable (default: HIGH).
 
-## 7. Known limitations / false-negative risks (must ship in v1 docs)
+## 7. Known limitations / false-negative risks
 
 - Heuristic (LOW-confidence) classification can both under- and over-classify: a tool named
   `helper_util` with no keyword match defaults to `READ_ONLY_QUERY`/`TRUSTED_INTERNAL` even if its
@@ -283,8 +306,8 @@ one, not just as a report generator):
   `@mcp.tool` server — the tool bodies are AST-scanned like LangGraph nodes). For a **manifest-only**
   deployment where the implementation isn't visible, classification is capped at MEDIUM/LOW by
   construction, since there's no AST to inspect.
-- Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is out of
-  scope for v1 and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
+- Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is not
+  traced and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
   receiving side.
 - **Rule 3 (cyclic delegation) is filtered to reduce ReAct-loop noise (can under-flag).** A normal
   ReAct agent is an `agent -> tools -> agent` cycle; flagging every cycle would fire on nearly every
@@ -346,7 +369,7 @@ one, not just as a report generator):
   gap: resolution is **bare-name and module-local** — calls into imported/third-party code and
   method calls (`obj.foo()`, receiver type unknown) are not followed, so danger reached only through
   those is still under-reported. The tool-wiring idioms (`ToolNode`, `create_react_agent`,
-  `create_agent`, `bind_tools`) are handled as of Phase 2.
+  `create_agent`, `bind_tools`) are handled.
 
 ## 8. Output formats
 
@@ -361,17 +384,33 @@ one, not just as a report generator):
 
 ## 9. Validation strategy
 
-`fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one scenario per rule,
-inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
+`fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
+and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` asserts the tool flags every vulnerable fixture's known rule and does
-**not** flag any safe fixture.
+false positives. `tests/` (166 tests) asserts the tool flags every vulnerable fixture's known rule and does
+**not** flag any safe fixture; a guard test fails if a fixture file is added without being
+referenced. Beyond the fixtures, `benchmark/` holds two objective harnesses on code and labels the
+author did not write: a real-repo robustness/precision run and an InjecAgent labelled-recall run
+(see `benchmark/README.md`).
 
-## 10. Future work (explicitly out of scope for v1)
+## 10. Future work (not implemented)
 
-- CrewAI, AutoGen, Google ADK extraction.
-- Cross-framework delegation tracing.
-- Runtime enforcement (this is a complement to, not a replacement for, PFI/MiniScope-style runtime
-  gating — static analysis catches the shape of the problem before deploy; runtime systems catch
-  what static analysis can't see, like actual argument values at call time).
+Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK and FastMCP
+source extraction; interprocedural (module-local) analysis; `Command`/`Send` handoffs and
+`interrupt_before/after`; the `tool-injection` rule; the `EXTERNAL_ACTION` capability; GitHub Action,
+pre-commit hook and PyPI publish workflow.
+
+Still open:
+
+- AutoGen / ag2, Google ADK, Pydantic AI extraction; cross-framework delegation tracing.
+- Deeper interprocedural resolution (method calls, imported helpers).
+- Compiled LangGraph subgraphs as nodes.
+- MCP resources and prompts as untrusted sources.
+- Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).
+- CrewAI Task/context data-flow chaining.
+- SARIF `codeFlows` for the full source→sink chain.
+- Cross-file analysis, e.g. matching an MCP manifest to the server source that implements it.
+- Runtime enforcement (a complement to, not a replacement for, PFI/MiniScope-style runtime gating —
+  static analysis catches the shape of the problem before deploy; runtime systems catch what static
+  analysis can't see, like actual argument values at call time).
 - IDE/editor integration beyond SARIF-consuming CI.

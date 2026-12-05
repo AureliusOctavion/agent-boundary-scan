@@ -3469,8 +3469,27 @@ Start with Phase 1: propose the repo structure and produce `DESIGN.md`, then sto
 
 _Fill in as the codebase takes shape:_
 
-- **Build / run:** `TODO`
-- **Test:** `TODO`
-- **Lint / typecheck:** `TODO`
-- **Architecture notes:** `TODO`
-- **Conventions specific to this repo:** `TODO`
+- **Build / run:** Python 3.11+. `pip install -e ".[dev]"`, then
+  `agent-boundary-scan scan <path> [-f console|json|sarif] [-o FILE] [--fail-on SEV] [--config FILE]`
+  (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
+  `--fail-on` (default HIGH), 2 usage/scan error.
+- **Test:** `pytest -q` (166 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+  unreferenced fixture). Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
+  `python benchmark/injecagent_bench.py`.
+- **Lint / typecheck:** `ruff check .` (line length 100; `fixtures/` excluded since they are parsed,
+  never executed). No type checker is configured. CI (`.github/workflows/ci.yml`) runs ruff + pytest on
+  Python 3.11 and 3.12.
+- **Architecture notes:** pipeline is extraction -> classification -> networkx graph -> boundary
+  detection -> taint enumeration -> rules -> scoring -> reporting (`pipeline.scan_path`; per-file, no
+  cross-file merge). Extraction (`extraction/`: langgraph, fastmcp, openai_agents, crewai, mcp; shared
+  helpers in `common.py`) records evidence only; `graph/classify.py` assigns capabilities/sources.
+  Five rules in `rules/engine.py`: confused-deputy, lethal-trifecta, cyclic-delegation,
+  guardrail-only, tool-injection. Inter-node taint is reachability by design (DESIGN.md §5a).
+  `DESIGN.md` is the source of truth for decisions and limitations; keep it, `README.md`, and module
+  docstrings in sync when behavior changes.
+- **Conventions specific to this repo:** a false negative is worse than a false positive, so
+  heuristics err toward flagging and every gap is surfaced (`Unresolved`, `truncated`, notes) rather
+  than dropped. Severity and confidence are separate axes, never merged. Output must be deterministic
+  (sort sets before iterating; there is a regression test). Don't add boundary types or change
+  severity/scoring semantics without raising it first (see "How to work here"). Package version lives
+  in both `pyproject.toml` and `src/agent_boundary_scan/__init__.py` and must be bumped together.

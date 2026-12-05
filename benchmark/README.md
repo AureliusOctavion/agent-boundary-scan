@@ -30,7 +30,7 @@ sink recall from 30% to 44% with **zero** new false positives on the real-repo c
 
 ## Robustness + precision on real repos
 
-## Result (5 repos, ~2,800 real .py files)
+### Result (5 repos, ~2,800 real .py files)
 
 | Repo | Framework | Files scanned | Findings | Crashes |
 |---|---|---|---|---|
@@ -43,8 +43,9 @@ sink recall from 30% to 44% with **zero** new false positives on the real-repo c
 **Robustness:** zero crashes / tracebacks across ~2,800 diverse real files.
 
 **Clean, not blind:** these are framework, library, and benign-example repos, so 0 findings is the
-right answer — and on the held-out vulnerable corpus the scanner still catches 6/6. Getting here
-required three benchmark-driven fixes, each keeping recall intact:
+right answer. (Recall is covered separately by the InjecAgent run above and by the in-repo
+vulnerable fixtures; this table measures only robustness and false positives.) Getting here
+required three benchmark-driven fixes:
 
 1. **Tool-catalog misparse** — a framework tool *catalog* JSON was read as an MCP manifest (33
    crewAI false positives). Fixed by requiring an MCP signal (`inputSchema`/`annotations`).
