@@ -3474,12 +3474,15 @@ _Fill in as the codebase takes shape:_
   (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
   `--fail-on` (default HIGH) and `--min-confidence` (default LOW), 2 usage/scan error. Directory scans skip test code unless
   `--include-tests`.
-- **Test:** `pytest -q` (224 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
-  unreferenced fixture). Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
+- **Test:** `pytest -q` (226 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+  unreferenced fixture). `tests/test_golden.py` snapshots every fixture's full output; after an
+  intended change run `UPDATE_GOLDEN=1 pytest tests/test_golden.py` and review the JSON diff. Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
   `python benchmark/injecagent_bench.py`.
 - **Lint / typecheck:** `ruff check .` (line length 100; `fixtures/` excluded since they are parsed,
   never executed). No type checker is configured. CI (`.github/workflows/ci.yml`) runs ruff + pytest on
-  Python 3.11 and 3.12.
+  Linux/macOS/Windows x Python 3.11 and 3.12, plus an `action-self-test` job running `uses: ./`.
+  Benchmark repos are pinned to commits in `benchmark/benchmark.py`; baseline in `benchmark/README.md`.
+  Work plan, signed-off decisions and per-phase gates: `docs/ROADMAP.md`.
 - **Architecture notes:** pipeline is extraction -> classification -> networkx graph -> boundary
   detection -> taint enumeration -> rules -> scoring -> reporting (`pipeline.scan_path`; per-file, no
   cross-file merge). Extraction (`extraction/`: langgraph, fastmcp, openai_agents, crewai, mcp; shared

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Remediation advice now leads with removing, containing or validating a capability; human approval
+  is offered last, since approval prompts are easy to rubber-stamp.
+- Golden snapshot test pins every fixture's full output.
+- CI runs on Linux, macOS and Windows, and runs the GitHub Action itself against fixtures.
+- Benchmark repos pinned to exact commits, with a recorded baseline.
+- `docs/ROADMAP.md`: plan and signed-off decisions for v1.3–v1.4.
+
 ## 1.2.0
 
 ### Detection

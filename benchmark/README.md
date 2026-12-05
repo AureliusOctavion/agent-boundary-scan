@@ -30,21 +30,29 @@ sink recall from 30% to 44% with **zero** new false positives on the real-repo c
 
 ## Robustness + precision on real repos
 
-### Result (5 repos, default settings, measured 2026-12-03 at each repo's HEAD)
+### Baseline (5 repos pinned to exact commits, measured 2026-12-05)
 
-| Repo | Framework | Files scanned | Findings | Crashes |
-|---|---|---|---|---|
-| openai/openai-agents-python | OpenAI Agents SDK | 566 | 0 | 0 |
-| crewAIInc/crewAI | CrewAI | 987 | 0 | 0 |
-| crewAIInc/crewAI-examples | CrewAI | 116 | 0 | 0 |
-| langchain-ai/langgraph | LangGraph | 242 | 0 | 0 |
-| modelcontextprotocol/servers | MCP | 17 (rest are TypeScript or tests) | 0 | 0 |
+The repo set is pinned in `benchmark/benchmark.py`, so these numbers are reproducible and every
+roadmap phase is compared against them (see `docs/ROADMAP.md`).
 
-File counts are lower than earlier runs because directory scans now skip test code by default.
-**With `--include-tests`** the same run reports 3 findings on `modelcontextprotocol/servers` (all in
-its git server's `list_tools.json` test snapshot), 1 on openai-agents-python and 1 on crewAI — all in
-test files, i.e. deliberately-dangerous fake agents. This is why tests are skipped by default, and it
-also shows the scanner is not simply blind on these repos.
+| Repo @ pinned commit | Framework | Files | Findings | Unresolved | With `--include-tests`: files / findings / unresolved |
+|---|---|---|---|---|---|
+| openai/openai-agents-python @ `2c98a7a` | OpenAI Agents SDK | 566 | 0 | 4 | 1040 / 1 confused-deputy / 15 |
+| crewAIInc/crewAI @ `dcd5f3c` | CrewAI | 987 | 0 | 4 | 1571 / 2 confused-deputy + 1 tool-injection / 4 |
+| crewAIInc/crewAI-examples @ `da94a91` | CrewAI | 116 | 0 | 0 | 116 / 0 / 0 |
+| langchain-ai/langgraph @ `1947e3b` | LangGraph | 242 | 0 | 33 | 487 / 0 / 547 |
+| modelcontextprotocol/servers @ `b502fd9` | MCP | 17 (the rest is TypeScript or tests) | 0 | 0 | 72 / 3 confused-deputy / 0 |
+
+Zero crashes in all ten runs. Default scans take 0.7–15.6s per repo on an M-series Mac.
+
+**Every `--include-tests` finding is in test code** (deliberately dangerous fake agents), which is why
+tests are skipped by default; it also shows the scanner is not simply blind on these repos. One is a
+genuine bug pattern: crewAI's `CalculatorTool._run` calls `eval()` on the model's argument (found
+since 1.2.0 analyzes class-based tool bodies). langgraph's unresolved constructs break down as: default scan 33 (15 dynamic conditional edges,
+8 dynamic edges, 8 duplicate node names, 2 dynamic node names); with tests 547 (361 duplicate node
+names from test files that build many graphs reusing names like `node`/`agent`, 177 dynamic
+routing constructs, 9 dynamic tool lists). Some are cheap to resolve, e.g. `add_edge([...], "five")`
+with a literal list of start nodes, which LangGraph supports.
 
 **Robustness:** zero crashes / tracebacks across ~1,900 real files (~3,300 with tests).
 

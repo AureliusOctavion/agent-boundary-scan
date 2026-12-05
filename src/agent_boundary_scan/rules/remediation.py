@@ -21,34 +21,40 @@ _PRIORITY = (
     Capability.FILE_READ,
 )
 
-# What gate to put in front of a sink that untrusted data can reach (rules 1 and 4).
+# What gate to put in front of a sink that untrusted data can reach (rules 1 and 4). Ordered
+# strongest-first: remove the capability, contain it, or validate deterministically. Human
+# approval comes last: prompts are easy to rubber-stamp and only count if someone reads them.
+_APPROVAL = (
+    "as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), "
+    "which only helps if someone actually reads each call"
+)
+
 _GATE = {
     Capability.CODE_EXEC: (
-        "require human approval before each call (LangGraph interrupt_before=[node], or an "
-        "approval step), and run it in a sandbox; if it does not need to run model-chosen "
-        "commands, remove it from agents that read untrusted content"
+        "remove it from agents that read untrusted content if it does not need model-chosen "
+        "commands; otherwise run it in a sandbox and restrict it to an allowlist of commands "
+        f"with a check that rejects anything else; {_APPROVAL}"
     ),
     Capability.CREDENTIAL_ACCESS: (
-        "remove it from agents that read untrusted content, or require human approval before "
-        "each call; never return secrets into the model context"
+        "remove it from agents that read untrusted content, and never return secrets into the "
+        f"model context; {_APPROVAL}"
     ),
     Capability.EXTERNAL_ACTION: (
-        "require human approval before the action (LangGraph interrupt_before=[node]) and "
-        "validate its arguments deterministically (schema/range checks that reject)"
+        "validate its arguments deterministically (a schema/range check that rejects) and limit "
+        f"what it can change (amount caps, fixed recipients); {_APPROVAL}"
     ),
     Capability.FILE_WRITE: (
         "confine writes to an allowlisted directory with a deterministic path check that "
-        "rejects on failure (resolve the path, then verify it is inside the allowed root), or "
-        "require human approval"
+        "rejects on failure (resolve the path, then verify it is inside the allowed root); "
+        f"{_APPROVAL}"
     ),
     Capability.NETWORK_EGRESS: (
         "validate the destination against an allowlist with a check that rejects (not cleans), "
-        "block private and metadata address ranges, or require human approval for new "
-        "destinations"
+        f"and block private and metadata address ranges; {_APPROVAL}"
     ),
     Capability.AGENT_DELEGATION: (
-        "make sure the delegate has no more privilege than the caller, and require human "
-        "approval before delegating on untrusted input"
+        "make sure the delegate has no more privilege than the caller, and validate which agent "
+        f"can be targeted against a fixed allowlist; {_APPROVAL}"
     ),
     Capability.FILE_READ: (
         "confine reads to an allowlisted directory with a deterministic path check that rejects "
@@ -68,7 +74,7 @@ _INJECTION = {
     ),
     Capability.EXTERNAL_ACTION: (
         "validate the argument with a schema (e.g. a pydantic model with bounds/enums) that "
-        "raises on invalid input, and require approval for state-changing calls"
+        "raises on invalid input, and cap what the call can change (amounts, recipients)"
     ),
     Capability.FILE_WRITE: (
         "resolve the path and verify it is inside an allowed root before writing; reject "
@@ -119,15 +125,14 @@ def lethal_trifecta() -> str:
         "Remove one of the three legs: split the work so no single agent/subgraph both reads "
         "untrusted content and holds private data or external egress (e.g. a quarantined agent "
         "with no tools summarizes untrusted content, and a privileged agent never sees it raw), "
-        "or require human approval before the egress step."
+        "or restrict egress to a fixed allowlist of destinations."
     )
 
 
 def cyclic_delegation() -> str:
     return (
-        "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller, "
-        "cap recursion depth, and require human approval before a delegation can re-enter a "
-        "privileged agent."
+        "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller "
+        "and cap recursion depth so a delegation cannot re-enter a privileged agent."
     )
 
 

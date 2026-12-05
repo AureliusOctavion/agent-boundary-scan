@@ -5,8 +5,12 @@ measure behavior on code the author did NOT write (generalization) and at scale 
 is stronger objective evidence than the in-repo fixtures, whose author wrote both code and tests.
 
 Usage:
-    python benchmark/benchmark.py                 # default curated repo set
-    python benchmark/benchmark.py owner/repo ...  # custom repos
+    python benchmark/benchmark.py                       # default pinned repo set
+    python benchmark/benchmark.py --include-tests       # also scan the repos' test code
+    python benchmark/benchmark.py owner/repo[@sha] ...  # custom repos (unpinned = default branch)
+
+The default set is pinned to exact commits so results are reproducible across runs and phases
+(roadmap gate 6). Bump a pin deliberately, and re-record the baseline in benchmark/README.md.
 
 Reports, per repo: files scanned, findings by rule, crashes (tracebacks), and elapsed time.
 Requires `git` on PATH and the package installed (`pip install -e .`).
@@ -23,30 +27,45 @@ from collections import Counter
 from pathlib import Path
 
 DEFAULT_REPOS = [
-    "openai/openai-agents-python",   # OpenAI Agents SDK
-    "crewAIInc/crewAI",              # CrewAI
-    "crewAIInc/crewAI-examples",     # real CrewAI crews
-    "langchain-ai/langgraph",        # LangGraph
-    "modelcontextprotocol/servers",  # real MCP server implementations
+    # OpenAI Agents SDK
+    "openai/openai-agents-python@2c98a7a756b555cda601c986c1f00905b140f053",
+    # CrewAI
+    "crewAIInc/crewAI@dcd5f3c932c2540a717a87f0fe0f82619542a57c",
+    # real CrewAI crews
+    "crewAIInc/crewAI-examples@da94a91e691e1cf5b3151416bb15b5b62729bea8",
+    # LangGraph
+    "langchain-ai/langgraph@1947e3b58703d9a1f62db6a29af3376c44ad0c25",
+    # real MCP server implementations (Python and TypeScript)
+    "modelcontextprotocol/servers@b502fd9fc711de7285977396db3b8a732d1c9f64",
 ]
 
 
-def _clone(repo: str, dest: Path) -> Path | None:
+def _git(*args: str) -> bool:
+    return subprocess.run(["git", *args], capture_output=True, text=True).returncode == 0
+
+
+def _clone(spec: str, dest: Path) -> Path | None:
+    repo, _, sha = spec.partition("@")
     target = dest / repo.split("/")[-1]
     if target.exists():
         return target
-    proc = subprocess.run(
-        ["git", "clone", "--depth", "1", "-q", f"https://github.com/{repo}.git", str(target)],
-        capture_output=True,
-        text=True,
+    url = f"https://github.com/{repo}.git"
+    if not sha:
+        return target if _git("clone", "--depth", "1", "-q", url, str(target)) else None
+    # Fetch exactly the pinned commit (GitHub allows fetching a reachable sha by id).
+    ok = (
+        _git("init", "-q", str(target))
+        and _git("-C", str(target), "fetch", "--depth", "1", "-q", url, sha)
+        and _git("-C", str(target), "checkout", "-q", "FETCH_HEAD")
     )
-    return target if proc.returncode == 0 else None
+    return target if ok else None
 
 
-def _scan(path: Path) -> tuple[dict, int, bool, float]:
+def _scan(path: Path, include_tests: bool = False) -> tuple[dict, int, bool, float]:
     start = time.monotonic()
+    extra = ["--include-tests"] if include_tests else []
     proc = subprocess.run(
-        [sys.executable, "-m", "agent_boundary_scan.cli", "scan", str(path), "-f", "json"],
+        [sys.executable, "-m", "agent_boundary_scan.cli", "scan", str(path), "-f", "json", *extra],
         capture_output=True,
         text=True,
     )
@@ -59,7 +78,7 @@ def _scan(path: Path) -> tuple[dict, int, bool, float]:
     return report, proc.returncode, crashed, elapsed
 
 
-def main(repos: list[str]) -> None:
+def main(repos: list[str], include_tests: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="abs-bench-") as tmp:
         dest = Path(tmp)
         for repo in repos:
@@ -68,14 +87,18 @@ def main(repos: list[str]) -> None:
             if path is None:
                 print("  clone FAILED")
                 continue
-            report, code, crashed, elapsed = _scan(path)
+            report, code, crashed, elapsed = _scan(path, include_tests)
             summary = report["summary"]
             by_rule = Counter(f["rule_id"] for f in report["findings"])
             print(f"  files_scanned : {summary['files_scanned']}")
-            print(f"  findings      : {summary['findings']}  {dict(by_rule)}")
+            print(f"  findings      : {summary['findings']}  {dict(sorted(by_rule.items()))}")
+            print(f"  unresolved    : {len(report.get('unresolved', []))}")
             print(f"  crashed       : {crashed}")
             print(f"  elapsed       : {elapsed:.1f}s  (exit {code})")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or DEFAULT_REPOS)
+    args = sys.argv[1:]
+    tests = "--include-tests" in args
+    repos = [a for a in args if a != "--include-tests"]
+    main(repos or DEFAULT_REPOS, include_tests=tests)

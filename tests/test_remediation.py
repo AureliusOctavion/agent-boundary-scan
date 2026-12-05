@@ -104,3 +104,15 @@ def test_console_cross_references_paired_findings_for_the_same_tool():
 def test_no_cross_reference_when_only_one_rule_fired():
     out = render_console(scan_path(FIXTURES / "guardrail_only_langgraph.py"))
     assert "see also" not in out
+
+
+def test_human_approval_is_never_the_first_recommendation():
+    """Approval prompts get rubber-stamped, so advice leads with remove/contain/validate."""
+    for cap in Capability:
+        advice = remediation.confused_deputy([cap], "t")
+        if "approval" in advice:
+            body = advice.split(":", 1)[1]
+            assert body.index("approval") > body.index(";"), (cap, advice)
+            assert "last resort" in advice
+    for text in (remediation.lethal_trifecta(), remediation.cyclic_delegation()):
+        assert "approval" not in text

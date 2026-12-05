@@ -308,11 +308,14 @@ one, not just as a report generator):
 
 Each finding carries a `remediation` string (console `fix:` line, JSON `remediation`, SARIF
 `properties.remediation`). It is static, deterministic text chosen by rule and by the sink's worst
-capability (`rules/remediation.py`), e.g. a `CODE_EXEC` sink is told to add human approval and a
-sandbox, a `NETWORK_EGRESS` sink an allowlist that rejects and a block on private/metadata ranges, and
-a `tool-injection` finding what to change in the tool body. It only recommends controls the scanner
-itself accepts as a boundary (§3), so following it clears the finding, and it points at
-`trusted_boundaries` for a validator the heuristics cannot recognize. It is guidance, not proof that
+capability (`rules/remediation.py`), e.g. a `CODE_EXEC` sink is told to remove the tool or sandbox
+and allowlist it, a `NETWORK_EGRESS` sink an allowlist that rejects and a block on private/metadata
+ranges, and a `tool-injection` finding what to change in the tool body. Advice is ordered
+strongest-first: remove the capability, contain it, validate deterministically; **human approval is
+offered only last**, because approval prompts are routinely rubber-stamped and only protect anything
+if someone reads each call. Removing the tool, a rejecting validator, or approval clears the finding
+(§3); containment such as a sandbox reduces impact but is invisible to static analysis, so the advice
+points at `trusted_boundaries` to record it (and any validator the heuristics cannot recognize). It is guidance, not proof that
 a given fix is sufficient, and it never changes severity or confidence. The console also cross-
 references a tool's `confused-deputy` and `tool-injection` findings ("see also") since one dangerous
 tool is deliberately reported under both, and prints the MCP client hub as `mcp_client` rather than its
@@ -423,9 +426,12 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (224 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (226 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
-referenced. Beyond the fixtures, `benchmark/` holds two objective harnesses on code and labels the
+referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
+fixture's full output, so any change to what is reported must be deliberate (regenerate with
+`UPDATE_GOLDEN=1 pytest tests/test_golden.py` and review the diff). CI runs on Linux, macOS and Windows
+and runs the GitHub Action itself against fixtures. Beyond the fixtures, `benchmark/` holds two objective harnesses on code and labels the
 author did not write: a real-repo robustness/precision run and an InjecAgent labelled-recall run
 (see `benchmark/README.md`).
 

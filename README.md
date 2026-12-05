@@ -165,8 +165,9 @@ fails the gate by default; review them, or pass `--strict` to make them fail the
    Untrusted data (from: fetch_page) can reach privileged sink 'run_command' (CODE_EXEC) with no
    trust boundary in between. Example path: fetch_page -> run_command.
    path: fetch_page -> run_command
-   fix: Put a trust boundary in front of 'run_command': require human approval before each call
-   (LangGraph interrupt_before=[node], or an approval step), and run it in a sandbox; ...
+   fix: Put a trust boundary in front of 'run_command': remove it from agents that read untrusted
+   content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it
+   to an allowlist of commands ...; as a last resort, require human approval ...
 ```
 
 Each finding ends with a `fix:` line saying what to change (also `remediation` in JSON and SARIF).
@@ -319,11 +320,13 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 224 tests (fixtures + unit + CLI/SARIF)
+pytest -q          # 226 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```
 
-CI (GitHub Actions) runs lint + tests on Python 3.11 and 3.12.
+CI (GitHub Actions) runs lint + tests on Linux, macOS and Windows with Python 3.11 and 3.12, and runs
+the Action itself against fixtures. Planned work is tracked in [docs/ROADMAP.md](./docs/ROADMAP.md).
 
 ## License
 

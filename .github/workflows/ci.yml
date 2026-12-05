@@ -7,9 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -29,3 +31,55 @@ jobs:
 
       - name: Test (pytest)
         run: pytest -q
+
+  # Runs the published composite Action from this checkout, so action.yml is exercised for real
+  # (inputs, exit-code propagation, SARIF output) rather than only simulated locally.
+  action-self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vulnerable fixture must fail the gate
+        id: vulnerable
+        continue-on-error: true
+        uses: ./
+        with:
+          path: fixtures/vulnerable/confused_deputy_langgraph.py
+          output: vulnerable.sarif
+
+      - name: Safe fixture must pass the gate
+        uses: ./
+        with:
+          path: fixtures/safe/human_approval_langgraph.py
+          output: safe.sarif
+
+      - name: Prepare a graph whose tool list cannot be resolved statically
+        shell: bash
+        run: |
+          mkdir -p ci-strict
+          printf 'tools = load_tools()\nagent = create_react_agent(model, tools)\n' > ci-strict/graph.py
+
+      - name: Unresolved construct passes without strict
+        uses: ./
+        with:
+          path: ci-strict
+          output: lenient.sarif
+
+      - name: Unresolved construct fails with strict
+        id: strict
+        continue-on-error: true
+        uses: ./
+        with:
+          path: ci-strict
+          strict: "true"
+          output: strict.sarif
+
+      - name: Check outcomes and SARIF
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.vulnerable.outcome }}" = "failure" || { echo "vulnerable fixture did not fail"; exit 1; }
+          test -s vulnerable.sarif && test -s safe.sarif
+          python -c "import json; r=json.load(open('vulnerable.sarif'))['runs'][0]['results']; assert r, 'no SARIF results'"
+          python -c "import json; r=json.load(open('safe.sarif'))['runs'][0]['results']; assert r == [], r"
+          test "${{ steps.strict.outcome }}" = "failure" || { echo "strict did not fail on a gap"; exit 1; }
