@@ -5,10 +5,16 @@ Plain text (no ANSI/rich dependency) so output is deterministic and pipe-friendl
 
 from __future__ import annotations
 
+from agent_boundary_scan.graph.builder import MCP_CLIENT_ID
 from agent_boundary_scan.pipeline import ScanResult
 from agent_boundary_scan.rules.scoring import SEVERITY_DESCENDING as _SEVERITY_ORDER
 
 _MAX_UNRESOLVED_SHOWN = 10
+
+
+def _display(node_id: str) -> str:
+    """Internal synthetic ids are an implementation detail; show the name the message uses."""
+    return "mcp_client" if node_id == MCP_CLIENT_ID else node_id
 
 
 def render_console(result: ScanResult) -> str:
@@ -34,6 +40,7 @@ def render_console(result: ScanResult) -> str:
     lines.append(f"{len(result.findings)} finding(s) across {n_files} file(s): {summary}")
     lines.append("")
 
+    related = _related(result.findings)
     for i, f in enumerate(result.findings, start=1):
         location = f.file or "?"
         if f.line:
@@ -44,13 +51,39 @@ def render_console(result: ScanResult) -> str:
         )
         lines.append(f"   {f.message}")
         if f.path:
-            lines.append(f"   path: {' -> '.join(f.path)}")
+            lines.append(f"   path: {' -> '.join(_display(n) for n in f.path)}")
         elif f.nodes_involved:
-            lines.append(f"   nodes: {', '.join(f.nodes_involved)}")
+            lines.append(f"   nodes: {', '.join(_display(n) for n in f.nodes_involved)}")
+        if f.remediation:
+            lines.append(f"   fix: {f.remediation}")
+        if i in related:
+            lines.append(f"   see also: {related[i]}")
         lines.append("")
 
     _append_footer(lines, result)
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _related(findings) -> dict[int, str]:
+    """Cross-reference a tool's `tool-injection` and `confused-deputy` findings (1-based numbers).
+
+    The same dangerous tool is reported twice on purpose (one fact is "reachable from untrusted
+    data", the other is "its own argument is injectable"), and they are fixed differently, so they
+    stay separate; this only tells the reader they concern the same tool.
+    """
+    by_tool: dict[str, dict[str, int]] = {}
+    for i, f in enumerate(findings, start=1):
+        if f.rule_id == "confused-deputy" and f.sink_id:
+            by_tool.setdefault(f.sink_id, {})["confused-deputy"] = i
+        elif f.rule_id == "tool-injection" and f.sink_id:
+            by_tool.setdefault(f.sink_id, {})["tool-injection"] = i
+    out: dict[int, str] = {}
+    for rules in by_tool.values():
+        if len(rules) == 2:
+            cd, ti = rules["confused-deputy"], rules["tool-injection"]
+            out[cd] = f"#{ti} (tool-injection, same tool)"
+            out[ti] = f"#{cd} (confused-deputy, same tool)"
+    return out
 
 
 def _append_footer(lines: list[str], result: ScanResult) -> None:

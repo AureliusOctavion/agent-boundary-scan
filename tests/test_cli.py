@@ -136,3 +136,34 @@ def test_version_flag():
     res = runner.invoke(app, ["--version"])
     assert res.exit_code == 0
     assert res.output.strip() == f"agent-boundary-scan {__version__}"
+
+
+def _clean_graph_with_dynamic_tools(write_file):
+    src = "tools = load_tools()\nagent = create_react_agent(model, tools)\n"
+    return write_file("graph.py", src)
+
+
+def test_strict_fails_on_unresolved_constructs_but_default_does_not(write_file):
+    p = _clean_graph_with_dynamic_tools(write_file)
+    assert runner.invoke(app, ["scan", str(p)]).exit_code == 0
+    strict = runner.invoke(app, ["scan", str(p), "--strict"])
+    assert strict.exit_code == 1
+    assert "strict: 1 construct(s) could not be analyzed" in strict.output
+
+
+def test_strict_fails_when_nothing_was_scanned(tmp_path):
+    assert runner.invoke(app, ["scan", str(tmp_path)]).exit_code == 0
+    res = runner.invoke(app, ["scan", str(tmp_path), "--strict"])
+    assert res.exit_code == 1
+    assert "no files were scanned" in res.output
+
+
+def test_strict_passes_a_genuinely_clean_scan(write_file, safe_langgraph):
+    p = write_file("graph.py", safe_langgraph)
+    assert runner.invoke(app, ["scan", str(p), "--strict"]).exit_code == 0
+
+
+def test_strict_can_come_from_config(write_file, tmp_path):
+    p = _clean_graph_with_dynamic_tools(write_file)
+    (tmp_path / ".agent-boundary-scan.yml").write_text("strict: true\n")
+    assert runner.invoke(app, ["scan", str(p)]).exit_code == 1

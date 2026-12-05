@@ -2,7 +2,7 @@
 #
 #   repos:
 #     - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-#       rev: v1.1.1
+#       rev: v1.2.0
 #       hooks:
 #         - id: agent-boundary-scan
 #

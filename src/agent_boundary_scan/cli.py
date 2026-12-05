@@ -62,6 +62,12 @@ def scan(
         help="Only findings at or above this confidence trip the exit code: "
         "HIGH | MEDIUM | LOW (default: config, LOW). All findings are still reported.",
     ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Also exit 1 when the scan has gaps: nothing was scanned, constructs were left "
+        "unresolved, or path enumeration was truncated.",
+    ),
     config_path: str | None = typer.Option(
         None, "--config", help="Path to an .agent-boundary-scan.yml (default: next to target)."
     ),
@@ -76,7 +82,7 @@ def scan(
         raise typer.Exit(code=2)
 
     try:
-        config = _resolve_config(path, config_path, fail_on, include_tests, min_confidence)
+        config = _resolve_config(path, config_path, fail_on, include_tests, min_confidence, strict)
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -111,7 +117,13 @@ def scan(
     else:
         typer.echo(rendered)
 
-    if _gate_tripped(result, threshold, min_conf):
+    tripped = _gate_tripped(result, threshold, min_conf)
+    if config.strict:
+        gaps = _scan_gaps(result)
+        for gap in gaps:
+            typer.echo(f"strict: {gap}", err=True)
+        tripped = tripped or bool(gaps)
+    if tripped:
         raise typer.Exit(code=1)
     raise typer.Exit(code=0)
 
@@ -122,6 +134,7 @@ def _resolve_config(
     fail_on: str | None,
     include_tests: bool = False,
     min_confidence: str | None = None,
+    strict: bool = False,
 ) -> Config:
     config = load_config_file(config_path) if config_path else load_config(path)
     if fail_on:
@@ -130,6 +143,8 @@ def _resolve_config(
         config.min_confidence = min_confidence.upper()
     if include_tests:
         config.include_tests = True
+    if strict:
+        config.strict = True
     return config
 
 
@@ -138,6 +153,18 @@ def _parse_severity(value: str) -> Severity | None:
         return Severity(value.upper())
     except ValueError:
         return None
+
+
+def _scan_gaps(result) -> list[str]:
+    """Reasons a clean result may not be trustworthy (what `--strict` turns into a failure)."""
+    gaps = []
+    if not result.files_scanned:
+        gaps.append("no files were scanned")
+    if result.unresolved:
+        gaps.append(f"{len(result.unresolved)} construct(s) could not be analyzed")
+    if result.truncated:
+        gaps.append("path enumeration was truncated")
+    return gaps
 
 
 def _parse_confidence(value: str) -> Confidence | None:

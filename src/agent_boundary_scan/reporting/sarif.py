@@ -114,6 +114,7 @@ def _result(finding) -> dict:
             "confidence": finding.confidence.value,
             "cwe": finding.cwe,
             "path": finding.path,
+            "remediation": finding.remediation,
         },
     }
     location = _location(finding)

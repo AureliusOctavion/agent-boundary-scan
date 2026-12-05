@@ -1,6 +1,6 @@
 # DESIGN.md — agent-boundary-scan
 
-Status: **implemented — describes the shipped v1.1.1 tool.** This began as the Phase 1 design
+Status: **implemented — describes the shipped v1.2.0 tool.** This began as the Phase 1 design
 document and has been kept in sync with the code as it evolved. Where the shipped scope grew past
 the original v1 plan (CrewAI, the OpenAI Agents SDK, FastMCP source, the `tool-injection` rule,
 the `EXTERNAL_ACTION` capability), the sections below describe the current behavior.
@@ -194,7 +194,11 @@ flowchart LR
   human-in-the-loop boundaries. Node bodies are scanned interprocedurally (local helpers included).
   Tool lists given as a variable (`tools=tools`) are resolved to the list/tuple literal they were
   assigned (also `a + b` and `*splat`); a list that is reassigned or mutated has its literal part
-  analyzed and the rest reported as Unresolved. A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
+  analyzed and the rest reported as Unresolved. A tool instance held in a variable
+  (`search = SearchTool()`, then `tools=[search]`) is analyzed under its class name. Class-based tools
+  (a class deriving `BaseTool`/`StructuredTool`, LangChain and CrewAI) are analyzed from their `_run`
+  (else `_arun`) body exactly like a `@tool` function; `self`/`cls` are not treated as input. Other
+  methods and helper calls through `self.` are not followed. A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
   the ambiguous `Agent(...)` constructor is import-gated (`agents` vs `crewai`) so the OpenAI and
   CrewAI parsers never mis-parse each other's files. Shared AST helpers live in `extraction/common.py`.
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
@@ -256,6 +260,8 @@ approximate in the rule engine's output, not asserted as authoritative.
 
 ## 6. Severity and confidence scoring
 
+(Remediation advice, §6a, sits alongside these two axes and does not affect either.)
+
 Severity and confidence are tracked as **separate axes**, deliberately not collapsed into one
 number — severity says how bad a real finding would be; confidence says how sure we are the
 classification behind it is correct. Folding them together would hide exactly the false-negative
@@ -297,6 +303,20 @@ one, not just as a report generator):
   severity threshold that trips the exit code is configurable (default: HIGH). An optional
   `--min-confidence` / `min_confidence` (default LOW, so the default is unchanged) lets a CI gate ignore
   findings below a confidence floor; they are still reported. Severity and scoring are untouched.
+
+### 6a. Remediation advice
+
+Each finding carries a `remediation` string (console `fix:` line, JSON `remediation`, SARIF
+`properties.remediation`). It is static, deterministic text chosen by rule and by the sink's worst
+capability (`rules/remediation.py`), e.g. a `CODE_EXEC` sink is told to add human approval and a
+sandbox, a `NETWORK_EGRESS` sink an allowlist that rejects and a block on private/metadata ranges, and
+a `tool-injection` finding what to change in the tool body. It only recommends controls the scanner
+itself accepts as a boundary (§3), so following it clears the finding, and it points at
+`trusted_boundaries` for a validator the heuristics cannot recognize. It is guidance, not proof that
+a given fix is sufficient, and it never changes severity or confidence. The console also cross-
+references a tool's `confused-deputy` and `tool-injection` findings ("see also") since one dangerous
+tool is deliberately reported under both, and prints the MCP client hub as `mcp_client` rather than its
+internal id (JSON/SARIF keep the stable id).
 
 ## 7. Known limitations / false-negative risks
 
@@ -371,10 +391,11 @@ one, not just as a report generator):
   skip list (`venv`, `build`, ...) are judged on the path *relative to the scan root*, so the root's own
   ancestors can never cause files to be dropped (an earlier version scanned zero files for any
   checkout under a directory named `env/`, `build/`, ...). Skipped counts are reported in notes.
-- **Unresolved constructs and empty scans do not change the exit code.** They are listed in the
-  console report ("NOT analyzed", with file:line), present in JSON, and a scan that found no
-  scannable files says so and warns on stderr — but exit `0` still means only "no finding at or above
-  the threshold". A strict mode that fails on them is possible future work.
+- **Unresolved constructs and empty scans do not change the exit code by default.** They are listed
+  in the console report ("NOT analyzed", with file:line), present in JSON, and a scan that found no
+  scannable files says so and warns on stderr — but exit `0` then means only "no finding at or above
+  the threshold". `--strict` (or `strict: true`) makes the gate also fail (exit 1, reasons on
+  stderr) when nothing was scanned, constructs were unresolved, or path enumeration was truncated.
 - **Keyword vetoes.** A name/description keyword is discarded when used in a known different sense
   (`git checkout` is a branch operation, not the purchase sense of "checkout"; table `_KEYWORD_VETOES`).
 - **Interprocedural analysis (implemented, module-local).** The LangGraph parser scans a node/tool
@@ -402,7 +423,7 @@ one, not just as a report generator):
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (199 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (224 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. Beyond the fixtures, `benchmark/` holds two objective harnesses on code and labels the
 author did not write: a real-repo robustness/precision run and an InjecAgent labelled-recall run
@@ -424,7 +445,6 @@ Still open:
 - Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).
 - CrewAI Task/context data-flow chaining.
 - SARIF `codeFlows` for the full source→sink chain.
-- A strict mode that fails the gate on unresolved constructs / empty scans.
 - Decided: the synthesized MCP client hub stays a user-input source (the client LLM is the deputy by
   definition). Making it a non-source cut real-corpus MCP noise only slightly (4 -> 3 findings) but
   stopped a FastMCP server's directly-injectable tool from producing `confused-deputy` (2 tests). The

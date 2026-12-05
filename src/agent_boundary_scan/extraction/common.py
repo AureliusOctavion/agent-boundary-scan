@@ -88,12 +88,31 @@ def _action_funcname(expr: ast.expr | None) -> str | None:
     return None
 
 
+_TOOL_BASES = frozenset({"BaseTool", "StructuredTool"})
+_TOOL_METHODS = ("_run", "_arun")  # LangChain / CrewAI entry points, sync preferred
+
+
 def _index_funcdefs(tree: ast.AST) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Map function name -> its def. First definition wins on duplicate names."""
+    """Map function name -> its def. First definition wins on duplicate names.
+
+    A class deriving from `BaseTool`/`StructuredTool` (LangChain, CrewAI) is also indexed under its
+    class name, mapped to its `_run` (else `_arun`) method, because that is the tool's body and the
+    class name is how the tool is referenced (`tools=[MyTool()]`). Other methods are not followed.
+    """
     out: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             out.setdefault(node.name, node)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and any(_last_name(b) in _TOOL_BASES for b in node.bases):
+            methods = {
+                m.name: m
+                for m in node.body
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            entry = next((methods[n] for n in _TOOL_METHODS if n in methods), None)
+            if entry is not None:
+                out.setdefault(node.name, entry)
     return out
 
 
@@ -118,6 +137,9 @@ class ListIndex:
 
     values: dict[str, ast.expr] = field(default_factory=dict)
     mutated: set[str] = field(default_factory=set)
+    # `search = SearchTool()` -> {"search": "SearchTool"}: a tool instance held in a variable is
+    # referenced by that variable in a tool list, but is analyzed under its class name.
+    instances: dict[str, str] = field(default_factory=dict)
 
 
 def _index_list_vars(tree: ast.AST) -> ListIndex:
@@ -134,6 +156,9 @@ def _index_list_vars(tree: ast.AST) -> ListIndex:
                         index.values[target.id] = node.value
                 else:
                     index.mutated.add(target.id)  # rebound to something we can't follow
+                    cls = _last_name(node.value.func) if isinstance(node.value, ast.Call) else None
+                    if cls and cls[0].isupper() and target.id not in index.instances:
+                        index.instances[target.id] = cls  # CamelCase call: a class instantiation
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             index.mutated.add(node.target.id)
         elif (
@@ -238,7 +263,9 @@ def _refs_tainted(expr: ast.expr, tainted: set[str]) -> bool:
 
 def _param_names(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     a = funcdef.args
-    return {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    # `self`/`cls` are the instance, not model-supplied input; counting them would taint every
+    # `self.attr` read in a class-based tool.
+    return {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs)} - {"self", "cls"}
 
 
 def _param_tainted_calls(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
@@ -427,6 +454,13 @@ def _link_tools(
 
     for element in elements:
         tool_name = _action_funcname(element)
+        if (
+            lists is not None
+            and isinstance(element, ast.Name)
+            and tool_name not in funcdefs
+            and tool_name in lists.instances
+        ):
+            tool_name = lists.instances[tool_name]
         if tool_name is None:
             result.unresolved.append(
                 Unresolved(

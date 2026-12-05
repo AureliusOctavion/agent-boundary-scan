@@ -13,6 +13,14 @@ inputs:
     description: "Severity gate for the build: CRITICAL | HIGH | MEDIUM | LOW."
     required: false
     default: "HIGH"
+  min-confidence:
+    description: "Only findings at or above this confidence fail the build: HIGH | MEDIUM | LOW."
+    required: false
+    default: "LOW"
+  strict:
+    description: "Also fail the build when the scan has gaps (nothing scanned, unresolved constructs)."
+    required: false
+    default: "false"
   output:
     description: "SARIF output file path."
     required: false
@@ -53,13 +61,16 @@ runs:
       run: |
         set +e
         config_arg=""
-        if [ -n "${{ inputs.config }}" ]; then config_arg="--config ${{ inputs.config }}"; fi
+        if [ "${{ inputs.strict }}" = "true" ]; then config_arg="--strict"; fi
+        if [ -n "${{ inputs.config }}" ]; then config_arg="$config_arg --config ${{ inputs.config }}"; fi
         agent-boundary-scan scan "${{ inputs.path }}" \
           --format sarif --output "${{ inputs.output }}" \
-          --fail-on "${{ inputs.fail-on }}" $config_arg
+          --fail-on "${{ inputs.fail-on }}" \
+          --min-confidence "${{ inputs.min-confidence }}" $config_arg
         echo "exit_code=$?" >> "$GITHUB_OUTPUT"
         # Also print the human-readable report to the job log.
-        agent-boundary-scan scan "${{ inputs.path }}" --fail-on "${{ inputs.fail-on }}" $config_arg || true
+        agent-boundary-scan scan "${{ inputs.path }}" --fail-on "${{ inputs.fail-on }}" \
+          --min-confidence "${{ inputs.min-confidence }}" $config_arg || true
 
     - name: Upload SARIF to code scanning
       if: ${{ inputs.upload-sarif == 'true' }}

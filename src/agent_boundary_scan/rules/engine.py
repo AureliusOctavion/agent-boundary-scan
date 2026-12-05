@@ -35,6 +35,7 @@ from agent_boundary_scan.ir import (
     Severity,
     SourceCategory,
 )
+from agent_boundary_scan.rules import remediation
 from agent_boundary_scan.rules.boundaries import BoundaryInfo
 from agent_boundary_scan.rules.scoring import (
     CWE_BY_INJECTION_SINK,
@@ -76,6 +77,8 @@ class Finding(BaseModel):
     path: list[str] = Field(default_factory=list)
     nodes_involved: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
+    # What to change to clear the finding (static advice; see rules/remediation.py).
+    remediation: str = ""
     # Primary source location for reporting (the anchoring node's provenance).
     file: str | None = None
     line: int | None = None
@@ -129,6 +132,9 @@ def _confused_deputy_and_guardrail(
                     confidence=confidence,
                     cwe=CWE_BY_RULE["confused-deputy"],
                     message=_sink_message(graph, sources, sink, rep, guard=None),
+                    remediation=remediation.confused_deputy(
+                        sink_node.capabilities, sink_node.name
+                    ),
                     source_id=rep[0],
                     sink_id=sink,
                     sources=sources,
@@ -150,6 +156,9 @@ def _confused_deputy_and_guardrail(
                     confidence=confidence,
                     cwe=CWE_BY_RULE["guardrail-only"],
                     message=_sink_message(graph, sources, sink, rep, guard=guard_name),
+                    remediation=remediation.guardrail_only(
+                        sink_node.capabilities, sink_node.name, guard_name
+                    ),
                     source_id=rep[0],
                     sink_id=sink,
                     sources=sources,
@@ -242,6 +251,7 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
                 severity=Severity.HIGH,
                 confidence=confidence,
                 cwe=CWE_BY_RULE["lethal-trifecta"],
+                remediation=remediation.lethal_trifecta(),
                 message=(
                     f"Subgraph co-locates untrusted input ({u_name}), private-data access "
                     f"({p_name}), and external egress ({e_name}) — data exfiltration is possible "
@@ -291,6 +301,7 @@ def _cyclic_delegation(
                 severity=severity,
                 confidence=confidence,
                 cwe=CWE_BY_RULE["cyclic-delegation"],
+                remediation=remediation.cyclic_delegation(),
                 message=(
                     f"Delegation cycle {names} -> {get_node(graph, cycle[0]).name} can re-enter a "
                     f"privileged path and bypass per-hop capability limits. Reachable privileged "
@@ -333,6 +344,7 @@ def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> l
                 severity=sink_severity(node.injectable),
                 confidence=Confidence.HIGH,  # value-level flow observed in the tool body
                 cwe=CWE_BY_INJECTION_SINK.get(worst, CWE_BY_RULE["tool-injection"]),
+                remediation=remediation.tool_injection(node.injectable),
                 message=(
                     f"Tool '{node.name}' passes its own input to a dangerous sink ({caps}) without "
                     f"validation — an attacker-controllable argument (prompt injection) can inject "

@@ -11,7 +11,7 @@ Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, and **MCP** (both
 bodies). Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.1.1** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.2.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -143,6 +143,7 @@ agent-boundary-scan scan graph.py --fail-on CRITICAL
 | `-o, --output` | Write the report to a file instead of stdout |
 | `--fail-on` | Severity gate for the exit code: `CRITICAL \| HIGH \| MEDIUM \| LOW` (default `HIGH`) |
 | `--min-confidence` | Only findings at or above this confidence trip the exit code: `HIGH \| MEDIUM \| LOW` (default `LOW`, i.e. every finding gates). All findings are still reported |
+| `--strict` | Also exit `1` when the scan has gaps: no files scanned, unresolved constructs, or truncated path enumeration (reasons printed to stderr) |
 | `--config` | Path to an `.agent-boundary-scan.yml` (default: found next to the target) |
 | `--include-tests` | Also scan test code. Directory scans skip `tests/`, `test_*.py`, `*_test.py` and `conftest.py` by default, and say how many files were skipped. An explicitly named file is always scanned |
 | `--version` | Print the version and exit |
@@ -153,7 +154,7 @@ usage/scan error (including an unreadable `--config`). That makes `scan` usable 
 **A clean exit is not a guarantee.** Two situations exit `0` but are called out in the output: a scan
 that found no `.py`/`.json` files at all ("NO files were scanned", plus a stderr warning), and
 constructs the analyzer could not resolve (listed as "NOT analyzed" with file and line). Neither
-fails the gate today; review them.
+fails the gate by default; review them, or pass `--strict` to make them fail the build.
 
 ### Console output
 
@@ -164,7 +165,11 @@ fails the gate today; review them.
    Untrusted data (from: fetch_page) can reach privileged sink 'run_command' (CODE_EXEC) with no
    trust boundary in between. Example path: fetch_page -> run_command.
    path: fetch_page -> run_command
+   fix: Put a trust boundary in front of 'run_command': require human approval before each call
+   (LangGraph interrupt_before=[node], or an approval step), and run it in a sandbox; ...
 ```
+
+Each finding ends with a `fix:` line saying what to change (also `remediation` in JSON and SARIF).
 
 ### SARIF (for GitHub code scanning)
 
@@ -194,6 +199,9 @@ trusted_boundaries:
 
 # Severity at or above which `scan` exits non-zero (overridable with --fail-on).
 fail_on_severity: HIGH
+
+# Also fail the gate on scan gaps (same as --strict). Default: false.
+strict: false
 
 # Findings below this confidence are reported but do not trip the exit code (--min-confidence).
 min_confidence: LOW
@@ -228,7 +236,7 @@ jobs:
           upload-sarif: true
 ```
 
-Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `output` (SARIF path), `config`,
+Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `min-confidence` (default `LOW`), `strict` (default `false`), `output` (SARIF path), `config`,
 `upload-sarif` (default `false`), `python-version` (default `3.11`).
 
 ### pre-commit hook
@@ -237,7 +245,7 @@ Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `output` (SARIF path),
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-    rev: v1.1.1
+    rev: v1.2.0
     hooks:
       - id: agent-boundary-scan
 ```
@@ -311,7 +319,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 199 tests (fixtures + unit + CLI/SARIF)
+pytest -q          # 224 tests (fixtures + unit + CLI/SARIF)
 ruff check .       # lint
 ```
 
