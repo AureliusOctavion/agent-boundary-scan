@@ -21,10 +21,12 @@ import ast
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
+    PyModule,
+    _as_module,
     _const_str,
-    _index_funcdefs,
     _last_name,
     _scan_body,
+    module_symbols,
 )
 from agent_boundary_scan.ir import (
     ExtractionResult,
@@ -35,20 +37,16 @@ from agent_boundary_scan.ir import (
 )
 
 
-def parse_fastmcp_source(path: str | Path) -> ExtractionResult:
+def parse_fastmcp_source(path: str | Path | PyModule) -> ExtractionResult:
     """Parse a FastMCP server file. Returns an empty result if it is not a FastMCP server."""
-    p = Path(path)
-    src = p.read_text(encoding="utf-8")
-    try:
-        tree = ast.parse(src, filename=str(p))
-    except SyntaxError as exc:
-        raise ValueError(f"{p}: could not parse Python source: {exc}") from exc
+    module = _as_module(path)  # a path, or a module already parsed by parse_python_source
+    p, tree = module.path, module.tree
 
     server_vars = _find_server_vars(tree)
     if not server_vars:
         return ExtractionResult()
 
-    funcdefs = _index_funcdefs(tree)
+    funcdefs = module_symbols(module)
     result = ExtractionResult()
     seen: set[str] = set()
 

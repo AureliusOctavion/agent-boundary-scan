@@ -45,6 +45,13 @@ roadmap phase is compared against them (see `docs/ROADMAP.md`).
 
 Zero crashes in all ten runs. Default scans take 0.7–15.6s per repo on an M-series Mac.
 
+**After roadmap Phase 1 (cross-file resolution, 2026-12-05), same pins:** findings identical in all
+ten runs. Unresolved constructs: langgraph 33 -> 29 (default) and 547 -> 520 (with tests), from
+join and conditional edges now being modelled; openai-agents-python 4 -> 6 and 15 -> 17, the 2 new
+ones being a real `analysis_limit`: `codex_tool` reaches 101 functions across 17 files once imports
+are followed (the budget is 100). Scans are faster (each file is parsed once), e.g. crewAI with
+tests 17.4s -> 12.0s.
+
 **Every `--include-tests` finding is in test code** (deliberately dangerous fake agents), which is why
 tests are skipped by default; it also shows the scanner is not simply blind on these repos. One is a
 genuine bug pattern: crewAI's `CalculatorTool._run` calls `eval()` on the model's argument (found

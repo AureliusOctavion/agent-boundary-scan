@@ -1,4 +1,16 @@
 {
+  "safe/cross_file_app_validated/agent.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "safe/cross_file_app_validated/tools.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/human_approval_langgraph.py": {
     "findings": [],
     "notes": [],
@@ -340,6 +352,99 @@
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/cross_file_app/agent.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_diagnostics: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/cross_file_app/tools.py",
+        "line": 18,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'run_diagnostics' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> agent -> run_diagnostics.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "agent",
+          "run_diagnostics"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_diagnostics': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostics",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostics: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/cross_file_app/tools.py",
+        "line": 18,
+        "message": "Tool 'run_diagnostics' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostics"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostics",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/cross_file_app/tools.py",
+        "line": 13,
+        "message": "Tool 'fetch_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/cross_file_app/tools.py": {
+    "findings": [],
     "notes": [],
     "truncated": false,
     "unresolved": []

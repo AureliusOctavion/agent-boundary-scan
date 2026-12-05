@@ -193,7 +193,8 @@ flowchart LR
   `create_agent` / `bind_tools` is the mainstream way real LangGraph apps bind tools; missing it
   would blind the analyzer to the common case (see §7). Modern multi-agent control flow is also
   resolved: `Command(goto=...)` and `Send(...)` handoffs (returned from node/tool bodies, including
-  handoff tools) become edges, and `compile(interrupt_before/after=[...])` marks nodes as
+  handoff tools) become edges, `add_edge(["a", "b"], "c")` join edges and `"x" if c else "y"`
+  endpoints become one edge per possible endpoint, and `compile(interrupt_before/after=[...])` marks nodes as
   human-in-the-loop boundaries. Node bodies are scanned interprocedurally (local helpers included).
   Tool lists given as a variable (`tools=tools`) are resolved to the list/tuple literal they were
   assigned (also `a + b` and `*splat`); a list that is reassigned or mutated has its literal part
@@ -422,7 +423,7 @@ internal id (JSON/SARIF keep the stable id).
   JSON for compatibility; since 1.3 taint analysis never truncates, so it stays false.)
 - **Keyword vetoes.** A name/description keyword is discarded when used in a known different sense
   (`git checkout` is a branch operation, not the purchase sense of "checkout"; table `_KEYWORD_VETOES`).
-- **Interprocedural analysis (implemented, module-local).** The LangGraph parser scans a node/tool
+- **Interprocedural analysis (implemented, cross-file since 1.3).** The LangGraph parser scans a node/tool
   function together with the local helper functions it calls, via bounded, cycle-guarded call-graph
   expansion (see `_scan_body`). A dangerous operation factored into a helper (e.g. a node calling
   `_do_write(...)` where `_do_write` calls `open(..., "w")`) is attributed to the node. Taint follows
@@ -430,11 +431,27 @@ internal id (JSON/SARIF keep the stable id).
   (positional, keyword, `*args`/`**kwargs`) is tainted, to fixpoint, so `run(cmd)` calling
   `_exec(cmd)` which runs a shell is a command injection (up to 1.2 helpers were not
   taint-analyzed, so this looked like a hardcoded command and was dropped). Following more than 100
-  helpers from one function stops and is reported as an `analysis_limit` unresolved construct. Remaining
-  gap: resolution is **bare-name and module-local** — calls into imported/third-party code and
-  method calls (`obj.foo()`, receiver type unknown) are not followed, so danger reached only through
-  those is still under-reported. The tool-wiring idioms (`ToolNode`, `create_react_agent`,
-  `create_agent`, `bind_tools`) are handled.
+  helpers from one function stops and is reported as an `analysis_limit` unresolved construct.
+  Calls resolve through `self.`/`cls.` to the enclosing class's methods (static methods without the
+  instance argument), and through imports to the scan's other files (below). Remaining gap: calls on
+  other receivers (`obj.foo()`, type unknown) and into third-party code are not followed, so danger
+  reached only through those is still under-reported. The tool-wiring idioms (`ToolNode`,
+  `create_react_agent`, `create_agent`, `bind_tools`) are handled.
+- **Cross-file symbol resolution (1.3).** Imports resolve against the scan's own Python files
+  (`extraction/project.py`): a directory scan indexes its whole tree; a single-file scan indexes the
+  file's own directory tree and never reads above it (decision D2). Supported: `from x import y [as
+  z]`, relative imports, `import x.y as m` then `m.f`, `from pkg import submodule`, and re-exports
+  through `__init__` (up to 5 hops, cycle-guarded). A tool or helper defined in another file is
+  analyzed with that file's own helpers, and its finding points at the defining file. Files are
+  parsed lazily and at most once per scan. Rules chosen so the analyzer never guesses: the importing
+  file's own directory wins (how a script's sibling modules import); otherwise a module path must
+  match exactly one project file, preferring an exact path from the scan root, then a top-level
+  importable package (its parent directory is not itself a package), then a `src/` layout. Anything
+  still tied is `ambiguous_import`; a name the target module does not define at all (not even as a
+  class or variable, and not via a star import) is `unresolved_import`. Both are reported only when
+  they hide a tool or node definition; an unresolvable helper call stays silent, as it always has,
+  and third-party imports are silent. Analysis is still one graph per file: a graph spread across
+  files is roadmap Phase 6.
 
 ## 8. Output formats
 
@@ -452,7 +469,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (267 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (307 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -464,14 +481,15 @@ author did not write: a real-repo robustness/precision run and an InjecAgent lab
 ## 10. Future work (not implemented)
 
 Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK and FastMCP
-source extraction; interprocedural (module-local) analysis; `Command`/`Send` handoffs and
+source extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
+scan's files; `Command`/`Send` handoffs and
 `interrupt_before/after`; the `tool-injection` rule; the `EXTERNAL_ACTION` capability; GitHub Action,
 pre-commit hook and PyPI publish workflow.
 
 Still open:
 
 - AutoGen / ag2, Google ADK, Pydantic AI extraction; cross-framework delegation tracing.
-- Deeper interprocedural resolution (method calls, imported helpers).
+- Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).
 - Compiled LangGraph subgraphs as nodes.
 - MCP resources and prompts as untrusted sources.
 - Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).
@@ -481,7 +499,8 @@ Still open:
   definition). Making it a non-source cut real-corpus MCP noise only slightly (4 -> 3 findings) but
   stopped a FastMCP server's directly-injectable tool from producing `confused-deputy` (2 tests). The
   noise is handled at the gate instead, via `--min-confidence`, without changing scoring.
-- Cross-file analysis, e.g. matching an MCP manifest to the server source that implements it.
+- Cross-file graph merging (one graph split across files; an MCP manifest matched to the server
+  source that implements it). Imports between files are resolved since 1.3; graphs are not merged.
 - Runtime enforcement (a complement to, not a replacement for, PFI/MiniScope-style runtime gating —
   static analysis catches the shape of the problem before deploy; runtime systems catch what static
   analysis can't see, like actual argument values at call time).

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added (roadmap Phase 1)
+- **Cross-file resolution.** Imports resolve against the scan's own Python files, so a tool or helper
+  defined in another file is analyzed from its real body and its finding points at that file.
+  Supports `from x import y [as z]`, relative imports, `import x as m` / `m.f`, submodule imports and
+  `__init__` re-exports. A directory scan indexes its tree; a single-file scan indexes the file's own
+  directory. Ambiguous or missing project imports that hide a tool are reported, never guessed.
+- **`self.method()` calls** inside tool classes are followed, including taint into the method's
+  parameters (static methods handled).
+- **Join edges** `add_edge(["a", "b"], "c")` and conditional endpoints `"a" if x else "b"` are
+  modelled instead of reported as unresolved.
+- Each `.py` file is parsed once and shared by all framework parsers (scans about 2x faster);
+  framework parsers are listed in one registry with their import gates.
+- Multi-file fixtures (`fixtures/*/cross_file_app*`).
+
+### Fixed
+- A construct seen by two framework parsers was reported twice as unresolved.
+
 ### Fixed (architecture review, docs/ROADMAP.md Phase 0.5)
 - **Long attack paths were silently missed.** Taint analysis enumerated paths with a 12-edge cutoff
   it never reported, so a fetch feeding a shell through 12+ intermediate nodes gave no finding even

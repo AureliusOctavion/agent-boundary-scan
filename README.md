@@ -266,9 +266,10 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 
 - **Heuristic classification** (LOW-confidence, keyword-based) both under- and over-classifies;
   confidence is always reported so you can weigh it.
-- **Interprocedural analysis is module-local and bare-name only** — a node is scanned together with
-  local helpers it calls, but danger reached only through imported code or method calls (`obj.foo()`)
-  is still under-reported.
+- **Interprocedural analysis covers local helpers, `self.` methods and imports between the scanned
+  files**, but not calls on other objects (`obj.foo()`) or third-party code. A single-file scan only
+  resolves imports within that file's directory; scan the project directory for full coverage.
+  Each file is still its own graph (a graph split across files is not merged).
 - **MCP-only scans** have no function bodies to inspect, so confidence is capped at MEDIUM/LOW, and
   the co-reachability model assumes all of a manifest's tools are exposed to one agent (can
   over-flag).
@@ -307,8 +308,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ## Future work
 
-- **Deeper interprocedural resolution** — follow method calls and imported helpers (needs light
-  type/import resolution), beyond today's module-local bare-name expansion.
+- **Calls on arbitrary objects** (`obj.foo()`) — needs type inference; `self.` methods and imports
+  across the scanned files are already followed.
 - **Compiled subgraphs as nodes** — inline a `builder.compile()` used as an `add_node` action
   (Command/Send handoffs and `interrupt_before/after` pause points are already handled).
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
@@ -324,7 +325,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 267 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 307 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

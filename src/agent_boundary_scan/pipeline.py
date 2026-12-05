@@ -12,8 +12,9 @@ Input handling (v1):
     so one bad file never aborts a directory scan. A single explicitly-named file is strict: a
     parse error is raised, since the user chose that file deliberately.
 
-Analysis is per-file: each file is extracted and analyzed independently (no cross-file graph
-merging — matching an MCP manifest to the LangGraph code that consumes it is future work).
+Each file is its own graph, but imports resolve across the scan's Python files (a directory scan's
+tree, or a single file's own directory; extraction/project.py), so a tool defined in another file
+is analyzed from its real body. Merging one graph split across files is roadmap Phase 6.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from agent_boundary_scan.config import Config
 from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source
+from agent_boundary_scan.extraction.project import ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
 from agent_boundary_scan.ir import Unresolved
 from agent_boundary_scan.rules.boundaries import detect_boundaries
@@ -57,9 +59,13 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         result.notes.append(
             f"skipped {skipped_tests} test file(s) (pass --include-tests to scan them)"
         )
+    project = _project_index(p)
     for file_path, kind in files:
         try:
-            extraction = _PARSERS[kind](file_path)
+            if kind == "python":
+                extraction = parse_python_source(file_path, project)
+            else:
+                extraction = _PARSERS[kind](file_path)
         except ValueError as exc:
             if strict:
                 raise
@@ -81,6 +87,18 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     result.findings.sort(key=finding_sort_key)
     result.suppressed.sort(key=finding_sort_key)
     return result
+
+
+def _project_index(target: Path) -> ProjectIndex:
+    """Index of the Python files imports may resolve to (D2): the scanned directory's tree, or for
+    a single-file scan the file's own directory tree. Vendor/cache dirs are excluded; test files are
+    included, since non-test code may import shared helpers from them."""
+    root = target if target.is_dir() else target.parent
+    files = [
+        f for f in sorted(root.rglob("*.py"))
+        if f.is_file() and not _is_skipped(f.relative_to(root))
+    ]
+    return ProjectIndex(root, files)
 
 
 def _finding_key(f: Finding) -> tuple:

@@ -39,6 +39,37 @@ _SANITIZER_DOTTED = frozenset({"shlex.quote", "urllib.parse.quote", "html.escape
 _SANITIZER_BARE = frozenset({"int", "float", "bool"})
 
 
+# --------------------------------------------------------------------------- parsed modules
+
+
+@dataclass(frozen=True)
+class PyModule:
+    """A Python source file read and parsed once, shared by every framework parser.
+
+    `project` (a ProjectIndex) is set when the file is part of a scan, so imports can be resolved
+    against the other files of that scan; it is None for a standalone parse.
+    """
+
+    path: Path
+    tree: ast.Module
+    project: object | None = field(default=None, compare=False)
+
+
+def load_module(path: str | Path) -> PyModule:
+    """Read and parse a `.py` file; raise ValueError naming the file if it is not valid Python."""
+    p = Path(path)
+    src = p.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(src, filename=str(p))
+    except SyntaxError as exc:
+        raise ValueError(f"{p}: could not parse Python source: {exc}") from exc
+    return PyModule(path=p, tree=tree)
+
+
+def _as_module(source: str | Path | PyModule) -> PyModule:
+    return source if isinstance(source, PyModule) else load_module(source)
+
+
 # --------------------------------------------------------------------------- ast utilities
 
 
@@ -92,17 +123,113 @@ _TOOL_BASES = frozenset({"BaseTool", "StructuredTool"})
 _TOOL_METHODS = ("_run", "_arun")  # LangChain / CrewAI entry points, sync preferred
 
 
-def _index_funcdefs(tree: ast.AST) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+_FuncDef = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+class Symbols(dict):
+    """Function name -> def for bare-name calls, plus each class's method table for `self.` calls.
+
+    A dict subclass so every existing `funcdefs.get(name)` keeps working; `resolve` is the one place
+    that decides what a call inside a function body refers to.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        # id(method def) -> {method name -> def} of the class that defines it.
+        self.methods: dict[int, dict[str, _FuncDef]] = {}
+        # Set by ProjectIndex for a module that is part of a scan (cross-file resolution).
+        self.path: Path | None = None
+        self.project = None
+        self.imports: dict[str, tuple[str, int, str, int]] = {}
+        self.module_aliases: dict[str, tuple[str, int, int]] = {}
+        self.bound: set[str] = set()
+        self.star_import = False
+
+    def get(self, key, default=None):
+        """A local definition, else (in a project) the definition an import of `key` refers to."""
+        hit = dict.get(self, key)
+        if hit is None and self.project is not None and key:
+            hit = self.project.resolve_name(self, key)
+        return default if hit is None else hit
+
+    def lookup_definition(self, key: str):
+        """Like `get`, for a tool or node definition: a project import that cannot be resolved is
+        reported (ambiguous module, or a name the module does not bind), since the body is lost."""
+        hit = dict.get(self, key)
+        if hit is None and self.project is not None and key:
+            hit = self.project.resolve_name(self, key, report=True)
+        return hit
+
+    def scope_of(self, funcdef: _FuncDef) -> Symbols:
+        """The symbols of the module that defines `funcdef` (calls in its body resolve there)."""
+        if self.project is None:
+            return self
+        return self.project.owner.get(id(funcdef), self)
+
+    def resolve(self, qualified: str | None, caller: _FuncDef) -> tuple[_FuncDef | None, bool]:
+        """(target def, bound) for a call named `qualified` inside `caller`.
+
+        `bound` is True for `self.m(...)` / `cls.m(...)` to a regular or class method, whose first
+        parameter is the instance or class rather than the first argument.
+        """
+        if qualified is None:
+            return None, False
+        scope = self.scope_of(caller)
+        head, _, attr = qualified.partition(".")
+        if head in ("self", "cls") and attr and "." not in attr:
+            target = scope.methods.get(id(caller), {}).get(attr)
+            if target is not None:
+                return target, not _is_staticmethod(target)
+            return None, False
+        return scope.get(qualified), False
+
+
+def _is_staticmethod(funcdef: _FuncDef) -> bool:
+    return any(_last_name(d) == "staticmethod" for d in funcdef.decorator_list)
+
+
+def _resolve_call(
+    funcdefs, qualified: str | None, caller: _FuncDef
+) -> tuple[_FuncDef | None, bool]:
+    if isinstance(funcdefs, Symbols):
+        return funcdefs.resolve(qualified, caller)
+    return (funcdefs.get(qualified) if qualified else None), False
+
+
+def _definition(funcdefs, name: str):
+    """Look up a tool/node definition, reporting a lost cross-file body (see lookup_definition)."""
+    if isinstance(funcdefs, Symbols):
+        return funcdefs.lookup_definition(name)
+    return funcdefs.get(name)
+
+
+def module_symbols(module: PyModule) -> Symbols:
+    """The module's symbol table: import-aware inside a scan, local-only for a standalone parse."""
+    if module.project is not None:
+        return module.project.symbols(module.path)
+    return _index_funcdefs(module.tree)
+
+
+def _index_funcdefs(tree: ast.AST) -> Symbols:
     """Map function name -> its def. First definition wins on duplicate names.
 
     A class deriving from `BaseTool`/`StructuredTool` (LangChain, CrewAI) is also indexed under its
     class name, mapped to its `_run` (else `_arun`) method, because that is the tool's body and the
-    class name is how the tool is referenced (`tools=[MyTool()]`). Other methods are not followed.
+    class name is how the tool is referenced (`tools=[MyTool()]`). Every class's methods are also
+    recorded so `self.method(...)` inside one of them resolves to that class's method.
     """
-    out: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    out = Symbols()
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             out.setdefault(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            table = {
+                m.name: m
+                for m in node.body
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            for method in table.values():
+                out.methods[id(method)] = table
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and any(_last_name(b) in _TOOL_BASES for b in node.bases):
             methods = {
@@ -304,11 +431,17 @@ def _call_is_tainted(call: ast.Call, tainted: set[str]) -> bool:
 
 
 def _params_receiving_taint(
-    call: ast.Call, target: ast.FunctionDef | ast.AsyncFunctionDef, tainted: set[str]
+    call: ast.Call,
+    target: ast.FunctionDef | ast.AsyncFunctionDef,
+    tainted: set[str],
+    bound: bool = False,
 ) -> set[str]:
-    """Which of `target`'s parameters receive a tainted argument at this call site."""
+    """Which of `target`'s parameters receive a tainted argument at this call site.
+
+    `bound`: the call is `self.m(...)`, so the first parameter is the instance, not argument 0.
+    """
     a = target.args
-    positional = [p.arg for p in (*a.posonlyargs, *a.args)]
+    positional = [p.arg for p in (*a.posonlyargs, *a.args)][1 if bound else 0:]
     every = _param_names(target)
     out: set[str] = set()
     for i, arg in enumerate(call.args):
@@ -344,7 +477,8 @@ def _param_tainted_calls(
     tool that hands its argument to `_exec(cmd)` which runs a shell looked like a hardcoded command.
     Tainted parameter sets only grow and are finite, so this terminates.
     """
-    funcdefs = funcdefs or {}
+    # Not `funcdefs or {}`: an empty Symbols is falsy but still resolves imports.
+    funcdefs = {} if funcdefs is None else funcdefs
     seeds: dict[int, set[str]] = {id(root): _param_names(root)}
     queue = [root]
     tainted_calls: set[int] = set()
@@ -357,10 +491,10 @@ def _param_tainted_calls(
             if not isinstance(node, ast.Call) or not _call_is_tainted(node, names):
                 continue
             tainted_calls.add(id(node))
-            target = funcdefs.get(_dotted_name(node.func) or "")
+            target, bound = _resolve_call(funcdefs, _dotted_name(node.func), current)
             if target is None:
                 continue
-            received = _params_receiving_taint(node, target, names)
+            received = _params_receiving_taint(node, target, names, bound)
             known = seeds.setdefault(id(target), set())
             if not received <= known:
                 known |= received
@@ -420,7 +554,7 @@ def _scan_body(
                     )
                 )
                 # Follow into a local function (bare-name calls only key into funcdefs).
-                target = funcdefs.get(qualified)
+                target, _ = _resolve_call(funcdefs, qualified, current)
                 if target is not None and id(target) not in visited:
                     worklist.append(target)
             elif isinstance(node, (ast.Raise, ast.Assert)):
@@ -470,17 +604,25 @@ def _ensure_tool_node(
     node_ids: set[str],
     p: Path,
     line: int,
+    ref: str | None = None,
 ) -> None:
     """Create a TOOL node once; a tool shared across agents is reused, not flagged as duplicate.
 
-    Origin defaults to "langgraph" (the historical value); framework parsers that reuse this helper
-    normalize the origin on their nodes afterward.
+    `ref` is the dotted name the tool was referenced by when it differs from `tool_name` (e.g.
+    `tools.run_shell`), so an imported module's tool can be found. A tool defined in another file
+    of the scan is located at its definition there. Origin defaults to "langgraph" (the historical
+    value); framework parsers that reuse this helper normalize the origin on their nodes afterward.
     """
     if tool_name in node_ids:
         return
-    funcdef = funcdefs.get(tool_name)
+    funcdef = (_definition(funcdefs, ref) if ref else None) or _definition(funcdefs, tool_name)
+    file, at = str(p), line
+    if funcdef is not None and isinstance(funcdefs, Symbols):
+        owner = funcdefs.scope_of(funcdef).path
+        if owner is not None and owner != p:
+            file, at = str(owner), funcdef.lineno
     detected, has_rejection, has_allowlist = _scan_body(
-        funcdef, funcdefs, gaps=result.unresolved, file=str(p)
+        funcdef, funcdefs, gaps=result.unresolved, file=file
     )
     node_ids.add(tool_name)
     result.nodes.append(
@@ -488,7 +630,7 @@ def _ensure_tool_node(
             id=tool_name,
             kind=NodeKind.TOOL,
             name=tool_name,
-            provenance=Provenance(origin="langgraph", file=str(p), line=line),
+            provenance=Provenance(origin="langgraph", file=file, line=at),
             detected_calls=detected,
             has_rejection=has_rejection,
             has_allowlist_check=has_allowlist,
@@ -552,7 +694,9 @@ def _link_tools(
                 )
             )
             continue
-        _ensure_tool_node(tool_name, funcdefs, result, node_ids, p, line)
+        target = element.func if isinstance(element, ast.Call) else element
+        ref = _dotted_name(target) if isinstance(target, ast.Attribute) else None
+        _ensure_tool_node(tool_name, funcdefs, result, node_ids, p, line, ref)
         result.edges.append(Edge(source=owner_id, target=tool_name, kind=EdgeKind.DELEGATION))
 
 

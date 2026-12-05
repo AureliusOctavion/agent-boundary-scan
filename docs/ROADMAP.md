@@ -47,7 +47,7 @@ At the end of each phase: stop, report results against these gates, hand over co
 - Remediation advice leads with remove / sandbox / validate, not human approval (approval is easy to
   rubber-stamp).
 
-### Phase 0.5 — Architecture review fixes  *(done locally 2026-12-05; CI pending push)*
+### Phase 0.5 — Architecture review fixes  *(done 2026-12-05; CI green on all 7 jobs, commit 57eb04e)*
 Senior-level review of the codebase on 2026-12-05 (about 3,900 lines). The stage design (extract
 evidence -> classify -> graph -> boundaries -> taint -> rules -> report), the framework-neutral IR,
 determinism and gap reporting are sound and stay. Four defects were reproduced and are fixed here,
@@ -88,7 +88,20 @@ Item 8 (qualified node ids, D9) lands with Phase 1, which needs it. Minor cleanu
 importing a private helper from `classify.py`; the cross-parser merge silently dropping duplicate
 nodes; docstrings that claim mitigated paths are reported.
 
-### Phase 1 — Cross-file symbol resolution (Python)
+### Phase 1 — Cross-file symbol resolution (Python)  *(done locally 2026-12-05; CI pending push)*
+
+Replanned at the start of the phase (changes to the agreed plan, with reasons):
+- Review item 9 (typed boundary evidence) dropped: D4 and D5 map onto the existing
+  `has_allowlist_check` / `has_sdk_guardrail` fields, so no new boundary fields are coming.
+- Review item 7 (language-tagged call tables) moved to the start of Phase 3, the first phase that
+  needs it.
+- D9 (`qualified_id`) moved to Phase 6: analysis stays one graph per file and an imported tool keeps
+  the name it is referenced by, so only graph merging needs qualified ids. The decision stands.
+
+Delivered: items 5 (parse once) and 6 (parser registry) as behavior-preserving refactors (golden
+byte-identical, real-repo JSON identical, scans ~2x faster); import resolution; `self.` methods;
+join and conditional edges. The Phase 0 note claiming 8 `add_edge` list cases was wrong: 3 of
+langgraph's 8 `dynamic_edge` items were lists, 1 a conditional; the other 4 are runtime-computed.
 - Project index of functions and classes per module; resolve `from x import Y`, `as` aliases,
   relative imports, `import x as m; m.Y`, and `__init__` re-exports, with cycle guards and a hop
   limit. Ambiguous or missing targets are reported as Unresolved, never guessed.

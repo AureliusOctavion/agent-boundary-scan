@@ -30,17 +30,20 @@ from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
     ListIndex,
+    PyModule,
     _action_funcname,
     _add_node,
+    _as_module,
     _const_str,
+    _definition,
     _edge_endpoint,
-    _index_funcdefs,
     _index_list_vars,
     _last_name,
     _link_control_handoffs,
     _link_tools,
     _scan_body,
     _unresolved,
+    module_symbols,
 )
 from agent_boundary_scan.ir import (
     Edge,
@@ -57,19 +60,15 @@ _BUILDER_CTORS = frozenset({"StateGraph", "MessageGraph"})
 _AGENT_FACTORIES = frozenset({"create_react_agent", "create_agent"})
 
 
-def parse_langgraph_source(path: str | Path) -> ExtractionResult:
+def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     """Parse a LangGraph Python source file into an ExtractionResult.
 
     Raises ValueError if the file is not syntactically valid Python.
     """
-    p = Path(path)
-    src = p.read_text(encoding="utf-8")
-    try:
-        tree = ast.parse(src, filename=str(p))
-    except SyntaxError as exc:
-        raise ValueError(f"{p}: could not parse Python source: {exc}") from exc
+    module = _as_module(path)  # a path, or a module already parsed by parse_python_source
+    p, tree = module.path, module.tree
 
-    funcdefs = _index_funcdefs(tree)
+    funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
     builder_vars = _find_builder_vars(tree)
     factory_vars = _find_factory_vars(tree)  # var name -> the create_*agent Call it was assigned
@@ -205,7 +204,7 @@ def _handle_add_node(
 
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     fn_name = _action_funcname(action)
-    funcdef = funcdefs.get(fn_name) if fn_name else None
+    funcdef = _definition(funcdefs, fn_name) if fn_name else None
     detected, has_rejection, has_allowlist = _scan_body(
         funcdef, funcdefs, gaps=result.unresolved, file=str(p)
     )
@@ -314,12 +313,28 @@ def _handle_add_edge(call: ast.Call, result: ExtractionResult, p: Path) -> None:
     if len(call.args) < 2:
         result.unresolved.append(_unresolved("malformed_add_edge", call, p))
         return
-    source = _edge_endpoint(call.args[0])
-    target = _edge_endpoint(call.args[1])
-    if source is None or target is None:
+    first = call.args[0]
+    # `add_edge(["a", "b"], "c")` is a join edge: c runs after a and b. Each start is an edge.
+    starts = first.elts if isinstance(first, (ast.List, ast.Tuple)) else [first]
+    sources = [name for s in starts for name in _endpoints(s)]
+    targets = _endpoints(call.args[1])
+    if not starts or None in sources or None in targets:
         result.unresolved.append(_unresolved("dynamic_edge", call, p))
-        return
-    result.edges.append(Edge(source=source, target=target, kind=EdgeKind.CALL))
+    for source in sources:
+        for target in targets:
+            if source is not None and target is not None:
+                result.edges.append(Edge(source=source, target=target, kind=EdgeKind.CALL))
+
+
+def _endpoints(expr: ast.expr) -> list[str | None]:
+    """Possible node names for an edge endpoint; `None` marks a part that cannot be resolved.
+
+    `"a" if cond else "b"` can only be one of its branches, so both are edges (over-approximating
+    reachability is the safe direction). A list is not a valid target, so it stays unresolved.
+    """
+    if isinstance(expr, ast.IfExp):
+        return [*_endpoints(expr.body), *_endpoints(expr.orelse)]
+    return [_edge_endpoint(expr)]
 
 
 def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path) -> None:

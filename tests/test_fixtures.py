@@ -26,6 +26,7 @@ VULNERABLE = {
     "crewai_crew.py": "confused-deputy",
     "tool_injection_fastmcp.py": "tool-injection",
     "class_based_tool_langgraph.py": "tool-injection",
+    "cross_file_app": "tool-injection",  # a directory: tools in one file, agent in another
 }
 
 SAFE = [
@@ -34,6 +35,7 @@ SAFE = [
     "readonly_mcp.json",
     "react_agent_langgraph.py",
     "interrupt_before_langgraph.py",
+    "cross_file_app_validated",
 ]
 
 
@@ -52,7 +54,11 @@ def test_safe_fixture_has_no_findings(filename):
 
 
 def _fixture_names(subdir: str) -> set[str]:
-    return {p.name for p in (_FIXTURES / subdir).iterdir() if p.suffix in {".py", ".json"}}
+    """Fixture files, plus fixture directories (multi-file apps scanned as a whole)."""
+    return {
+        p.name for p in (_FIXTURES / subdir).iterdir()
+        if p.suffix in {".py", ".json"} or (p.is_dir() and not p.name.startswith((".", "__")))
+    }
 
 
 def test_all_fixture_files_are_covered():

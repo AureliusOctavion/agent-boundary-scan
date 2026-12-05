@@ -23,14 +23,16 @@ import ast
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
+    PyModule,
     _add_node,
+    _as_module,
     _find_agent_vars,
-    _index_funcdefs,
     _index_list_vars,
     _kwarg,
     _last_name,
     _link_tools,
     _str_kwarg,
+    module_symbols,
 )
 from agent_boundary_scan.ir import (
     Edge,
@@ -44,14 +46,10 @@ from agent_boundary_scan.ir import (
 _ORIGIN = "crewai"
 
 
-def parse_crewai_source(path: str | Path) -> ExtractionResult:
+def parse_crewai_source(path: str | Path | PyModule) -> ExtractionResult:
     """Parse a CrewAI file. Empty result if it isn't one (no `crewai` import / no Agent)."""
-    p = Path(path)
-    src = p.read_text(encoding="utf-8")
-    try:
-        tree = ast.parse(src, filename=str(p))
-    except SyntaxError as exc:
-        raise ValueError(f"{p}: could not parse Python source: {exc}") from exc
+    module = _as_module(path)  # a path, or a module already parsed by parse_python_source
+    p, tree = module.path, module.tree
 
     if not _imports_crewai(tree):
         return ExtractionResult()
@@ -60,7 +58,7 @@ def parse_crewai_source(path: str | Path) -> ExtractionResult:
     if not agent_vars:
         return ExtractionResult()
 
-    funcdefs = _index_funcdefs(tree)
+    funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
     result = ExtractionResult()
     node_ids: set[str] = set()
