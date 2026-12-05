@@ -142,11 +142,12 @@ agent-boundary-scan scan graph.py --fail-on CRITICAL
 | `-f, --format` | `console` (default), `json`, or `sarif` |
 | `-o, --output` | Write the report to a file instead of stdout |
 | `--fail-on` | Severity gate for the exit code: `CRITICAL \| HIGH \| MEDIUM \| LOW` (default `HIGH`) |
+| `--min-confidence` | Only findings at or above this confidence trip the exit code: `HIGH \| MEDIUM \| LOW` (default `LOW`, i.e. every finding gates). All findings are still reported |
 | `--config` | Path to an `.agent-boundary-scan.yml` (default: found next to the target) |
 | `--include-tests` | Also scan test code. Directory scans skip `tests/`, `test_*.py`, `*_test.py` and `conftest.py` by default, and say how many files were skipped. An explicitly named file is always scanned |
 | `--version` | Print the version and exit |
 
-**Exit codes:** `0` clean, `1` a finding at or above the `--fail-on` severity was found, `2`
+**Exit codes:** `0` clean, `1` a finding at or above the `--fail-on` severity (and `--min-confidence`) was found, `2`
 usage/scan error (including an unreadable `--config`). That makes `scan` usable directly as a CI gate.
 
 **A clean exit is not a guarantee.** Two situations exit `0` but are called out in the output: a scan
@@ -193,6 +194,9 @@ trusted_boundaries:
 
 # Severity at or above which `scan` exits non-zero (overridable with --fail-on).
 fail_on_severity: HIGH
+
+# Findings below this confidence are reported but do not trip the exit code (--min-confidence).
+min_confidence: LOW
 
 # Scan test code in directory scans too (same as --include-tests). Default: false.
 include_tests: false
@@ -307,7 +311,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 198 tests (fixtures + unit + CLI/SARIF)
+pytest -q          # 199 tests (fixtures + unit + CLI/SARIF)
 ruff check .       # lint
 ```
 

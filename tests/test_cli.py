@@ -70,6 +70,21 @@ def test_fail_on_critical_does_not_trip_on_high_only(write_file, mcp_manifest):
     assert crit.exit_code == 0
 
 
+def test_min_confidence_gate_skips_low_confidence_but_still_reports(write_file):
+    # A lone write-type MCP tool is flagged at low confidence (hub-as-source, DESIGN.md §10).
+    p = write_file(
+        "server.json",
+        '{"name": "s", "tools": [{"name": "save_note", "description": "Save a note",'
+        ' "inputSchema": {"type": "object", "properties": {"t": {"type": "string"}}}}]}',
+    )
+    default = runner.invoke(app, ["scan", str(p), "-f", "json"])
+    gated = runner.invoke(app, ["scan", str(p), "-f", "json", "--min-confidence", "MEDIUM"])
+    assert default.exit_code == 1
+    assert gated.exit_code == 0
+    assert '"findings": []' not in gated.output  # still reported, just not gating
+    assert runner.invoke(app, ["scan", str(p), "--min-confidence", "bogus"]).exit_code == 2
+
+
 def test_output_to_file(write_file, tmp_path, vulnerable_langgraph):
     p = write_file("graph.py", vulnerable_langgraph)
     out = tmp_path / "report.sarif"

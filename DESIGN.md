@@ -294,7 +294,9 @@ one, not just as a report generator):
   of confidence** — a LOW-confidence CRITICAL still fails the gate. This is consistent with the
   "false negative is worse than false positive" stance in §3, and makes `scan` usable as a CI gate
   out of the box without the user first writing threshold logic against the JSON output. The exact
-  severity threshold that trips the exit code will be configurable (default: HIGH).
+  severity threshold that trips the exit code is configurable (default: HIGH). An optional
+  `--min-confidence` / `min_confidence` (default LOW, so the default is unchanged) lets a CI gate ignore
+  findings below a confidence floor; they are still reported. Severity and scoring are untouched.
 
 ## 7. Known limitations / false-negative risks
 
@@ -400,7 +402,7 @@ one, not just as a report generator):
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (198 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (199 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. Beyond the fixtures, `benchmark/` holds two objective harnesses on code and labels the
 author did not write: a real-repo robustness/precision run and an InjecAgent labelled-recall run
@@ -423,9 +425,10 @@ Still open:
 - CrewAI Task/context data-flow chaining.
 - SARIF `codeFlows` for the full source→sink chain.
 - A strict mode that fails the gate on unresolved constructs / empty scans.
-- Revisit whether the synthesized MCP client hub should count as a user-input source: making it a
-  non-source cut real-corpus MCP noise only slightly (4 -> 3 findings) but stopped a FastMCP server's
-  directly-injectable tool from producing `confused-deputy` (2 existing tests), so it was left as is.
+- Decided: the synthesized MCP client hub stays a user-input source (the client LLM is the deputy by
+  definition). Making it a non-source cut real-corpus MCP noise only slightly (4 -> 3 findings) but
+  stopped a FastMCP server's directly-injectable tool from producing `confused-deputy` (2 tests). The
+  noise is handled at the gate instead, via `--min-confidence`, without changing scoring.
 - Cross-file analysis, e.g. matching an MCP manifest to the server source that implements it.
 - Runtime enforcement (a complement to, not a replacement for, PFI/MiniScope-style runtime gating —
   static analysis catches the shape of the problem before deploy; runtime systems catch what static

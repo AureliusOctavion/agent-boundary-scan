@@ -13,10 +13,10 @@ import typer
 
 from agent_boundary_scan import __version__
 from agent_boundary_scan.config import Config, load_config, load_config_file
-from agent_boundary_scan.ir import Severity
+from agent_boundary_scan.ir import Confidence, Severity
 from agent_boundary_scan.pipeline import scan_path
 from agent_boundary_scan.reporting import FORMATS
-from agent_boundary_scan.rules.scoring import severity_rank
+from agent_boundary_scan.rules.scoring import confidence_rank, severity_rank
 
 app = typer.Typer(
     name="agent-boundary-scan",
@@ -56,6 +56,12 @@ def scan(
     fail_on: str | None = typer.Option(
         None, "--fail-on", help="Severity gate: CRITICAL | HIGH | MEDIUM | LOW (default: config)."
     ),
+    min_confidence: str | None = typer.Option(
+        None,
+        "--min-confidence",
+        help="Only findings at or above this confidence trip the exit code: "
+        "HIGH | MEDIUM | LOW (default: config, LOW). All findings are still reported.",
+    ),
     config_path: str | None = typer.Option(
         None, "--config", help="Path to an .agent-boundary-scan.yml (default: next to target)."
     ),
@@ -70,7 +76,7 @@ def scan(
         raise typer.Exit(code=2)
 
     try:
-        config = _resolve_config(path, config_path, fail_on, include_tests)
+        config = _resolve_config(path, config_path, fail_on, include_tests, min_confidence)
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -81,6 +87,11 @@ def scan(
     threshold = _parse_severity(config.fail_on_severity)
     if threshold is None:
         typer.echo(f"error: invalid fail-on severity '{config.fail_on_severity}'", err=True)
+        raise typer.Exit(code=2)
+
+    min_conf = _parse_confidence(config.min_confidence)
+    if min_conf is None:
+        typer.echo(f"error: invalid min-confidence '{config.min_confidence}'", err=True)
         raise typer.Exit(code=2)
 
     try:
@@ -100,17 +111,23 @@ def scan(
     else:
         typer.echo(rendered)
 
-    if _gate_tripped(result, threshold):
+    if _gate_tripped(result, threshold, min_conf):
         raise typer.Exit(code=1)
     raise typer.Exit(code=0)
 
 
 def _resolve_config(
-    path: str, config_path: str | None, fail_on: str | None, include_tests: bool = False
+    path: str,
+    config_path: str | None,
+    fail_on: str | None,
+    include_tests: bool = False,
+    min_confidence: str | None = None,
 ) -> Config:
     config = load_config_file(config_path) if config_path else load_config(path)
     if fail_on:
         config.fail_on_severity = fail_on.upper()
+    if min_confidence:
+        config.min_confidence = min_confidence.upper()
     if include_tests:
         config.include_tests = True
     return config
@@ -123,8 +140,19 @@ def _parse_severity(value: str) -> Severity | None:
         return None
 
 
-def _gate_tripped(result, threshold: Severity) -> bool:
-    return any(severity_rank(f.severity) >= severity_rank(threshold) for f in result.findings)
+def _parse_confidence(value: str) -> Confidence | None:
+    try:
+        return Confidence(value.upper())
+    except ValueError:
+        return None
+
+
+def _gate_tripped(result, threshold: Severity, min_conf: Confidence = Confidence.LOW) -> bool:
+    return any(
+        severity_rank(f.severity) >= severity_rank(threshold)
+        and confidence_rank(f.confidence) >= confidence_rank(min_conf)
+        for f in result.findings
+    )
 
 
 if __name__ == "__main__":

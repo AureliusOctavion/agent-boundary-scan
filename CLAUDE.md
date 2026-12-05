@@ -3470,11 +3470,11 @@ Start with Phase 1: propose the repo structure and produce `DESIGN.md`, then sto
 _Fill in as the codebase takes shape:_
 
 - **Build / run:** Python 3.11+. `pip install -e ".[dev]"`, then
-  `agent-boundary-scan scan <path> [-f console|json|sarif] [-o FILE] [--fail-on SEV] [--config FILE]`
+  `agent-boundary-scan scan <path> [-f console|json|sarif] [-o FILE] [--fail-on SEV] [--min-confidence C] [--config FILE]`
   (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
-  `--fail-on` (default HIGH), 2 usage/scan error. Directory scans skip test code unless
+  `--fail-on` (default HIGH) and `--min-confidence` (default LOW), 2 usage/scan error. Directory scans skip test code unless
   `--include-tests`.
-- **Test:** `pytest -q` (198 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+- **Test:** `pytest -q` (199 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
   unreferenced fixture). Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
   `python benchmark/injecagent_bench.py`.
 - **Lint / typecheck:** `ruff check .` (line length 100; `fixtures/` excluded since they are parsed,

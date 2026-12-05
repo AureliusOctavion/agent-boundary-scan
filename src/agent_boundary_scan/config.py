@@ -25,6 +25,9 @@ class Config(BaseModel):
     trusted_boundaries: list[str] = Field(default_factory=list)
     # Severity at or above which `scan` exits non-zero (CI gate); CLI `--fail-on` overrides it.
     fail_on_severity: str = "HIGH"
+    # Findings whose confidence is below this are still reported but do not trip the exit code.
+    # LOW (default) = every finding counts, so behavior is unchanged unless opted in.
+    min_confidence: str = "LOW"
     # Directory scans skip test code (tests/ dirs, test_*.py, *_test.py, conftest.py) by default.
     include_tests: bool = False
     # Keys present in the file that this version does not recognize (typically typos). Not part of
