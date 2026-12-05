@@ -6,7 +6,7 @@ that mirror that design:
 
     extraction/  -> parse MCP manifests and LangGraph source into a normalized IR
     graph/       -> classify node capabilities/sources and build the networkx graph
-    rules/       -> enumerate unmitigated source->sink paths and apply detection rules
+    rules/       -> find untrusted data that can reach privileged sinks and apply detection rules
     reporting/   -> render findings as console / JSON / SARIF
 """
 

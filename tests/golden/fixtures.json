@@ -32,6 +32,13 @@
   "vulnerable/class_based_tool_langgraph.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -56,9 +63,11 @@
           "BrowseTool",
           "StatusTool"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-78",
         "evidence": [
@@ -77,35 +86,17 @@
         "sink_id": "ShellTool",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       },
       {
-        "confidence": "HIGH",
-        "cwe": "CWE-441",
-        "evidence": [
-          "BrowseTool: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'browse' -> NETWORK_EGRESS",
-          "StatusTool: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL"
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
         ],
-        "file": "vulnerable/class_based_tool_langgraph.py",
-        "line": 43,
-        "message": "Untrusted data (from: BrowseTool) can reach privileged sink 'StatusTool' (NETWORK_EGRESS) with no trust boundary in between. Example path: BrowseTool -> agent -> StatusTool.",
-        "nodes_involved": [],
-        "path": [
-          "BrowseTool",
-          "agent",
-          "StatusTool"
-        ],
-        "remediation": "Put a trust boundary in front of 'StatusTool': validate the destination against an allowlist with a check that rejects (not cleans), and block private and metadata address ranges; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
-        "rule_id": "confused-deputy",
-        "severity": "HIGH",
-        "sink_id": "StatusTool",
-        "source_id": "BrowseTool",
-        "sources": [
-          "BrowseTool"
-        ],
-        "title": "Unvalidated path from untrusted source to privileged sink"
-      },
-      {
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -129,9 +120,45 @@
         "sources": [
           "StatusTool"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "BrowseTool: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'browse' -> NETWORK_EGRESS",
+          "StatusTool: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL"
+        ],
+        "file": "vulnerable/class_based_tool_langgraph.py",
+        "line": 43,
+        "message": "Untrusted data (from: BrowseTool) can reach privileged sink 'StatusTool' (NETWORK_EGRESS) with no trust boundary in between. Example path: BrowseTool -> agent -> StatusTool.",
+        "nodes_involved": [],
+        "path": [
+          "BrowseTool",
+          "agent",
+          "StatusTool"
+        ],
+        "remediation": "Put a trust boundary in front of 'StatusTool': validate the destination against an allowlist with a check that rejects (not cleans), and block private and metadata address ranges; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "StatusTool",
+        "source_id": "BrowseTool",
+        "sources": [
+          "BrowseTool"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-918",
         "evidence": [
@@ -150,6 +177,7 @@
         "sink_id": "BrowseTool",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
@@ -160,6 +188,7 @@
   "vulnerable/command_handoff_cycle_langgraph.py": {
     "findings": [
       {
+        "capability_scores": [],
         "confidence": "LOW",
         "cwe": "CWE-441",
         "evidence": [
@@ -179,6 +208,7 @@
         "sink_id": null,
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Agent-to-agent delegation cycle"
       }
     ],
@@ -189,6 +219,13 @@
   "vulnerable/confused_deputy_langgraph.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -211,6 +248,7 @@
         "sources": [
           "fetch_page"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       }
     ],
@@ -221,6 +259,13 @@
   "vulnerable/crewai_crew.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -245,9 +290,11 @@
         "sources": [
           "web_research"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-78",
         "evidence": [
@@ -266,9 +313,11 @@
         "sink_id": "run_command",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-918",
         "evidence": [
@@ -287,6 +336,7 @@
         "sink_id": "web_research",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
@@ -297,6 +347,7 @@
   "vulnerable/cyclic_delegation_langgraph.py": {
     "findings": [
       {
+        "capability_scores": [],
         "confidence": "LOW",
         "cwe": "CWE-441",
         "evidence": [],
@@ -314,6 +365,7 @@
         "sink_id": null,
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Agent-to-agent delegation cycle"
       }
     ],
@@ -324,6 +376,13 @@
   "vulnerable/fastmcp_server.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -347,9 +406,11 @@
           "__mcp_client__",
           "fetch_url"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-78",
         "evidence": [
@@ -368,9 +429,17 @@
         "sink_id": "run_command",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       },
       {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -393,9 +462,11 @@
         "sources": [
           "__mcp_client__"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-918",
         "evidence": [
@@ -414,6 +485,7 @@
         "sink_id": "fetch_url",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
@@ -424,6 +496,13 @@
   "vulnerable/guardrail_only_langgraph.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "FILE_WRITE",
+            "confidence": "HIGH",
+            "severity": "MEDIUM"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-863",
         "evidence": [
@@ -449,6 +528,7 @@
         "sources": [
           "fetch_page"
         ],
+        "suppressed_by": [],
         "title": "Only control on an untrusted->privileged path is a bypassable guard"
       }
     ],
@@ -459,6 +539,13 @@
   "vulnerable/interprocedural_langgraph.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -481,6 +568,7 @@
         "sources": [
           "fetch_page"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       }
     ],
@@ -491,6 +579,13 @@
   "vulnerable/lethal_trifecta_mcp.json": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CREDENTIAL_ACCESS",
+            "confidence": "LOW",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "LOW",
         "cwe": "CWE-441",
         "evidence": [
@@ -515,35 +610,17 @@
           "browse_web",
           "send_email"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
-        "confidence": "MEDIUM",
-        "cwe": "CWE-441",
-        "evidence": [
-          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
-          "send_email: hint:openWorldHint -> NETWORK_EGRESS; hint:openWorldHint -> UNTRUSTED_EXTERNAL; keyword:'send' -> NETWORK_EGRESS"
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "MEDIUM",
+            "severity": "HIGH"
+          }
         ],
-        "file": "vulnerable/lethal_trifecta_mcp.json",
-        "line": null,
-        "message": "Untrusted data (from: mcp_client, browse_web) can reach privileged sink 'send_email' (NETWORK_EGRESS) with no trust boundary in between. Example path: mcp_client -> send_email.",
-        "nodes_involved": [],
-        "path": [
-          "__mcp_client__",
-          "send_email"
-        ],
-        "remediation": "Put a trust boundary in front of 'send_email': validate the destination against an allowlist with a check that rejects (not cleans), and block private and metadata address ranges; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
-        "rule_id": "confused-deputy",
-        "severity": "HIGH",
-        "sink_id": "send_email",
-        "source_id": "__mcp_client__",
-        "sources": [
-          "__mcp_client__",
-          "browse_web"
-        ],
-        "title": "Unvalidated path from untrusted source to privileged sink"
-      },
-      {
         "confidence": "MEDIUM",
         "cwe": "CWE-441",
         "evidence": [
@@ -567,9 +644,45 @@
           "__mcp_client__",
           "send_email"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "MEDIUM",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "send_email: hint:openWorldHint -> NETWORK_EGRESS; hint:openWorldHint -> UNTRUSTED_EXTERNAL; keyword:'send' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/lethal_trifecta_mcp.json",
+        "line": null,
+        "message": "Untrusted data (from: mcp_client, browse_web) can reach privileged sink 'send_email' (NETWORK_EGRESS) with no trust boundary in between. Example path: mcp_client -> send_email.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "send_email"
+        ],
+        "remediation": "Put a trust boundary in front of 'send_email': validate the destination against an allowlist with a check that rejects (not cleans), and block private and metadata address ranges; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "send_email",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__",
+          "browse_web"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
         "confidence": "LOW",
         "cwe": "CWE-668",
         "evidence": [
@@ -590,6 +703,7 @@
         "sink_id": null,
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Lethal trifecta: untrusted input + private data + external egress"
       }
     ],
@@ -600,6 +714,13 @@
   "vulnerable/openai_agents_handoff.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -624,9 +745,11 @@
         "sources": [
           "web_search"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-78",
         "evidence": [
@@ -645,9 +768,11 @@
         "sink_id": "run_shell",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-918",
         "evidence": [
@@ -666,6 +791,7 @@
         "sink_id": "web_search",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
@@ -676,6 +802,13 @@
   "vulnerable/tool_injection_fastmcp.py": {
     "findings": [
       {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
         "confidence": "HIGH",
         "cwe": "CWE-441",
         "evidence": [
@@ -698,9 +831,11 @@
         "sources": [
           "__mcp_client__"
         ],
+        "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
       },
       {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-78",
         "evidence": [
@@ -719,6 +854,7 @@
         "sink_id": "run_diagnostic",
         "source_id": null,
         "sources": [],
+        "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],

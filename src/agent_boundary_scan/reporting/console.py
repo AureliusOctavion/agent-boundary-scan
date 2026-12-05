@@ -30,8 +30,9 @@ def render_console(result: ScanResult) -> str:
             )
         else:
             lines.append(f"No findings. Scanned {n_files} file(s).")
+        _append_suppressed(lines, result)
         _append_footer(lines, result)
-        return "\n".join(lines)
+        return "\n".join(lines).rstrip()
 
     counts = dict.fromkeys(_SEVERITY_ORDER, 0)
     for finding in result.findings:
@@ -54,12 +55,21 @@ def render_console(result: ScanResult) -> str:
             lines.append(f"   path: {' -> '.join(_display(n) for n in f.path)}")
         elif f.nodes_involved:
             lines.append(f"   nodes: {', '.join(_display(n) for n in f.nodes_involved)}")
+        if len({(s.severity, s.confidence) for s in f.capability_scores}) > 1:
+            # Different capabilities of this sink are known with different certainty; show them so
+            # a guessed CRITICAL does not hide a certain HIGH (or the reverse).
+            parts = ", ".join(
+                f"{s.capability.value} {s.severity.value.lower()}/{s.confidence.value.lower()}"
+                for s in f.capability_scores
+            )
+            lines.append(f"   by capability (severity/confidence): {parts}")
         if f.remediation:
             lines.append(f"   fix: {f.remediation}")
         if i in related:
             lines.append(f"   see also: {related[i]}")
         lines.append("")
 
+    _append_suppressed(lines, result)
     _append_footer(lines, result)
     return "\n".join(lines).rstrip() + "\n"
 
@@ -84,6 +94,24 @@ def _related(findings) -> dict[int, str]:
             out[cd] = f"#{ti} (tool-injection, same tool)"
             out[ti] = f"#{cd} (confused-deputy, same tool)"
     return out
+
+
+def _append_suppressed(lines: list[str], result: ScanResult) -> None:
+    if not result.suppressed:
+        return
+    if lines and lines[-1] != "":
+        lines.append("")
+    lines.append(
+        f"{len(result.suppressed)} finding(s) suppressed by trusted_boundaries overrides "
+        f"(not counted for the exit code; review that each override is justified):"
+    )
+    for f in result.suppressed:
+        target = f.sink_id or ", ".join(_display(n) for n in f.nodes_involved)
+        lines.append(
+            f"  - [{f.severity.value}] {f.rule_id} -> {_display(target)}  "
+            f"(override: {', '.join(f.suppressed_by)})"
+        )
+    lines.append("")
 
 
 def _append_footer(lines: list[str], result: ScanResult) -> None:

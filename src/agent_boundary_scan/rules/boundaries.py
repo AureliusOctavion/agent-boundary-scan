@@ -19,8 +19,8 @@ rejecting, and any LLM "please check this" call (prompt-based, non-deterministic
 
 Error direction (DESIGN.md §3): detection is conservative. An unrecognized real validator is missed,
 producing a false-positive finding the user clears via override — the safe direction, versus
-over-detecting a boundary and hiding a real vulnerability. Mitigated paths are still reported
-(informational) so every boundary call the analyzer makes is auditable.
+over-detecting a boundary and hiding a real vulnerability. Findings cleared by a user override are
+reported as suppressed (pipeline.py), so every override stays auditable.
 """
 
 from __future__ import annotations

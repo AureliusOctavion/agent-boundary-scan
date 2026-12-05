@@ -143,7 +143,7 @@ agent-boundary-scan scan graph.py --fail-on CRITICAL
 | `-o, --output` | Write the report to a file instead of stdout |
 | `--fail-on` | Severity gate for the exit code: `CRITICAL \| HIGH \| MEDIUM \| LOW` (default `HIGH`) |
 | `--min-confidence` | Only findings at or above this confidence trip the exit code: `HIGH \| MEDIUM \| LOW` (default `LOW`, i.e. every finding gates). All findings are still reported |
-| `--strict` | Also exit `1` when the scan has gaps: no files scanned, unresolved constructs, or truncated path enumeration (reasons printed to stderr) |
+| `--strict` | Also exit `1` when the scan has gaps: no files scanned or unresolved constructs (reasons printed to stderr) |
 | `--config` | Path to an `.agent-boundary-scan.yml` (default: found next to the target) |
 | `--include-tests` | Also scan test code. Directory scans skip `tests/`, `test_*.py`, `*_test.py` and `conftest.py` by default, and say how many files were skipped. An explicitly named file is always scanned |
 | `--version` | Print the version and exit |
@@ -171,6 +171,9 @@ fails the gate by default; review them, or pass `--strict` to make them fail the
 ```
 
 Each finding ends with a `fix:` line saying what to change (also `remediation` in JSON and SARIF).
+When a sink's capabilities are known with different certainty, a `by capability` line shows each
+one's severity and confidence (JSON/SARIF `capability_scores`); the finding's own confidence is that
+of the capability setting its severity, and `--min-confidence` gates on any of the pairs.
 
 ### SARIF (for GitHub code scanning)
 
@@ -193,7 +196,8 @@ confidence maps to `properties.precision` (the CodeQL convention).
 
 ```yaml
 # Nodes to trust as boundaries even if the static heuristics don't recognize them.
-# Every path cleared this way is labeled "boundary trusted via user override" in output.
+# Findings cleared this way are still reported as "suppressed" (console section, JSON
+# `suppressed`, SARIF `suppressions`) so every override is auditable; they never fail the build.
 trusted_boundaries:
   - my_module.custom_validator
   - approval_node
@@ -320,7 +324,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 226 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 267 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

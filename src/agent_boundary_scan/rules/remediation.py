@@ -8,18 +8,7 @@ It never claims a fix is sufficient: it names the control, the reviewer decides 
 
 from __future__ import annotations
 
-from agent_boundary_scan.ir import Capability
-
-# Worst-first. Mirrors how dangerous each capability is when reached by untrusted data.
-_PRIORITY = (
-    Capability.CODE_EXEC,
-    Capability.CREDENTIAL_ACCESS,
-    Capability.EXTERNAL_ACTION,
-    Capability.FILE_WRITE,
-    Capability.NETWORK_EGRESS,
-    Capability.AGENT_DELEGATION,
-    Capability.FILE_READ,
-)
+from agent_boundary_scan.ir import CAPABILITY_DANGER_ORDER, Capability
 
 # What gate to put in front of a sink that untrusted data can reach (rules 1 and 4). Ordered
 # strongest-first: remove the capability, contain it, or validate deterministically. Human
@@ -101,7 +90,7 @@ _OVERRIDE = (
 
 def _worst(capabilities) -> Capability | None:
     present = set(capabilities)
-    return next((c for c in _PRIORITY if c in present), None)
+    return next((c for c in CAPABILITY_DANGER_ORDER if c in present), None)
 
 
 def confused_deputy(capabilities, sink_name: str) -> str:

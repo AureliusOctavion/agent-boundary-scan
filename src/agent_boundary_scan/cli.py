@@ -175,11 +175,22 @@ def _parse_confidence(value: str) -> Confidence | None:
 
 
 def _gate_tripped(result, threshold: Severity, min_conf: Confidence = Confidence.LOW) -> bool:
-    return any(
-        severity_rank(f.severity) >= severity_rank(threshold)
-        and confidence_rank(f.confidence) >= confidence_rank(min_conf)
-        for f in result.findings
-    )
+    """True if any finding has a (severity, confidence) pair meeting both thresholds.
+
+    A finding about one sink can hold several pairs, one per capability (e.g. a CRITICAL capability
+    known only by keyword and a HIGH one known from call evidence); any pair can trip the gate.
+    """
+
+    def meets(severity: Severity, confidence: Confidence) -> bool:
+        severe = severity_rank(severity) >= severity_rank(threshold)
+        return severe and confidence_rank(confidence) >= confidence_rank(min_conf)
+
+    for f in result.findings:
+        pairs = [(f.severity, f.confidence)]
+        pairs += [(s.severity, s.confidence) for s in f.capability_scores]
+        if any(meets(sev, conf) for sev, conf in pairs):
+            return True
+    return False
 
 
 if __name__ == "__main__":

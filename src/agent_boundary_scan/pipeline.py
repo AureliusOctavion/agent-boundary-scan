@@ -1,7 +1,7 @@
 """End-to-end scan pipeline.
 
 Ties the stages together: discover input files -> extract -> build graph -> detect boundaries ->
-enumerate taint -> run rules, aggregating findings across all scanned files.
+taint reachability -> run rules, aggregating findings across all scanned files.
 
 Input handling (v1):
   - a `.py` file is parsed against every Python framework parser (LangGraph, FastMCP, OpenAI Agents
@@ -27,8 +27,7 @@ from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_sour
 from agent_boundary_scan.graph.builder import build_graph
 from agent_boundary_scan.ir import Unresolved
 from agent_boundary_scan.rules.boundaries import detect_boundaries
-from agent_boundary_scan.rules.engine import Finding, run_rules
-from agent_boundary_scan.rules.scoring import confidence_rank, severity_rank
+from agent_boundary_scan.rules.engine import Finding, finding_sort_key, run_rules
 from agent_boundary_scan.rules.taint import enumerate_taint_paths
 
 _SKIP_DIRS = {".venv", "venv", "env", ".git", "__pycache__", "node_modules", ".ruff_cache",
@@ -38,6 +37,9 @@ _PARSERS = {"python": parse_python_source, "mcp": parse_mcp_manifest}
 
 class ScanResult(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
+    # Findings that exist only because of nothing but a `trusted_boundaries` override clearing
+    # them: reported (with `suppressed_by`) so every override is auditable, never gating (D8).
+    suppressed: list[Finding] = Field(default_factory=list)
     unresolved: list[Unresolved] = Field(default_factory=list)
     files_scanned: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
@@ -72,12 +74,52 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         taint = enumerate_taint_paths(graph, boundaries)
         result.notes.extend(taint.notes)
         result.truncated = result.truncated or taint.truncated
-        result.findings.extend(run_rules(graph, taint, boundaries))
+        findings = run_rules(graph, taint, boundaries)
+        result.findings.extend(findings)
+        result.suppressed.extend(_suppressed_by_overrides(graph, config, boundaries, findings))
 
-    result.findings.sort(
-        key=lambda f: (-severity_rank(f.severity), -confidence_rank(f.confidence), f.rule_id)
-    )
+    result.findings.sort(key=finding_sort_key)
+    result.suppressed.sort(key=finding_sort_key)
     return result
+
+
+def _finding_key(f: Finding) -> tuple:
+    return (f.rule_id, f.sink_id, tuple(sorted(f.nodes_involved)))
+
+
+def _suppressed_by_overrides(graph, config: Config, boundaries, findings) -> list[Finding]:
+    """Findings present without the user's `trusted_boundaries` overrides but absent with them.
+
+    Re-runs the analysis on the same graph with overrides disabled (only when an override actually
+    matched a node, so the common case costs nothing) and labels each finding that disappeared with
+    the override entries that sit on it.
+    """
+    override_ids = {n for n, b in boundaries.items() if b.kind == "user_override"}
+    if not override_ids:
+        return []
+    baseline_config = config.model_copy(update={"trusted_boundaries": []})
+    baseline_boundaries = detect_boundaries(graph, baseline_config)
+    baseline_taint = enumerate_taint_paths(graph, baseline_boundaries)
+    baseline = run_rules(graph, baseline_taint, baseline_boundaries)
+
+    kept = {_finding_key(f) for f in findings}
+    entries = list(dict.fromkeys(config.trusted_boundaries))
+
+    def matching(node_ids: set[str]) -> list[str]:
+        names = {graph.nodes[n]["node"].name for n in node_ids} | node_ids
+        return [e for e in entries if e in names]
+
+    out: list[Finding] = []
+    for f in baseline:
+        if _finding_key(f) in kept:
+            continue
+        on_finding = override_ids & ({*f.path, *f.nodes_involved} | ({f.sink_id} - {None}))
+        # An override can clear a finding without sitting on its example path (it blocked the
+        # route that was shown, and another route was only possible through it too); fall back to
+        # every override that matched a node in this graph.
+        f.suppressed_by = matching(on_finding) or matching(override_ids)
+        out.append(f)
+    return out
 
 
 def _discover(p: Path, include_tests: bool = False) -> tuple[list[tuple[Path, str]], bool, int]:

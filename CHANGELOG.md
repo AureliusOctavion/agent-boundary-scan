@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Fixed (architecture review, docs/ROADMAP.md Phase 0.5)
+- **Long attack paths were silently missed.** Taint analysis enumerated paths with a 12-edge cutoff
+  it never reported, so a fetch feeding a shell through 12+ intermediate nodes gave no finding even
+  under `--strict`. It is now exact reachability with no length limit, and faster on real repos.
+- **Cyclic delegation could hang and silently drop findings.** A fully connected 12-agent graph did
+  not finish in 100s, and only 50 cycles were ever kept. Loops are now reported once per group of
+  agents that can all delegate to each other, with an example cycle, in linear time.
+- **Command injection through a helper was missed.** `run(cmd)` calling `_exec(cmd)` that runs a
+  shell produced no finding: taint now follows a tool's input into local helpers. A tool's `*args`
+  and `**kwargs` now count as input. Exhausting the 100-helper budget is reported.
+- **Overstated confidence.** Confidence came from a node's best signal of any kind, so a keyword
+  guess (`shell_...` -> CODE_EXEC) could be reported CRITICAL with HIGH confidence. Findings now
+  take the confidence of the capability that sets their severity, and list every capability's
+  severity/confidence (`capability_scores`); the CI gate trips on any of them. A hardcoded command
+  no longer raises a sink's severity.
+- **Overrides were silent.** Findings cleared by `trusted_boundaries` are now reported as suppressed
+  (console, JSON `suppressed`, SARIF `suppressions`), never affecting the exit code.
+- **Self-contradicting findings.** One capability ranking is now shared, so a finding's CWE,
+  severity and fix advice always describe the same capability.
+- Findings with equal severity and confidence are ordered deterministically by location.
+
 - Remediation advice now leads with removing, containing or validating a capability; human approval
   is offered last, since approval prompts are easy to rubber-stamp.
 - Golden snapshot test pins every fixture's full output.

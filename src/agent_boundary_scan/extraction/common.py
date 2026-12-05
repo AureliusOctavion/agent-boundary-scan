@@ -264,20 +264,23 @@ def _refs_tainted(expr: ast.expr, tainted: set[str]) -> bool:
 def _param_names(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     a = funcdef.args
     # `self`/`cls` are the instance, not model-supplied input; counting them would taint every
-    # `self.attr` read in a class-based tool.
-    return {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs)} - {"self", "cls"}
+    # `self.attr` read in a class-based tool. `*args` / `**kwargs` are input like any parameter.
+    every = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+    return {arg.arg for arg in every if arg is not None} - {"self", "cls"}
 
 
-def _param_tainted_calls(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
-    """Ids of Call nodes in `funcdef` whose arguments are reached by the function's own parameters.
+def _tainted_names(
+    funcdef: ast.FunctionDef | ast.AsyncFunctionDef, initial: set[str]
+) -> set[str]:
+    """Names in `funcdef` reached by the `initial` tainted names (parameters), via assignments.
 
-    Intra-procedural forward taint (VIPER-MCP style): parameters are the taint sources; taint
-    propagates monotonically through assignments to fixpoint (order/loop independent, conservative);
-    a call is tainted if any argument references a tainted value not passed through a sanitizer.
+    Intra-procedural forward taint (VIPER-MCP style): taint propagates monotonically through
+    assignments to fixpoint (order/loop independent, conservative). A value passed through a
+    sanitizer call does not propagate.
     """
-    tainted: set[str] = _param_names(funcdef)
+    tainted = set(initial)
     if not tainted:
-        return set()
+        return tainted
 
     assigns = [node for node in ast.walk(funcdef) if isinstance(node, (ast.Assign, ast.AugAssign))]
     changed = True
@@ -292,20 +295,85 @@ def _param_tainted_calls(funcdef: ast.FunctionDef | ast.AsyncFunctionDef) -> set
                     if name not in tainted:
                         tainted.add(name)
                         changed = True
+    return tainted
 
+
+def _call_is_tainted(call: ast.Call, tainted: set[str]) -> bool:
+    args = (*call.args, *(k.value for k in call.keywords))
+    return any(_refs_tainted(arg, tainted) for arg in args)
+
+
+def _params_receiving_taint(
+    call: ast.Call, target: ast.FunctionDef | ast.AsyncFunctionDef, tainted: set[str]
+) -> set[str]:
+    """Which of `target`'s parameters receive a tainted argument at this call site."""
+    a = target.args
+    positional = [p.arg for p in (*a.posonlyargs, *a.args)]
+    every = _param_names(target)
+    out: set[str] = set()
+    for i, arg in enumerate(call.args):
+        if not _refs_tainted(arg, tainted):
+            continue
+        if isinstance(arg, ast.Starred):
+            return every  # *args of unknown length: any parameter may receive it
+        if i < len(positional):
+            out.add(positional[i])
+        elif a.vararg is not None:
+            out.add(a.vararg.arg)
+    for kw in call.keywords:
+        if not _refs_tainted(kw.value, tainted):
+            continue
+        if kw.arg is None:
+            return every  # **kwargs of unknown keys
+        if kw.arg in every:
+            out.add(kw.arg)
+        elif a.kwarg is not None:
+            out.add(a.kwarg.arg)
+    return out - {"self", "cls"}
+
+
+def _param_tainted_calls(
+    root: ast.FunctionDef | ast.AsyncFunctionDef,
+    funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None,
+) -> set[int]:
+    """Ids of Call nodes reached by `root`'s own parameters, following local helpers.
+
+    The root's parameters are tainted. When a tainted argument is passed to a locally defined
+    helper (a bare-name call resolved via `funcdefs`), the helper parameter that receives it is
+    tainted too, and the helper's calls are analyzed the same way, to fixpoint. Without this, a
+    tool that hands its argument to `_exec(cmd)` which runs a shell looked like a hardcoded command.
+    Tainted parameter sets only grow and are finite, so this terminates.
+    """
+    funcdefs = funcdefs or {}
+    seeds: dict[int, set[str]] = {id(root): _param_names(root)}
+    queue = [root]
     tainted_calls: set[int] = set()
-    for node in ast.walk(funcdef):
-        if isinstance(node, ast.Call) and any(
-            _refs_tainted(arg, tainted)
-            for arg in (*node.args, *(kw.value for kw in node.keywords))
-        ):
+    while queue:
+        current = queue.pop()
+        names = _tainted_names(current, seeds[id(current)])
+        if not names:
+            continue
+        for node in ast.walk(current):
+            if not isinstance(node, ast.Call) or not _call_is_tainted(node, names):
+                continue
             tainted_calls.add(id(node))
+            target = funcdefs.get(_dotted_name(node.func) or "")
+            if target is None:
+                continue
+            received = _params_receiving_taint(node, target, names)
+            known = seeds.setdefault(id(target), set())
+            if not received <= known:
+                known |= received
+                queue.append(target)
     return tainted_calls
 
 
 def _scan_body(
     funcdef: ast.FunctionDef | ast.AsyncFunctionDef | None,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    *,
+    gaps: list[Unresolved] | None = None,
+    file: str | None = None,
 ) -> tuple[list[CallEvidence], bool, bool]:
     """Scan a function body for (calls, has_rejection, has_allowlist_check), interprocedurally.
 
@@ -322,9 +390,9 @@ def _scan_body(
     if funcdef is None:
         return [], False, False
 
-    # Intra-tool taint: which calls in the tool's OWN body are reached by its parameters. Helper
-    # bodies (followed for capability detection below) are not taint-analyzed in v1.
-    tainted_call_ids = _param_tainted_calls(funcdef)
+    # Which calls (in the tool's body or in local helpers it passes its input to) are reached by
+    # the tool's own parameters.
+    tainted_call_ids = _param_tainted_calls(funcdef, funcdefs)
 
     calls: list[CallEvidence] = []
     has_rejection = False
@@ -362,6 +430,17 @@ def _scan_body(
             ):
                 has_allowlist_check = True
 
+    if gaps is not None and any(id(f) not in visited for f in worklist):
+        # The helper-function budget ran out with helpers still unread: say so rather than let a
+        # capability hidden in an unread helper read as "not present".
+        gaps.append(
+            Unresolved(
+                kind="analysis_limit",
+                detail=f"{funcdef.name}: stopped after {_MAX_INTERPROC_FUNCS} helper functions",
+                file=file,
+                line=funcdef.lineno,
+            )
+        )
     return calls, has_rejection, has_allowlist_check
 
 
@@ -400,7 +479,9 @@ def _ensure_tool_node(
     if tool_name in node_ids:
         return
     funcdef = funcdefs.get(tool_name)
-    detected, has_rejection, has_allowlist = _scan_body(funcdef, funcdefs)
+    detected, has_rejection, has_allowlist = _scan_body(
+        funcdef, funcdefs, gaps=result.unresolved, file=str(p)
+    )
     node_ids.add(tool_name)
     result.nodes.append(
         Node(

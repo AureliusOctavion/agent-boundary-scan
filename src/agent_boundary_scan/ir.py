@@ -45,6 +45,28 @@ class Capability(StrEnum):
     READ_ONLY_QUERY = "READ_ONLY_QUERY"
 
 
+# The one ranking of how dangerous each capability is when reached by untrusted data, worst first.
+# Every place that picks "the worst capability" (capability ordering on nodes, the tool-injection
+# CWE, remediation advice, tie-breaks between equally severe capabilities) uses this, so a finding's
+# CWE, severity and fix advice always describe the same capability. It agrees with the severity
+# tiers in rules/scoring.py (CRITICAL capabilities first; a test enforces this).
+CAPABILITY_DANGER_ORDER: tuple[Capability, ...] = (
+    Capability.CODE_EXEC,
+    Capability.CREDENTIAL_ACCESS,
+    Capability.NETWORK_EGRESS,
+    Capability.EXTERNAL_ACTION,
+    Capability.FILE_WRITE,
+    Capability.AGENT_DELEGATION,
+    Capability.FILE_READ,
+    Capability.READ_ONLY_QUERY,
+)
+
+
+def danger_rank(cap: Capability) -> int:
+    """0 for the most dangerous capability; sort ascending for worst-first."""
+    return CAPABILITY_DANGER_ORDER.index(cap)
+
+
 class SourceCategory(StrEnum):
     UNTRUSTED_EXTERNAL = "UNTRUSTED_EXTERNAL"
     USER_INPUT = "USER_INPUT"
@@ -128,6 +150,11 @@ class Node(BaseModel):
     capabilities: list[Capability] = Field(default_factory=list)
     source_category: SourceCategory | None = None
     confidence: Confidence | None = None
+    # Per-signal confidence: the evidence tier behind each capability, and behind the source
+    # category. A finding's confidence comes from these (the capability that sets its severity, the
+    # signal that makes a node a source), never from `confidence`, which is the node's best signal.
+    capability_confidence: dict[Capability, Confidence] = Field(default_factory=dict)
+    source_confidence: Confidence | None = None
     classification_evidence: list[str] = Field(default_factory=list)
     # Dangerous capabilities whose granting call is reached (unsanitized) by this node's own input
     # parameter — i.e. the tool is directly injectable. Set by classification for TOOL nodes.

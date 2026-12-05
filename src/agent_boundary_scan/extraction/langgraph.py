@@ -206,7 +206,9 @@ def _handle_add_node(
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     fn_name = _action_funcname(action)
     funcdef = funcdefs.get(fn_name) if fn_name else None
-    detected, has_rejection, has_allowlist = _scan_body(funcdef, funcdefs)
+    detected, has_rejection, has_allowlist = _scan_body(
+        funcdef, funcdefs, gaps=result.unresolved, file=str(p)
+    )
     _add_node(
         result,
         node_ids,

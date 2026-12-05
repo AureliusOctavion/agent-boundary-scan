@@ -30,6 +30,7 @@ from agent_boundary_scan.ir import (
     Node,
     NodeKind,
     SourceCategory,
+    danger_rank,
 )
 
 _TIER_ORDER = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
@@ -321,9 +322,11 @@ def classify_node(node: Node) -> Node:
     if not cap_tier:
         cap_tier[Capability.READ_ONLY_QUERY] = Confidence.LOW
 
-    node.capabilities = sorted(cap_tier, key=lambda c: _SEVERITY_ORDER.get(c, 0), reverse=True)
+    node.capabilities = sorted(cap_tier, key=danger_rank)
     node.source_category = source[0] if source else SourceCategory.TRUSTED_INTERNAL
     node.confidence = _node_confidence(cap_tier, source)
+    node.capability_confidence = dict(cap_tier)
+    node.source_confidence = source[1] if source else None
     node.classification_evidence = evidence
     node.injectable = _injectable_capabilities(node)
     return node
@@ -352,8 +355,7 @@ def _injectable_capabilities(node: Node) -> list[Capability]:
     caps = {cap for cap, _ in _capabilities_from_calls(tainted_calls)}
     return sorted(
         (cap for cap in caps if cap in _INJECTION_SINKS),
-        key=lambda c: _SEVERITY_ORDER.get(c, 0),
-        reverse=True,
+        key=danger_rank,
     )
 
 
@@ -371,19 +373,6 @@ def _node_confidence(
     for t in tiers[1:]:
         best = _stronger(best, t)
     return best
-
-
-# Ordering only used to present the most dangerous capability first; not a severity score itself.
-_SEVERITY_ORDER = {
-    Capability.CODE_EXEC: 7,
-    Capability.CREDENTIAL_ACCESS: 6,
-    Capability.NETWORK_EGRESS: 5,
-    Capability.EXTERNAL_ACTION: 4,
-    Capability.FILE_WRITE: 3,
-    Capability.AGENT_DELEGATION: 2,
-    Capability.FILE_READ: 1,
-    Capability.READ_ONLY_QUERY: 0,
-}
 
 
 _NON_SINK = (Capability.READ_ONLY_QUERY, Capability.FILE_READ)
@@ -415,15 +404,31 @@ def is_exploitable_sink(node: Node) -> bool:
     kept conservatively. Residual risk (DESIGN.md §7): a CODE_EXEC command built via a flow the
     intra-tool taint misses (e.g. list mutation) could be wrongly treated as hardcoded.
     """
-    if not is_sink(node):
-        return False
+    return bool(exploitable_capabilities(node))
+
+
+def exploitable_capabilities(node: Node) -> list[Capability]:
+    """Dangerous capabilities that untrusted input could trigger (see is_exploitable_sink).
+
+    Severity is computed from these, so a hardcoded `subprocess.run("uptime")` in a tool whose real
+    exposure is a network call does not raise the finding to CRITICAL.
+    """
+    dangerous = [c for c in node.capabilities if c not in _NON_SINK]
     if node.kind is not NodeKind.TOOL or not node.detected_calls:
-        return True
+        return dangerous
     from_calls = {cap for cap, _ in _capabilities_from_calls(node.detected_calls)}
-    for cap in (c for c in node.capabilities if c not in _NON_SINK):
-        hardcoded_exec = (
-            cap is Capability.CODE_EXEC and cap in from_calls and cap not in node.injectable
-        )
-        if not hardcoded_exec:
-            return True  # any dangerous capability other than a hardcoded exec keeps this a sink
-    return False  # every dangerous capability was a hardcoded/sanitized CODE_EXEC call
+    return [
+        cap
+        for cap in dangerous
+        if not (cap is Capability.CODE_EXEC and cap in from_calls and cap not in node.injectable)
+    ]
+
+
+def capability_confidence(node: Node, cap: Capability) -> Confidence:
+    """Evidence tier behind one capability (LOW if unknown, e.g. a synthetic node)."""
+    return node.capability_confidence.get(cap, node.confidence or Confidence.LOW)
+
+
+def source_confidence(node: Node) -> Confidence:
+    """Evidence tier behind the node being a taint source."""
+    return node.source_confidence or node.confidence or Confidence.LOW

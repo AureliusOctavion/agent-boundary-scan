@@ -94,7 +94,8 @@ def render_sarif(result: ScanResult) -> str:
                         "rules": driver_rules,
                     }
                 },
-                "results": [_result(f) for f in result.findings],
+                "results": [_result(f) for f in result.findings]
+                + [_suppressed_result(f) for f in result.suppressed],
             }
         ],
     }
@@ -115,11 +116,24 @@ def _result(finding) -> dict:
             "cwe": finding.cwe,
             "path": finding.path,
             "remediation": finding.remediation,
+            "capability_scores": [s.model_dump(mode="json") for s in finding.capability_scores],
         },
     }
     location = _location(finding)
     if location is not None:
         result["locations"] = [location]
+    return result
+
+
+def _suppressed_result(finding) -> dict:
+    """A finding cleared by a `trusted_boundaries` override, as a SARIF 2.1.0 suppressed result."""
+    result = _result(finding)
+    result["suppressions"] = [
+        {
+            "kind": "external",  # declared outside the source, in .agent-boundary-scan.yml
+            "justification": "trusted_boundaries override: " + ", ".join(finding.suppressed_by),
+        }
+    ]
     return result
 
 

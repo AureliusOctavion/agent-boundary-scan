@@ -15,6 +15,9 @@ once they ship; this file tracks the plan and its status.
 | D4 | TS schema validation as a boundary | `z.enum(...)` / `z.literal(...)` / `.regex(...)` on a handler parameter counts as an allowlist check (`has_allowlist_check`). A plain `z.string()` does not. |
 | D5 | Google ADK `before_tool_callback` | Counts as a declared guardrail (`has_sdk_guardrail`), like the OpenAI Agents SDK's guardrails: trusted as declared, implementation not verified. |
 | D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4. Phase 6 is design-only. |
+| D7 | Finding confidence (review item 2) | A finding takes the confidence of the capability that sets its severity (min with the source's), not the node's best signal. Restores the documented meaning of confidence. |
+| D8 | Override audit trail (review item 3) | Findings cleared by `trusted_boundaries` are reported as suppressed: JSON `suppressed` list, SARIF `suppressions`, console count. They never affect the exit code. |
+| D9 | Node identity (review item 8) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -37,12 +40,53 @@ At the end of each phase: stop, report results against these gates, hand over co
 
 ## Phases
 
-### Phase 0 — Baseline and CI  *(done locally; CI on Windows and the Action self-test pending first push)*
+### Phase 0 — Baseline and CI  *(done 2026-12-05; CI green on Linux, macOS, Windows and the Action self-test)*
 - Golden snapshot of every fixture's findings and unresolved constructs.
 - Pinned corpus commits so real-repo results are reproducible.
 - CI on Windows and macOS; a job that runs the Action itself (`uses: ./`).
 - Remediation advice leads with remove / sandbox / validate, not human approval (approval is easy to
   rubber-stamp).
+
+### Phase 0.5 — Architecture review fixes  *(done locally 2026-12-05; CI pending push)*
+Senior-level review of the codebase on 2026-12-05 (about 3,900 lines). The stage design (extract
+evidence -> classify -> graph -> boundaries -> taint -> rules -> report), the framework-neutral IR,
+determinism and gap reporting are sound and stay. Four defects were reproduced and are fixed here,
+each with a failing test first:
+
+1. **Silent false negative on long paths.** Taint enumeration used `all_simple_paths` with a
+   12-edge cutoff and did not report hitting it: a fetch feeding a shell through 12+ intermediate
+   nodes produced no finding even under `--strict`. Replace enumeration with reachability on the
+   graph minus trust-boundary nodes (exact, linear, no cutoff); keep one shortest example path.
+2. **Overstated confidence.** Confidence was the node's best signal, so a CRITICAL severity derived
+   from a LOW keyword guess (`shell_status_report`, an HTTP POST) was reported HIGH confidence.
+   Track confidence per capability (D7).
+3. **Missing override audit trail.** DESIGN.md §3 promised override-cleared findings are labeled;
+   they vanished from every output. Report them as suppressed (D8).
+4. **Self-contradicting findings.** Three tables ranked capability danger differently, so a tool
+   that writes files and posts to the network got CWE-918 (SSRF) with file-path fix advice. One
+   canonical ranking.
+
+Found and fixed while working on these (same defect classes):
+
+- Cyclic delegation enumerated every elementary cycle (exponential; a fully connected 12-agent
+  graph did not finish in 100s) and silently kept 50. Now one finding per strongly connected group.
+- Taint was not followed into local helpers, so `run(cmd) -> _exec(cmd) -> shell` was missed
+  entirely; a tool's `*args`/`**kwargs` were not treated as input; exhausting the 100-helper budget
+  was silent.
+- A hardcoded command (`subprocess.run("uptime")`) raised a sink's severity to CRITICAL even when
+  the exploitable capability was something else.
+
+Structural items from the same review, done at the start of Phase 1 as pure refactors (the golden
+snapshot must stay byte-identical):
+
+5. Parse each file once and share it across parsers (today each `.py` file is parsed four times).
+6. A parser registry where each parser declares its import gate, replacing two hard-coded lists.
+7. Language-tagged call evidence and per-language call tables, split out of `classify.py`.
+9. Typed boundary evidence instead of one boolean flag per framework on `Node`.
+
+Item 8 (qualified node ids, D9) lands with Phase 1, which needs it. Minor cleanups: `engine.py`
+importing a private helper from `classify.py`; the cross-parser merge silently dropping duplicate
+nodes; docstrings that claim mitigated paths are reported.
 
 ### Phase 1 — Cross-file symbol resolution (Python)
 - Project index of functions and classes per module; resolve `from x import Y`, `as` aliases,

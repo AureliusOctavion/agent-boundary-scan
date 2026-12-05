@@ -1,7 +1,7 @@
 """networkx graph construction.
 
 Classifies every extracted node (via graph.classify) and assembles a networkx.DiGraph that the
-later stages (trust-boundary detection, taint-path enumeration, rules) all walk. Each graph node
+later stages (trust-boundary detection, taint reachability, rules) all walk. Each graph node
 carries its classified IR Node under the "node" attribute; each edge carries its EdgeKind.
 
 Two synthesis steps make otherwise-unwalkable inputs analyzable:
@@ -84,6 +84,8 @@ def _add_mcp_hub(result: ExtractionResult, graph: nx.DiGraph) -> None:
         capabilities=[Capability.READ_ONLY_QUERY],
         source_category=SourceCategory.USER_INPUT,
         confidence=Confidence.HIGH,
+        source_confidence=Confidence.HIGH,
+        capability_confidence={Capability.READ_ONLY_QUERY: Confidence.HIGH},
         classification_evidence=["synthetic: MCP client hub (all tools co-reachable)"],
     )
     graph.add_node(hub.id, node=hub)

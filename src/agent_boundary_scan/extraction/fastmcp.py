@@ -67,7 +67,9 @@ def parse_fastmcp_source(path: str | Path) -> ExtractionResult:
             continue
         seen.add(name)
 
-        detected, has_rejection, has_allowlist = _scan_body(node, funcdefs)
+        detected, has_rejection, has_allowlist = _scan_body(
+            node, funcdefs, gaps=result.unresolved, file=str(p)
+        )
         result.nodes.append(
             Node(
                 id=name,

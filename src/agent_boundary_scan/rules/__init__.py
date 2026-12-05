@@ -1,7 +1,7 @@
 """Rules stage: trust-boundary detection, taint-path analysis, detection rules, scoring.
 
-boundaries.py detects trust-boundary nodes (DESIGN.md §3). taint.py enumerates source->sink
-paths and marks each mitigated/unmitigated (DESIGN.md §4). engine.py applies the five detection
+boundaries.py detects trust-boundary nodes (DESIGN.md §3). taint.py computes, per source and sink,
+whether a route avoiding every boundary exists (DESIGN.md §4). engine.py applies the five detection
 rules (DESIGN.md §5) and scoring.py assigns severity and confidence (DESIGN.md §6).
 """
 

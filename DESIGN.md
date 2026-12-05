@@ -118,8 +118,11 @@ is one of:
 4. **User-registered override** — an explicit, opt-in entry in a checked-in config file
    (`.agent-boundary-scan.yml`) naming a specific node (by qualified function name / node id) as a
    trusted boundary, for validators the static heuristics can't recognize. This is the one place
-   the tool takes the user's word for it, and every finding cleared this way is labeled in the
-   report as *"boundary trusted via user override"* so it's auditable, not silent.
+   the tool takes the user's word for it, and every finding cleared this way is still reported as
+   **suppressed** (console section, JSON `suppressed` list with `suppressed_by`, SARIF results
+   carrying a spec `suppressions` entry of kind `external`), so it's auditable, not silent.
+   Suppressed findings never affect the exit code. (Before 1.3 this was promised here but not
+   implemented: cleared findings vanished from every output.)
 
    **Why a config file, not an in-code decorator.** A decorator (e.g. `@trusted_boundary`) can only
    attach to Python source — but this tool must support MCP-manifest-only deployments where, per §7,
@@ -207,9 +210,13 @@ flowchart LR
   represent calls/data flow/delegation. An MCP source gets a synthesized client hub wired to every
   tool, and each delegation edge gets a data-flow back-edge (a tool's output returns to its caller).
 - **Trust boundary detection**: tags nodes matching §3 as boundaries.
-- **Taint path enumeration**: walks the graph for all simple paths from a `UNTRUSTED_EXTERNAL` (or
-  semi-trusted `USER_INPUT`) source to a sink-capability node, excluding paths that cross a
-  boundary node.
+- **Taint reachability**: for every `UNTRUSTED_EXTERNAL` (or semi-trusted `USER_INPUT`) source and
+  every exploitable sink, a breadth-first search on the graph with all boundary nodes removed
+  decides whether a boundary-free route exists, and yields a shortest one as the example path. This
+  is exact, linear-time and has no length limit. (Up to 1.2 the tool enumerated simple paths with a
+  12-edge cutoff it did not report: a route with 12+ intermediate nodes was silently missed, even
+  under `--strict`.) Rule 1 vs rule 4 is decided by a second search that also avoids "fake guard"
+  nodes: any route without one makes the finding confused-deputy.
 - **Rule engine**: pattern-matches the graph + unmitigated paths against the five rules (§5).
 - **Scoring**: applies the deterministic severity/confidence tables (§6).
 - **Reporting**: renders findings as a console table, JSON, and SARIF.
@@ -279,13 +286,22 @@ risk §7 requires surfacing.
 The `tool-injection` rule (§5, rule 5) uses the same sink-severity table applied to the injectable
 capability, always at HIGH confidence (the value-level flow is observed in the tool body).
 
-**Confidence** — the weaker of the **source** and **sink** classifications (§2c) — the two nodes
-whose classification actually drives the finding. Intermediate routing nodes (agents that just hand
-off) are deliberately excluded: their default `READ_ONLY_QUERY` classification should not dilute
-confidence in an otherwise HIGH-evidence source→sink. When a sink is reachable from several sources
-(aggregated per §5), the finding takes the most-confident source's path (one solid path confirms
-reach). So confidence is `HIGH` when both source and sink came from AST-detected calls, dropping to
-`MEDIUM`/`LOW` when either relied on an MCP hint or keyword heuristics.
+**Confidence** describes the evidence behind the severity it accompanies. Classification records a
+tier per capability and for the source category (§2c). For one sink capability, confidence is the
+weaker of (a) the source signal, taking the most-confident source when several reach the sink (one
+solid source confirms exposure), and (b) the evidence for that capability. Intermediate routing
+nodes are excluded: their default `READ_ONLY_QUERY` classification says nothing about this flow.
+Severity is computed only from capabilities untrusted input could trigger (a hardcoded
+`subprocess.run("uptime")` does not make a network sink CRITICAL).
+
+Each confused-deputy / guardrail-only finding carries `capability_scores`: one (severity,
+confidence) pair per exploitable capability, worst severity first. The finding's own severity and
+confidence are the first pair's. Before 1.3 confidence was the node's best signal of any kind, so a
+tool named `shell_status_report` that only POSTs over HTTP was reported CRITICAL (from the keyword
+"shell") with HIGH confidence (from the unrelated HTTP call); it is now CRITICAL/LOW, with
+NETWORK_EGRESS HIGH/HIGH listed alongside. The lethal trifecta takes the weakest of its three legs,
+each judged by the evidence for its own role. `tool-injection` stays HIGH (value-level flow is
+observed in the tool body).
 
 **How the two axes surface in the integration targets** (so the tool is usable in a pipeline on day
 one, not just as a report generator):
@@ -342,7 +358,11 @@ internal id (JSON/SARIF keep the stable id).
   `agent <-> action` loops). Three filters apply: cycle detection runs on the AGENT-node subgraph
   with tool-executor nodes (agents that delegate to TOOL nodes) removed; trust-boundary/HITL nodes
   are excluded (an approval loop is not delegation abuse); and a cycle is only reported if a
-  dangerous sink is reachable from it (no reachable privilege → nothing to bypass to). The trade is
+  dangerous sink is reachable from it (no reachable privilege → nothing to bypass to). Agents that
+  can delegate around in loops are reported once per strongly connected component, with one
+  shortest example cycle and every member listed (linear time; up to 1.2 every elementary cycle was
+  enumerated, a fully connected 12-agent graph did not finish in 100s, and only the first 50 cycles
+  were kept without saying so). The trade is
   that a genuine cycle whose only tool-executor also participates, or one with no *statically*
   reachable sink, is missed — the one place the tool deliberately favors fewer false positives over
   the usual false-negative-aversion, because cycles are inherently ambiguous.
@@ -398,13 +418,19 @@ internal id (JSON/SARIF keep the stable id).
   in the console report ("NOT analyzed", with file:line), present in JSON, and a scan that found no
   scannable files says so and warns on stderr — but exit `0` then means only "no finding at or above
   the threshold". `--strict` (or `strict: true`) makes the gate also fail (exit 1, reasons on
-  stderr) when nothing was scanned, constructs were unresolved, or path enumeration was truncated.
+  stderr) when nothing was scanned or constructs were unresolved. (The `truncated` flag is kept in
+  JSON for compatibility; since 1.3 taint analysis never truncates, so it stays false.)
 - **Keyword vetoes.** A name/description keyword is discarded when used in a known different sense
   (`git checkout` is a branch operation, not the purchase sense of "checkout"; table `_KEYWORD_VETOES`).
 - **Interprocedural analysis (implemented, module-local).** The LangGraph parser scans a node/tool
   function together with the local helper functions it calls, via bounded, cycle-guarded call-graph
   expansion (see `_scan_body`). A dangerous operation factored into a helper (e.g. a node calling
-  `_do_write(...)` where `_do_write` calls `open(..., "w")`) is attributed to the node. Remaining
+  `_do_write(...)` where `_do_write` calls `open(..., "w")`) is attributed to the node. Taint follows
+  the tool's input into those helpers too: the helper parameter that receives a tainted argument
+  (positional, keyword, `*args`/`**kwargs`) is tainted, to fixpoint, so `run(cmd)` calling
+  `_exec(cmd)` which runs a shell is a command injection (up to 1.2 helpers were not
+  taint-analyzed, so this looked like a hardcoded command and was dropped). Following more than 100
+  helpers from one function stops and is reported as an `analysis_limit` unresolved construct. Remaining
   gap: resolution is **bare-name and module-local** — calls into imported/third-party code and
   method calls (`obj.foo()`, receiver type unknown) are not followed, so danger reached only through
   those is still under-reported. The tool-wiring idioms (`ToolNode`, `create_react_agent`,
@@ -426,7 +452,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (226 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (267 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with

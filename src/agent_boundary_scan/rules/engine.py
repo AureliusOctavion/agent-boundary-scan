@@ -19,14 +19,19 @@ confused-deputy; only if every path is gated by a bypassable fake-guard is it gu
 from __future__ import annotations
 
 import re
-from collections import defaultdict
-from itertools import islice
+from collections import defaultdict, deque
 
 import networkx as nx
 from pydantic import BaseModel, Field
 
 from agent_boundary_scan.graph.builder import get_node
-from agent_boundary_scan.graph.classify import _tokenize, is_sink
+from agent_boundary_scan.graph.classify import (
+    _tokenize,
+    capability_confidence,
+    exploitable_capabilities,
+    is_sink,
+    source_confidence,
+)
 from agent_boundary_scan.ir import (
     Capability,
     Confidence,
@@ -34,6 +39,7 @@ from agent_boundary_scan.ir import (
     NodeKind,
     Severity,
     SourceCategory,
+    danger_rank,
 )
 from agent_boundary_scan.rules import remediation
 from agent_boundary_scan.rules.boundaries import BoundaryInfo
@@ -46,9 +52,7 @@ from agent_boundary_scan.rules.scoring import (
     severity_rank,
     sink_severity,
 )
-from agent_boundary_scan.rules.taint import TaintAnalysis
-
-_MAX_CYCLE_FINDINGS = 50
+from agent_boundary_scan.rules.taint import TaintAnalysis, shortest_open_path
 
 # A node "looks like a guard" if its name/description says so...
 _GUARD_RE = re.compile(
@@ -62,6 +66,14 @@ _SANITIZER_SUFFIXES = (".strip", ".replace", ".sanitize", ".clean")
 # Capabilities that count as "private/sensitive data access" for the lethal-trifecta rule
 # (DESIGN.md §2a: FILE_READ is relevant mainly as a trifecta co-factor).
 _PRIVATE_DATA = (Capability.CREDENTIAL_ACCESS, Capability.FILE_READ)
+
+
+class CapabilityScore(BaseModel):
+    """Severity and confidence for one capability of a finding's sink (D7)."""
+
+    capability: Capability
+    severity: Severity
+    confidence: Confidence
 
 
 class Finding(BaseModel):
@@ -79,6 +91,13 @@ class Finding(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     # What to change to clear the finding (static advice; see rules/remediation.py).
     remediation: str = ""
+    # Per-capability (severity, confidence), worst severity first. The finding's own severity and
+    # confidence are the first entry's. The CI gate trips if ANY entry meets both thresholds, so a
+    # certain HIGH capability is not hidden behind a guessed CRITICAL one. Empty for rules that are
+    # not about one sink's capabilities.
+    capability_scores: list[CapabilityScore] = Field(default_factory=list)
+    # Set only on suppressed findings: the `trusted_boundaries` entries that cleared it (D8).
+    suppressed_by: list[str] = Field(default_factory=list)
     # Primary source location for reporting (the anchoring node's provenance).
     file: str | None = None
     line: int | None = None
@@ -94,10 +113,22 @@ def run_rules(
     findings += _lethal_trifecta(graph)
     findings += _cyclic_delegation(graph, boundaries)
     findings += _tool_injection(graph, boundaries)
-    findings.sort(
-        key=lambda f: (-severity_rank(f.severity), -confidence_rank(f.confidence), f.rule_id)
-    )
+    findings.sort(key=finding_sort_key)
     return findings
+
+
+def finding_sort_key(f: Finding) -> tuple:
+    """Total order: worst first, then a stable tie-break that never depends on graph build order."""
+    return (
+        -severity_rank(f.severity),
+        -confidence_rank(f.confidence),
+        f.rule_id,
+        f.file or "",
+        f.line or 0,
+        f.sink_id or "",
+        f.path,
+        f.nodes_involved,
+    )
 
 
 # --------------------------------------------------------------------------- rules 1 & 4
@@ -113,27 +144,43 @@ def _confused_deputy_and_guardrail(
     for tp in taint.unmitigated:
         by_sink[tp.sink_id].append(tp)
 
+    # Nodes that look like a control but are not a real boundary (rule 4's "fake guards").
+    fake_guards = {
+        n for n in graph.nodes if n not in boundaries and _looks_like_guard(get_node(graph, n))
+    }
+
     findings: list[Finding] = []
-    for sink, paths in by_sink.items():
-        clean = [tp for tp in paths if _fake_guard_in_path(graph, tp.path, boundaries) is None]
+    for sink, paths in sorted(by_sink.items()):
+        # Rule 1 needs a route with neither a boundary nor a fake guard. The taint example path is
+        # only the shortest open route, so if it passes a fake guard, search again avoiding them
+        # (a longer unguarded route still makes this confused-deputy, not guardrail-only).
+        clean: list[list[str]] = []
+        for tp in paths:
+            if _fake_guard_in_path(graph, tp.path, boundaries) is None:
+                clean.append(tp.path)
+                continue
+            route = shortest_open_path(graph, tp.source_id, sink, set(boundaries) | fake_guards)
+            if route is not None:
+                clean.append(route)
         sources = sorted({tp.source_id for tp in paths})
         sink_node = get_node(graph, sink)
-        base_severity = sink_severity(sink_node.capabilities)
-        confidence = _best_path_confidence(graph, paths)
+        src_conf = _best_source_confidence(graph, sources)
         file, line = _loc(graph, sink)
 
         if clean:
-            rep = min(clean, key=lambda p: len(p.path)).path
+            rep = min(clean, key=lambda p: (len(p), p))
+            scores = _capability_scores(sink_node, src_conf, lambda sev: sev)
             findings.append(
                 Finding(
                     rule_id="confused-deputy",
                     title="Unvalidated path from untrusted source to privileged sink",
-                    severity=base_severity,
-                    confidence=confidence,
+                    severity=scores[0].severity,
+                    confidence=scores[0].confidence,
+                    capability_scores=scores,
                     cwe=CWE_BY_RULE["confused-deputy"],
                     message=_sink_message(graph, sources, sink, rep, guard=None),
                     remediation=remediation.confused_deputy(
-                        sink_node.capabilities, sink_node.name
+                        [scores[0].capability], sink_node.name
                     ),
                     source_id=rep[0],
                     sink_id=sink,
@@ -145,19 +192,21 @@ def _confused_deputy_and_guardrail(
                 )
             )
         else:
-            rep = min(paths, key=lambda p: len(p.path)).path
+            rep = min((tp.path for tp in paths), key=lambda p: (len(p), p))
             guard_node = _fake_guard_in_path(graph, rep, boundaries)
             guard_name = get_node(graph, guard_node).name
+            scores = _capability_scores(sink_node, src_conf, guardrail_severity)
             findings.append(
                 Finding(
                     rule_id="guardrail-only",
                     title="Only control on an untrusted->privileged path is a bypassable guard",
-                    severity=guardrail_severity(base_severity),
-                    confidence=confidence,
+                    severity=scores[0].severity,
+                    confidence=scores[0].confidence,
+                    capability_scores=scores,
                     cwe=CWE_BY_RULE["guardrail-only"],
                     message=_sink_message(graph, sources, sink, rep, guard=guard_name),
                     remediation=remediation.guardrail_only(
-                        sink_node.capabilities, sink_node.name, guard_name
+                        [scores[0].capability], sink_node.name, guard_name
                     ),
                     source_id=rep[0],
                     sink_id=sink,
@@ -172,22 +221,40 @@ def _confused_deputy_and_guardrail(
     return findings
 
 
-def _best_path_confidence(graph: nx.DiGraph, paths: list) -> Confidence:
-    """Highest (most certain) confidence among the paths reaching a sink.
-
-    A path's confidence is the weaker of its SOURCE and SINK classifications — the two nodes whose
-    classification actually drives the finding. Intermediate routing nodes (agents that just hand
-    off) are left out: their default READ_ONLY classification should not dilute confidence in a
-    HIGH-evidence source->sink. Across paths we take the best, since one solid path confirms reach.
-    """
-    best: Confidence | None = None
-    for tp in paths:
-        source_conf = get_node(graph, tp.source_id).confidence
-        sink_conf = get_node(graph, tp.sink_id).confidence
-        conf = min_confidence([source_conf, sink_conf])
-        if best is None or confidence_rank(conf) > confidence_rank(best):
+def _best_source_confidence(graph: nx.DiGraph, sources: list[str]) -> Confidence:
+    """How sure we are that untrusted data enters: the best source signal among the sources that
+    reach the sink (one solid source confirms the exposure)."""
+    best = Confidence.LOW
+    for src in sources:
+        conf = source_confidence(get_node(graph, src))
+        if confidence_rank(conf) > confidence_rank(best):
             best = conf
-    return best if best is not None else Confidence.LOW
+    return best
+
+
+def _capability_scores(sink_node, src_conf: Confidence, adjust) -> list[CapabilityScore]:
+    """(severity, confidence) per exploitable capability of the sink, worst severity first.
+
+    Confidence for a capability is the weaker of the source signal and that capability's own
+    evidence; intermediate routing nodes are left out, since their default classification says
+    nothing about this flow. `adjust` maps the no-boundary severity (guardrail-only lowers it).
+    """
+    scores = [
+        CapabilityScore(
+            capability=cap,
+            severity=adjust(sink_severity([cap])),
+            confidence=min_confidence([src_conf, capability_confidence(sink_node, cap)]),
+        )
+        for cap in exploitable_capabilities(sink_node)
+    ]
+    if not scores:  # defensive: taint only reports exploitable sinks, so this should not happen
+        raise AssertionError(f"sink {sink_node.id} has no exploitable capability")
+    scores.sort(
+        key=lambda s: (
+            -severity_rank(s.severity), -confidence_rank(s.confidence), danger_rank(s.capability)
+        )
+    )
+    return scores
 
 
 def _fake_guard_in_path(
@@ -225,25 +292,32 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
     # nodes_involved) are deterministic — set iteration order varies across processes.
     components = sorted(sorted(c) for c in nx.weakly_connected_components(graph))
     for component in components:
+        # Each leg: (confidence of that role's own evidence, node id). The best-evidenced node is
+        # chosen per leg, and the finding's confidence is the weakest of the three legs (D7).
         untrusted, private, egress = [], [], []
         for node_id in component:
             node = get_node(graph, node_id)
             if node.source_category is SourceCategory.UNTRUSTED_EXTERNAL:
-                untrusted.append(node_id)
-            if any(cap in _PRIVATE_DATA for cap in node.capabilities):
-                private.append(node_id)
+                untrusted.append((source_confidence(node), node_id))
+            held = [c for c in _PRIVATE_DATA if c in node.capabilities]
+            if held:
+                best = max((capability_confidence(node, c) for c in held), key=confidence_rank)
+                private.append((best, node_id))
             if Capability.NETWORK_EGRESS in node.capabilities:
-                egress.append(node_id)
+                egress.append((capability_confidence(node, Capability.NETWORK_EGRESS), node_id))
 
         if not (untrusted and private and egress):
             continue
 
-        involved = sorted({untrusted[0], private[0], egress[0]})
-        confidence = min_confidence([get_node(graph, n).confidence for n in involved])
-        u_name = get_node(graph, untrusted[0]).name
-        p_name = get_node(graph, private[0]).name
-        e_name = get_node(graph, egress[0]).name
-        file, line = _loc(graph, egress[0])
+        legs = [min(leg, key=lambda x: (-confidence_rank(x[0]), x[1])) for leg in
+                (untrusted, private, egress)]
+        (_, u_id), (_, p_id), (_, e_id) = legs
+        involved = sorted({u_id, p_id, e_id})
+        confidence = min_confidence([conf for conf, _ in legs])
+        u_name = get_node(graph, u_id).name
+        p_name = get_node(graph, p_id).name
+        e_name = get_node(graph, e_id).name
+        file, line = _loc(graph, e_id)
         findings.append(
             Finding(
                 rule_id="lethal-trifecta",
@@ -279,20 +353,30 @@ def _cyclic_delegation(
     candidates = [n for n in agent_ids if n not in excluded]
     subgraph = graph.subgraph(candidates)
 
-    # Canonicalize each cycle (rotate to start at its min node) and sort them, so both the finding
-    # order and each cycle's node order are deterministic — simple_cycles' order is not guaranteed.
-    raw_cycles = [c for c in nx.simple_cycles(subgraph) if len(c) >= 2]
-    cycles = sorted(_canonical_cycle(c) for c in raw_cycles)
+    # Agents that can delegate around in loops form a strongly connected component (SCC). Report
+    # one finding per SCC with one example cycle, rather than every elementary cycle: the number of
+    # cycles is exponential in dense graphs (a fully connected 12-agent graph did not finish), and
+    # the old 50-cycle cap silently dropped the rest. SCCs are linear time and need no cap.
+    groups = sorted(
+        sorted(c) for c in nx.strongly_connected_components(subgraph) if len(c) >= 2
+    )
 
     findings: list[Finding] = []
-    for cycle in islice(cycles, _MAX_CYCLE_FINDINGS):
-        severity, sinks = _cycle_severity(graph, cycle)
+    for members in groups:
+        cycle = _example_cycle(subgraph, members[0])
+        severity, sinks = _cycle_severity(graph, members)
         if not sinks:
             # A cycle that cannot reach any dangerous sink has no privilege to bypass to — the
             # rule's premise is re-entering a privileged path, so this is not an actionable finding.
             continue
         confidence = min_confidence([get_node(graph, n).confidence for n in cycle])
         names = " -> ".join(get_node(graph, n).name for n in cycle)
+        group = (
+            f" It is one of {len(members)} agents that can all delegate to each other "
+            f"({', '.join(get_node(graph, n).name for n in members)})."
+            if len(members) > len(cycle)
+            else ""
+        )
         file, line = _loc(graph, cycle[0])
         findings.append(
             Finding(
@@ -305,9 +389,9 @@ def _cyclic_delegation(
                 message=(
                     f"Delegation cycle {names} -> {get_node(graph, cycle[0]).name} can re-enter a "
                     f"privileged path and bypass per-hop capability limits. Reachable privileged "
-                    f"sink(s): {', '.join(get_node(graph, s).name for s in sinks)}."
+                    f"sink(s): {', '.join(get_node(graph, s).name for s in sinks)}.{group}"
                 ),
-                nodes_involved=list(cycle),
+                nodes_involved=members,
                 evidence=_nodes_evidence(graph, cycle),
                 file=file,
                 line=line,
@@ -360,10 +444,30 @@ def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> l
     return findings
 
 
-def _canonical_cycle(cycle: list[str]) -> list[str]:
-    """Rotate a cycle to start at its smallest node, for a stable, deterministic representation."""
-    start = cycle.index(min(cycle))
-    return cycle[start:] + cycle[:start]
+def _example_cycle(subgraph: nx.DiGraph, start: str) -> list[str]:
+    """A shortest cycle through `start` (which lies in a non-trivial SCC, so one exists).
+
+    BFS from start's successors back to start, expanding neighbours in sorted order so the example
+    is deterministic. Returned without repeating `start` at the end.
+    """
+    parent: dict[str, str | None] = {}
+    queue: deque[str] = deque()
+    for nxt in sorted(subgraph.successors(start)):
+        if nxt != start and nxt not in parent:
+            parent[nxt] = None
+            queue.append(nxt)
+    while queue:
+        current = queue.popleft()
+        if subgraph.has_edge(current, start):
+            path = [current]
+            while parent[path[-1]] is not None:
+                path.append(parent[path[-1]])
+            return [start, *reversed(path)]
+        for nxt in sorted(subgraph.successors(current)):
+            if nxt != start and nxt not in parent:
+                parent[nxt] = current
+                queue.append(nxt)
+    raise AssertionError(f"{start} is in a strongly connected component but has no cycle")
 
 
 def _delegates_to_tool(graph: nx.DiGraph, node_id: str) -> bool:

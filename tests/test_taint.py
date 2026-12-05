@@ -117,22 +117,3 @@ def test_mcp_hub_yields_untrusted_tool_to_sink_path():
         if p.source_id == "web_fetch" and p.sink_id == "send_email" and MCP_CLIENT_ID in p.path
     ]
     assert thru_hub
-
-
-def test_enumeration_truncation_is_flagged():
-    result = ExtractionResult(
-        nodes=[
-            _node("web_search", name="web_search"),
-            _node("a", name="a"),
-            _node("run_shell", calls=["subprocess.run"], name="run_shell"),
-        ],
-        edges=[
-            Edge(source="web_search", target="run_shell", kind=EdgeKind.CALL),
-            Edge(source="web_search", target="a", kind=EdgeKind.CALL),
-            Edge(source="a", target="run_shell", kind=EdgeKind.CALL),
-        ],
-    )
-    graph = build_graph(result)
-    analysis = enumerate_taint_paths(graph, {}, max_total_paths=1)
-    assert analysis.truncated
-    assert analysis.notes

@@ -2,8 +2,10 @@
 
 Two independent axes, never collapsed into one number:
   - **severity** = how bad a real finding would be, driven by the sink capability.
-  - **confidence** = how sure we are the classification behind it is right, = the weakest-link
-    minimum confidence over the nodes on the path.
+  - **confidence** = how sure we are of the evidence behind THAT severity: the weaker of the
+    source signal and the evidence for the capability that sets the severity (D7). Findings keep
+    a (severity, confidence) pair per capability so a guessed CRITICAL never hides, or borrows the
+    certainty of, a known HIGH.
 
 Guardrail-only findings (Rule 4) score one severity tier below the equivalent no-boundary case,
 floored at MEDIUM: a prompt-based/sanitizer "control" helps a little, never enough to fully clear.
