@@ -53,7 +53,7 @@ runs:
 
     - name: Install agent-boundary-scan
       shell: bash
-      run: pip install "${{ github.action_path }}"
+      run: pip install "${{ github.action_path }}[ts]"
 
     - name: Scan
       id: scan

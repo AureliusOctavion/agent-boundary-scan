@@ -47,7 +47,7 @@ def main(
 
 @app.command()
 def scan(
-    path: str = typer.Argument(..., help="File (.py or .json) or directory to scan."),
+    path: str = typer.Argument(..., help="A .py, .json or TS/JS file, or a directory."),
     output_format: str = typer.Option(
         "console", "--format", "-f", help="console | json | sarif"
     ),
@@ -109,7 +109,7 @@ def scan(
 
     if not result.files_scanned:
         # Matters most for json/sarif, where "no findings" is indistinguishable from clean.
-        typer.echo(f"warning: no scannable files (.py or .json) found in {path}", err=True)
+        typer.echo(f"warning: no scannable files (.py, .json, TS/JS) found in {path}", err=True)
 
     rendered = FORMATS[output_format](result)
     if output:

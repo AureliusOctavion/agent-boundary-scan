@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased (roadmap Phase 3; version 1.4.0 follows Phase 4, decision D6)
+
+### Added: TypeScript / JavaScript MCP servers
+APIs verified against `@modelcontextprotocol/sdk` 1.32.2 and `@modelcontextprotocol/server` 2.4.0.
+- `server.registerTool(name, config, handler)` and the 1.x `server.tool(...)` overloads, in
+  `.ts .tsx .mts .cts .js .jsx .mjs .cjs` files. Names, configs, schemas and handlers may be inline
+  or constants, including imported ones (relative imports, re-exports, namespace and default
+  imports, `require`). Handlers may be arrows, functions, `this.method`, `wrap(fn)` or `fn.bind()`.
+- Tool bodies are scanned like Python ones: calls are canonicalized through imports
+  (`import { execSync } from "node:child_process"` is `child_process.execSync`; a local `request()`
+  or `pattern.exec()` never matches), the input is followed through destructuring, assignments,
+  callbacks and into helpers, local classes and `this.` methods to a fixpoint, and secret-looking
+  `process.env` reads count as credential access.
+- Zod input schemas (D13, D14): constrained parameters (`z.enum`, `z.literal`, anchored
+  `.regex()`; numbers and booleans) are not tainted, and a tool whose parameters are all constrained
+  is a trust boundary. `if (!ALLOWED.has(input)) throw` is an allowlist check (D15, D16).
+- Fix advice for TypeScript findings names TypeScript controls (`z.enum`, `execFile`,
+  `ALLOWED_HOSTS.has(url.hostname)`), not Python ones.
+- The low-level `setRequestHandler`, task tools, runtime-computed names, handlers that cannot be
+  found, registrations in files that do not import the SDK, and syntax errors are reported as
+  unresolved constructs.
+- Optional extra `agent-boundary-scan[ts]` (tree-sitter, D1). Without it TypeScript/JavaScript files
+  are counted and reported as skipped (`typescript_not_analyzed`), which `--strict` treats as a gap.
+  The GitHub Action installs the extra.
+
+### Changed (internal)
+- Call-signature tables moved out of `graph/classify.py` into per-language tables
+  (`graph/call_tables.py`), selected by the new `Node.language`. Python classification and every
+  existing fixture's output are unchanged (golden snapshot byte-identical).
+- Python-only boundary call names (`.validate`, `interrupt()`, `re.match`) no longer apply to
+  JavaScript nodes.
+
 ## 1.3.0
 
 ### Added (roadmap Phase 2): three more frameworks

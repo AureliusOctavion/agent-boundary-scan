@@ -9,6 +9,7 @@ advice at all.
 import json
 from pathlib import Path
 
+from agent_boundary_scan.extraction import typescript
 from agent_boundary_scan.ir import Capability
 from agent_boundary_scan.pipeline import scan_path
 from agent_boundary_scan.reporting import render_console, render_json, render_sarif
@@ -20,6 +21,8 @@ FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "vulnerable"
 def _scan_all():
     findings = []
     for fx in sorted(FIXTURES.iterdir()):
+        if fx.suffix == ".ts" and not typescript.available():
+            continue  # TypeScript analysis is the optional `ts` extra
         findings += scan_path(fx).findings
     return findings
 

@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from agent_boundary_scan.config import Config
 from agent_boundary_scan.graph.builder import get_node
-from agent_boundary_scan.ir import Node
+from agent_boundary_scan.ir import Language, Node
 
 # Self-rejecting validation calls (raise on invalid input by themselves).
 _SELF_REJECTING_PREFIXES = ("jsonschema.validate",)
@@ -68,7 +68,12 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             node_id=node.id, kind="user_override", reason="boundary trusted via user override"
         )
 
-    if _has_interrupt(node):
+    # The call-name checks below are Python APIs. In JavaScript a `.validate()` or `.interrupt()`
+    # method proves nothing (ajv's validate returns a boolean), so only flags set by the extractor
+    # count there; treating the name as a gate would hide real paths.
+    python = node.language is Language.PYTHON
+
+    if python and _has_interrupt(node):
         return BoundaryInfo(
             node_id=node.id, kind="human_in_the_loop", reason="human-in-the-loop: interrupt() call"
         )
@@ -90,7 +95,9 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             reason="SDK guardrail attached (trusted as declared, not verified)",
         )
 
-    self_rejecting = _match_call(node, _SELF_REJECTING_PREFIXES, _SELF_REJECTING_SUFFIXES)
+    self_rejecting = (
+        _match_call(node, _SELF_REJECTING_PREFIXES, _SELF_REJECTING_SUFFIXES) if python else None
+    )
     if self_rejecting is not None:
         return BoundaryInfo(
             node_id=node.id,
@@ -98,7 +105,7 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             reason=f"deterministic validator: schema/model validation ({self_rejecting})",
         )
 
-    check_only = _match_call(node, _CHECK_ONLY_PREFIXES, ())
+    check_only = _match_call(node, _CHECK_ONLY_PREFIXES, ()) if python else None
     if check_only is not None and node.has_rejection:
         return BoundaryInfo(
             node_id=node.id,

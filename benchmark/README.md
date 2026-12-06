@@ -59,6 +59,28 @@ treated as an egress sink (3 findings), parent/sub-agent result edges and AutoGe
 counted as delegation cycles (2). 17 of adk-samples' unresolved items are `cross_file_agent`
 (sub-agents defined in other files, ADK's standard layout): input for the Phase 6 design.
 
+**Phase 3 (TypeScript MCP servers, 2026-12-06), same pins.** Every Python result above is
+byte-identical (findings and unresolved constructs compared per repo, with and without tests); the
+only change is `modelcontextprotocol/servers`, whose 118 TypeScript files are now analyzed (17 -> 135
+files; all 52 `server.registerTool` calls are accounted for: 51 tools, with two registrations of
+`trigger-url-elicitation` sharing a name and reported as `duplicate_tool_name`). Findings 0 -> 34 (by confidence: 21 HIGH, 3 MEDIUM, 10 LOW), triaged by reading the code:
+
+| Tool(s) | Findings | Verdict |
+|---|---|---|
+| `get-env` | 1 (credential access) | True positive: returns the whole environment to the model (a demo server, by design) |
+| `gzip-file-as-resource` | 2 | Real SSRF surface (model-chosen URL fetched); the server adds its own domain and IP-range checks, which the scanner cannot recognize: expected by design |
+| filesystem `write_file`, `append_file`, `edit_file`, `create_directory`, `move_file`, `copy_file` | 6 + 5 tool-injection | Model-chosen paths are checked by the server's own `validatePath` (allowed directories), a custom validator that is not recognized: expected by design, clearable with `trusted_boundaries` |
+| memory `create_entities`, `add_observations`, `delete_*` | 5 + 2 tool-injection | True positives by design: model input is persisted to the memory file (a memory server must write). `create_relations` is cleared because it throws on unknown entities |
+| everything `trigger-sampling-request(-async)`, `trigger-url-elicitation` | 3 (MEDIUM) | Hint-based (`openWorldHint: true`): the server's own claim, no real egress in the body |
+| everything, 10 tools (e.g. `toggle-simulated-logging`, `trigger-elicitation-request`) | 10 (LOW) | False positives: the name or description contains a keyword ("request", "update", "user") and nothing else; the existing LOW-confidence heuristic, which `--min-confidence MEDIUM` filters |
+
+Two false negatives of the first implementation were found by this triage and fixed before shipping:
+a check on a value derived from the input (`REDIRECT_STATUSES.has(response.status)`) cleared the
+gzip tool, and lookups used for filtering and search cleared the memory server's writing tools
+(decisions D15 and D16). Calls through `const manager = new Manager(); manager.save(...)` were also
+not followed, which hid all of the memory server's writes behind keyword guesses. Scan time: servers
+0.8s -> 1.7s default; the other repos are unchanged within noise.
+
 **After roadmap Phase 1 (cross-file resolution, 2026-12-05), same pins:** findings identical in all
 ten runs. Unresolved constructs: langgraph 33 -> 29 (default) and 547 -> 520 (with tests), from
 join and conditional edges now being modelled; openai-agents-python 4 -> 6 and 15 -> 17, the 2 new

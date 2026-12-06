@@ -14,13 +14,19 @@ once they ship; this file tracks the plan and its status.
 | D3 | Hand-rolled agent loops | Findings whose wiring is inferred (not declared by a framework) are capped at **MEDIUM** confidence. |
 | D4 | TS schema validation as a boundary | `z.enum(...)` / `z.literal(...)` / `.regex(...)` on a handler parameter counts as an allowlist check (`has_allowlist_check`). A plain `z.string()` does not. |
 | D5 | Google ADK `before_tool_callback` | Counts as a declared guardrail (`has_sdk_guardrail`), like the OpenAI Agents SDK's guardrails: trusted as declared, implementation not verified. |
-| D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4. Phase 6 is design-only. |
+| D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4 (and Phase 3.5, D17/D18). Phase 6 is design-only. |
 | D7 | Finding confidence (review item 2) | A finding takes the confidence of the capability that sets its severity (min with the source's), not the node's best signal. Restores the documented meaning of confidence. |
 | D8 | Override audit trail (review item 3) | Findings cleared by `trusted_boundaries` are reported as suppressed: JSON `suppressed` list, SARIF `suppressions`, console count. They never affect the exit code. |
 | D9 | Node identity (review item 8) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
 | D10 | Framework approval gates | Pydantic AI `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen `CodeExecutorAgent(approval_func=...)` and ADK `FunctionTool(require_confirmation=True)` count as human-in-the-loop boundaries (`is_interrupt_point`), like LangGraph `interrupt_before`: trusted as declared; cleared findings stay visible only via override audit if overridden, and fix advice already ranks approval last. |
 | D11 | Sandboxed code executors | Docker / container / ADK `BuiltInCodeExecutor` / Vertex / GKE executors are still CODE_EXEC (model-chosen code runs; sandboxes have escapes and network access). The evidence names the executor so a reviewer can see it is sandboxed. |
 | D12 | AG2 | AG2 1.x (the fork with a new `ag2` package) is future work, not Phase 2. Phase 2 covers Microsoft AutoGen AgentChat. |
+| D13 | When a zod input schema makes a tool a boundary (refines D4) | A constrained parameter is not tainted. The tool is a trust boundary only if every parameter is constrained, a number or a boolean, and at least one is constrained. One free string keeps the tool open. |
+| D14 | Which `.regex()` constrains (refines D4) | Only a literal regex anchored `^...$`, without the `m` flag; match-anything bodies and top-level alternation do not count. |
+| D15 | Which `.includes()` / `.has()` is an allowlist check | Only when the tool input is the value looked up (`ALLOWED.includes(x)`), not `x.includes(";")`. Python's `in` check is unchanged. |
+| D16 | Shape of a TS allowlist guard (refines D15, from corpus testing) | The lookup must be in the condition of an `if` with a branch that throws. Data filtering and searches no longer clear a tool. |
+| D17 | MCP tools are grouped by server (approved 2026-12-05) | Tools registered on the same server object share one graph and one client hub, across files and in both languages. The server is traced from where it is created through calls and imports; a tool whose server cannot be traced stays in its file's graph and is reported (`server_not_traced`). No package-level guessing. Lands before 1.4.0. |
+| D18 | A guard clears only the value it checks (approved 2026-12-05) | A top-level `if <input not in allowlist>: reject` before any other use marks that value clean. A tool is a boundary only if it has such a guard and no tainted input still reaches a dangerous call. Same rule for Python and TypeScript. Lands before 1.4.0. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -124,7 +130,7 @@ pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, g
   execution, `before_tool_callback` (D5).
 - Import-gated: a matrix test checks no parser picks up another framework's `Agent`.
 
-### Phase 3 — TypeScript / JavaScript MCP servers
+### Phase 3 — TypeScript / JavaScript MCP servers  *(implemented 2026-12-06, awaiting review and push; D13-D16 signed off during the phase)*
 - tree-sitter optional extra (D1). Discovery: `.ts .tsx .mts .cts .js .jsx .mjs .cjs`; skip
   `node_modules`, `dist`, `.next`, `*.d.ts`, `*.min.js`; tests are `*.test.*`, `*.spec.*`, `__tests__`.
 - `server.tool(...)` and `server.registerTool(...)` with inline or named handlers; the low-level
@@ -133,6 +139,50 @@ pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, g
   call tables in the classifier, selected by language, so Python classification cannot change.
 - Handler input taint (destructured params, template literals); `throw` = rejection;
   `.includes()` / `.has()` = allowlist; zod per D4.
+
+### Phase 3.5 — MCP server grouping and per-value guards (D17, D18; before 1.4.0)
+Design for review. No code until approved.
+
+**Graph units.** Today the unit of analysis is the file. This phase adds a second unit, the MCP
+server: every tool registered on one server object, wherever it is registered. Phase 6 adds the
+third, the application (agents and the servers they connect to). Agents stay one graph per file
+here; nothing below presumes how Phase 6 merges them.
+
+**3.5a, grouping by server (D17).**
+- Extraction records, for each MCP tool, a server key: the file and line where the server object
+  is created (`new McpServer(...)`, `FastMCP(...)`). The key is found by following the object from
+  that line: through variables, imports of it (`from .server import mcp`), and arguments to
+  functions that register tools on their parameter (`registerTools(server)` in the official
+  `everything` server, two levels deep). Tracing reuses the existing resolvers
+  (`extraction/project.py`, `JsProject`) and their hop limits.
+- `pipeline.scan_path` extracts every file first, then builds one graph per server key from those
+  tools, and one graph per file from everything else. A tool appears in exactly one graph, so no
+  finding is reported twice. Graph construction, rules and reports are unchanged.
+- A tool whose server cannot be traced stays in its file's graph and adds a `server_not_traced`
+  unresolved entry.
+- Pre-existing gap this closes (found while designing, 2026-12-05): a Python FastMCP server split
+  across files (`mcp` created in `server.py`, `@mcp.tool` in `tools.py`) produces no tools, no
+  findings and no unresolved entry today, because the tool file has no `FastMCP(...)` of its own.
+  Even a shell tool is missed silently. The TypeScript parser already handles the per-file case.
+- Fixtures: one server, tools in three files; two servers in one package (must not merge); a
+  server passed through two functions; a Python split FastMCP server; an untraceable server.
+
+**3.5b, per-value guards (D18).**
+- TypeScript: a D16 guard directly in the handler body, before any other use of the value, marks
+  that value clean in the existing taint state.
+- Python: the current check is much looser than TypeScript's. Any `in` / `not in` comparison plus
+  any `raise` or `assert` anywhere in the tool or its helpers clears the whole tool. A blocklist
+  (`if ";" in cmd: raise`) clears a `subprocess.run(cmd, shell=True)` tool that is otherwise
+  CRITICAL (reproduced 2026-12-05). D18 needs the Python check brought to D15/D16 parity first: the
+  input is the value looked up, the comparison gates a `raise` in an `if`, and the collection is
+  not input-derived.
+- The boundary condition in `rules/boundaries.py` becomes: guard with rejection AND no tainted
+  dangerous call. One change, both languages.
+- Fixtures: guarded and unguarded parameters side by side; fully guarded; guard after use; nested
+  guard; reassignment after a guard; the Python blocklist case.
+
+**Gates:** the standard gates, plus a corpus before/after with every new finding triaged, and the
+golden snapshot diff reviewed line by line (Python output will change in 3.5b; that is intended).
 
 ### Phase 4 — TypeScript agent frameworks
 - LangGraph.js (chained `addNode` / `addEdge`, `createReactAgent`, `tool()`, interrupts).

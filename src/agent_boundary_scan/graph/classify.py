@@ -14,8 +14,9 @@ Design notes:
   - `confidence` is ONE value per node = the best evidence tier that classified it (§6). A node with
     a HIGH capability and a keyword-only LOW capability reports HIGH; that is a documented v1
     simplification (§7), not a per-capability confidence model.
-  - The heuristic tables below are intentionally kept as readable data, not buried in code, because
-    DESIGN.md §7 requires the false-negative surface of these heuristics to be auditable. They will
+  - The call tables (call_tables.py) and the heuristic tables below are intentionally kept as
+    readable data, not buried in code, because DESIGN.md §7 requires the false-negative surface of
+    these heuristics to be auditable. They will
     both under- and over-classify; that is expected and the reason confidence is reported alongside.
 """
 
@@ -23,10 +24,12 @@ from __future__ import annotations
 
 import re
 
+from agent_boundary_scan.graph.call_tables import CALL_TABLES
 from agent_boundary_scan.ir import (
     CallEvidence,
     Capability,
     Confidence,
+    Language,
     Node,
     NodeKind,
     SourceCategory,
@@ -42,77 +45,58 @@ def _stronger(a: Confidence, b: Confidence) -> Confidence:
 
 # --------------------------------------------------------------------------- HIGH: call signatures
 
-# Matched by prefix against a call's qualified name (e.g. "subprocess.run" ~ "subprocess.").
-_CALL_PREFIX_CAPABILITY: list[tuple[tuple[str, ...], Capability]] = [
-    (
-        ("subprocess.", "os.system", "os.popen", "os.spawn", "pty.spawn", "commands."),
-        Capability.CODE_EXEC,
-    ),
-    (("shutil.rmtree", "shutil.move", "shutil.copy", "os.remove", "os.unlink", "os.rename",
-      "os.rmdir", "os.mkdir", "os.makedirs"), Capability.FILE_WRITE),
-    (("requests.", "httpx.", "urllib.request.", "http.client.", "aiohttp.", "socket.",
-      "smtplib.", "ftplib.", "boto3.client", "boto3.resource"), Capability.NETWORK_EGRESS),
-    (("os.getenv", "os.environ.get", "keyring.", "dotenv."), Capability.CREDENTIAL_ACCESS),
-]
-
-# Matched by exact bare-builtin name.
-_CALL_EXACT_CAPABILITY: dict[str, Capability] = {
-    "eval": Capability.CODE_EXEC,
-    "exec": Capability.CODE_EXEC,
-    "compile": Capability.CODE_EXEC,
-}
-
-# Matched by suffix (bound-method calls whose receiver we can't resolve, e.g. `p.write_text(...)`).
-_CALL_SUFFIX_CAPABILITY: list[tuple[tuple[str, ...], Capability]] = [
-    ((".write_text", ".write_bytes", ".writelines"), Capability.FILE_WRITE),
-    ((".read_text", ".read_bytes"), Capability.FILE_READ),
-]
-
-# Call prefixes that indicate the node pulls in externally-controlled data (a taint source).
-_CALL_PREFIX_SOURCE: list[tuple[tuple[str, ...], SourceCategory]] = [
-    (("requests.get", "httpx.get", "urllib.request.urlopen", "requests.request",
-      "feedparser.", "bs4.", "BeautifulSoup"), SourceCategory.UNTRUSTED_EXTERNAL),
-]
+# The signature tables live in call_tables.py, one per language.
 
 _WRITE_MODES = ("w", "a", "x", "+")
 
 
-def _capabilities_from_calls(calls: list[CallEvidence]) -> list[tuple[Capability, str]]:
+def _capabilities_from_calls(
+    calls: list[CallEvidence], language: Language
+) -> list[tuple[Capability, str]]:
+    table = CALL_TABLES[language]
     out: list[tuple[Capability, str]] = []
     for call in calls:
         name = call.qualified_name
-        if name == "open":
+        if name in table.open_calls:
             # open() is FILE_WRITE only when the resolved mode is a write mode; else FILE_READ.
             mode = (call.detail or "").removeprefix("mode=")
             if any(m in mode for m in _WRITE_MODES):
-                out.append((Capability.FILE_WRITE, f"call:open({call.detail}) -> FILE_WRITE"))
+                out.append((Capability.FILE_WRITE, f"call:{name}({call.detail}) -> FILE_WRITE"))
             else:
-                out.append((Capability.FILE_READ, "call:open(read) -> FILE_READ"))
+                out.append((Capability.FILE_READ, f"call:{name}(read) -> FILE_READ"))
             continue
-        if name in _CALL_EXACT_CAPABILITY:
-            cap = _CALL_EXACT_CAPABILITY[name]
+        if name in table.exact:
+            cap = table.exact[name]
             out.append((cap, f"call:{name} -> {cap.value}"))
             continue
         matched = False
-        for prefixes, cap in _CALL_PREFIX_CAPABILITY:
+        for prefixes, cap in table.prefixes:
             if name.startswith(prefixes):
                 out.append((cap, f"call:{name} -> {cap.value}"))
                 matched = True
                 break
         if matched:
             continue
-        for suffixes, cap in _CALL_SUFFIX_CAPABILITY:
+        for suffixes, cap in table.suffixes:
             if name.endswith(suffixes):
                 out.append((cap, f"call:{name} -> {cap.value}"))
                 break
     return out
 
 
-def _source_from_calls(calls: list[CallEvidence]) -> tuple[SourceCategory, str] | None:
+def _source_from_calls(
+    calls: list[CallEvidence], language: Language
+) -> tuple[SourceCategory, str] | None:
+    table = CALL_TABLES[language]
     for call in calls:
-        for prefixes, src in _CALL_PREFIX_SOURCE:
-            if call.qualified_name.startswith(prefixes):
-                return src, f"call:{call.qualified_name} -> {src.value}"
+        name = call.qualified_name
+        src = table.source_exact.get(name)
+        if src is None:
+            src = next(
+                (s for prefixes, s in table.source_prefixes if name.startswith(prefixes)), None
+            )
+        if src is not None:
+            return src, f"call:{name} -> {src.value}"
     return None
 
 
@@ -309,9 +293,9 @@ def classify_node(node: Node) -> Node:
             evidence.append(why)
 
     # HIGH — call evidence
-    for cap, why in _capabilities_from_calls(node.detected_calls):
+    for cap, why in _capabilities_from_calls(node.detected_calls, node.language):
         add_cap(cap, Confidence.HIGH, why)
-    call_src = _source_from_calls(node.detected_calls)
+    call_src = _source_from_calls(node.detected_calls, node.language)
     if call_src:
         add_source(call_src[0], Confidence.HIGH, call_src[1])
 
@@ -371,7 +355,7 @@ def _injectable_capabilities(node: Node) -> list[Capability]:
     if node.kind is not NodeKind.TOOL:
         return []
     tainted_calls = [call for call in node.detected_calls if call.tainted]
-    caps = {cap for cap, _ in _capabilities_from_calls(tainted_calls)}
+    caps = {cap for cap, _ in _capabilities_from_calls(tainted_calls, node.language)}
     return sorted(
         (cap for cap in caps if cap in _INJECTION_SINKS),
         key=danger_rank,
@@ -435,7 +419,7 @@ def exploitable_capabilities(node: Node) -> list[Capability]:
     dangerous = [c for c in node.capabilities if c not in _NON_SINK]
     if node.kind is not NodeKind.TOOL or not node.detected_calls:
         return dangerous
-    from_calls = {cap for cap, _ in _capabilities_from_calls(node.detected_calls)}
+    from_calls = {cap for cap, _ in _capabilities_from_calls(node.detected_calls, node.language)}
     return [
         cap
         for cap in dangerous

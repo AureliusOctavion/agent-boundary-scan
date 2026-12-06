@@ -25,7 +25,7 @@ def render_console(result: ScanResult) -> str:
         if n_files == 0:
             # "No findings" would read as "clean" when in fact nothing was analyzed at all.
             lines.append(
-                "No findings, but NO files were scanned (no .py or .json found) — "
+                "No findings, but NO files were scanned (no .py, .json or TS/JS found) — "
                 "nothing was analyzed."
             )
         else:

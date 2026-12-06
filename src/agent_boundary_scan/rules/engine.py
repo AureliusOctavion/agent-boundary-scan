@@ -180,7 +180,7 @@ def _confused_deputy_and_guardrail(
                     cwe=CWE_BY_RULE["confused-deputy"],
                     message=_sink_message(graph, sources, sink, rep, guard=None),
                     remediation=remediation.confused_deputy(
-                        [scores[0].capability], sink_node.name
+                        [scores[0].capability], sink_node.name, sink_node.language
                     ),
                     source_id=rep[0],
                     sink_id=sink,
@@ -206,7 +206,7 @@ def _confused_deputy_and_guardrail(
                     cwe=CWE_BY_RULE["guardrail-only"],
                     message=_sink_message(graph, sources, sink, rep, guard=guard_name),
                     remediation=remediation.guardrail_only(
-                        [scores[0].capability], sink_node.name, guard_name
+                        [scores[0].capability], sink_node.name, guard_name, sink_node.language
                     ),
                     source_id=rep[0],
                     sink_id=sink,
@@ -435,7 +435,7 @@ def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> l
                 severity=sink_severity(node.injectable),
                 confidence=Confidence.HIGH,  # value-level flow observed in the tool body
                 cwe=CWE_BY_INJECTION_SINK.get(worst, CWE_BY_RULE["tool-injection"]),
-                remediation=remediation.tool_injection(node.injectable),
+                remediation=remediation.tool_injection(node.injectable, node.language),
                 message=(
                     f"Tool '{node.name}' passes its own input to a dangerous sink ({caps}) without "
                     f"validation — an attacker-controllable argument (prompt injection) can inject "

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_boundary_scan.extraction import typescript
 from agent_boundary_scan.pipeline import scan_path
 
 _FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -30,6 +31,8 @@ VULNERABLE = {
     "pydantic_ai_agent.py": "confused-deputy",
     "autogen_team.py": "confused-deputy",
     "google_adk_agent.py": "confused-deputy",
+    "mcp_server_typescript.ts": "confused-deputy",
+    "mcp_typescript_app": "tool-injection",  # a directory: registration, schema and body apart
 }
 
 SAFE = [
@@ -42,7 +45,11 @@ SAFE = [
     "pydantic_ai_approval.py",
     "autogen_approval.py",
     "google_adk_confirmation.py",
+    "mcp_typescript_validated_app",
 ]
+
+
+pytestmark = pytest.mark.skipif(not typescript.available(), reason="needs the ts extra")
 
 
 @pytest.mark.parametrize("filename,rule", VULNERABLE.items())
@@ -63,7 +70,8 @@ def _fixture_names(subdir: str) -> set[str]:
     """Fixture files, plus fixture directories (multi-file apps scanned as a whole)."""
     return {
         p.name for p in (_FIXTURES / subdir).iterdir()
-        if p.suffix in {".py", ".json"} or (p.is_dir() and not p.name.startswith((".", "__")))
+        if p.suffix in {".py", ".json", ".ts"}
+        or (p.is_dir() and not p.name.startswith((".", "__")))
     }
 
 

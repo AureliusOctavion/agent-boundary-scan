@@ -13,7 +13,12 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
+from agent_boundary_scan.extraction import typescript
 from agent_boundary_scan.pipeline import scan_path
+
+pytestmark = pytest.mark.skipif(not typescript.available(), reason="needs the ts extra")
 
 _ROOT = Path(__file__).resolve().parent.parent / "fixtures"
 _GOLDEN = Path(__file__).resolve().parent / "golden" / "fixtures.json"
@@ -27,7 +32,7 @@ def _rel(path: str | None) -> str | None:
 
 def _snapshot() -> dict:
     out: dict = {}
-    for fixture in sorted(p for p in _ROOT.rglob("*") if p.suffix in {".py", ".json"}):
+    for fixture in sorted(p for p in _ROOT.rglob("*") if p.suffix in {".py", ".json", ".ts"}):
         result = scan_path(fixture)
         findings = []
         for f in result.findings:

@@ -3469,12 +3469,12 @@ Start with Phase 1: propose the repo structure and produce `DESIGN.md`, then sto
 
 _Fill in as the codebase takes shape:_
 
-- **Build / run:** Python 3.11+. `pip install -e ".[dev]"`, then
+- **Build / run:** Python 3.11+. `pip install -e ".[dev]"` (includes the `ts` extra), then
   `agent-boundary-scan scan <path> [-f console|json|sarif] [-o FILE] [--fail-on SEV] [--min-confidence C] [--strict] [--config FILE]`
   (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
   `--fail-on` (default HIGH) and `--min-confidence` (default LOW), 2 usage/scan error. Directory scans skip test code unless
   `--include-tests`.
-- **Test:** `pytest -q` (352 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+- **Test:** `pytest -q` (535 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
   unreferenced fixture). `tests/test_golden.py` snapshots every fixture's full output; after an
   intended change run `UPDATE_GOLDEN=1 pytest tests/test_golden.py` and review the JSON diff. Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
   `python benchmark/injecagent_bench.py`.
@@ -3486,7 +3486,7 @@ _Fill in as the codebase takes shape:_
 - **Architecture notes:** pipeline is extraction -> classification -> networkx graph -> boundary
   detection -> taint reachability -> rules -> scoring -> reporting (`pipeline.scan_path`; one graph
   per file, but imports resolve across the scan's files via `extraction/project.py`). Extraction
-  (`extraction/`: langgraph, fastmcp, openai_agents, crewai, pydantic_ai, autogen, google_adk, mcp;
+  (`extraction/`: langgraph, fastmcp, openai_agents, crewai, pydantic_ai, autogen, google_adk, mcp, and `typescript/` (tree-sitter, optional `[ts]` extra; JS call tables in `graph/call_tables.py`);
   Python parsers registered with their import gates in `PYTHON_PARSERS`;
   each file parsed once; shared helpers and the `Symbols` table in `common.py`) records evidence only; `graph/classify.py` assigns capabilities/sources.
   Five rules in `rules/engine.py`: confused-deputy, lethal-trifecta, cyclic-delegation,

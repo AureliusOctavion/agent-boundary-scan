@@ -6,15 +6,16 @@ taint reachability -> run rules, aggregating findings across all scanned files.
 Input handling (v1):
   - a `.py` file is parsed against every Python framework parser (LangGraph, FastMCP, OpenAI Agents
     SDK, CrewAI — each ignores files that aren't its framework); a `.json` file is parsed as an
-    MCP manifest.
-  - a directory is walked recursively for `.py` and `.json` files (skipping vendor/cache dirs).
+    MCP manifest; a TypeScript/JavaScript file is parsed as an MCP server when the optional `ts`
+    extra is installed, and reported as skipped when it is not (D1).
+  - a directory is walked recursively for those files (skipping vendor/cache dirs).
     Files that fail to parse (a non-manifest JSON, a syntax-broken .py) are skipped with a note,
     so one bad file never aborts a directory scan. A single explicitly-named file is strict: a
     parse error is raised, since the user chose that file deliberately.
 
-Each file is its own graph, but imports resolve across the scan's Python files (a directory scan's
-tree, or a single file's own directory; extraction/project.py), so a tool defined in another file
-is analyzed from its real body. Merging one graph split across files is roadmap Phase 6.
+Each file is its own graph, but imports resolve across the scan's files of the same language (a
+directory scan's tree, or a single file's own directory), so a tool defined in another file is
+analyzed from its real body. Merging one graph split across files is roadmap Phase 6.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from agent_boundary_scan.config import Config
-from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source
+from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source, typescript
 from agent_boundary_scan.extraction.project import ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
 from agent_boundary_scan.ir import Unresolved
@@ -33,8 +34,10 @@ from agent_boundary_scan.rules.engine import Finding, finding_sort_key, run_rule
 from agent_boundary_scan.rules.taint import enumerate_taint_paths
 
 _SKIP_DIRS = {".venv", "venv", "env", ".git", "__pycache__", "node_modules", ".ruff_cache",
-              ".pytest_cache", "build", "dist", ".mypy_cache"}
-_PARSERS = {"python": parse_python_source, "mcp": parse_mcp_manifest}
+              ".pytest_cache", "build", "dist", ".mypy_cache", ".next"}
+_JS_SUFFIXES = (*typescript.TS_SUFFIXES, *typescript.JS_SUFFIXES)
+# Type declarations hold no code; minified files are build output.
+_JS_IGNORED = (".d.ts", ".d.mts", ".d.cts", ".min.js", ".min.mjs", ".min.cjs")
 
 
 class ScanResult(BaseModel):
@@ -59,13 +62,18 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         result.notes.append(
             f"skipped {skipped_tests} test file(s) (pass --include-tests to scan them)"
         )
+    if any(kind == "javascript" for _, kind in files) and not typescript.available():
+        files = _skip_javascript(files, strict, result)
     project = _project_index(p)
+    js_project = _js_project(p) if any(kind == "javascript" for _, kind in files) else None
     for file_path, kind in files:
         try:
             if kind == "python":
                 extraction = parse_python_source(file_path, project)
+            elif kind == "javascript":
+                extraction = typescript.parse_javascript_source(file_path, js_project)
             else:
-                extraction = _PARSERS[kind](file_path)
+                extraction = parse_mcp_manifest(file_path)
         except ValueError as exc:
             if strict:
                 raise
@@ -87,6 +95,34 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     result.findings.sort(key=finding_sort_key)
     result.suppressed.sort(key=finding_sort_key)
     return result
+
+
+def _skip_javascript(
+    files: list[tuple[Path, str]], strict: bool, result: ScanResult
+) -> list[tuple[Path, str]]:
+    """Drop TS/JS files when the parser is not installed, saying so (D1): the count is a note and
+    an unresolved construct, so `--strict` fails. A single explicitly-named file is an error."""
+    skipped = [f for f, kind in files if kind == "javascript"]
+    if strict:
+        raise ValueError(
+            f"{skipped[0]}: TypeScript/JavaScript analysis needs {typescript.INSTALL_HINT}"
+        )
+    message = (
+        f"{len(skipped)} TypeScript/JavaScript file(s) not analyzed: "
+        f"install with {typescript.INSTALL_HINT}"
+    )
+    result.notes.append(f"skipped {message}")
+    result.unresolved.append(Unresolved(kind="typescript_not_analyzed", detail=message))
+    return [(f, kind) for f, kind in files if kind != "javascript"]
+
+
+def _js_project(target: Path) -> typescript.JsProject:
+    """The TS/JS files relative imports may resolve to (same reach as the Python index, D2)."""
+    root = target if target.is_dir() else target.parent
+    return typescript.JsProject([
+        f for f in sorted(root.rglob("*"))
+        if f.is_file() and _kind_of(f) == "javascript" and not _is_skipped(f.relative_to(root))
+    ])
 
 
 def _project_index(target: Path) -> ProjectIndex:
@@ -150,7 +186,9 @@ def _discover(p: Path, include_tests: bool = False) -> tuple[list[tuple[Path, st
     if p.is_file():
         kind = _kind_of(p)
         if kind is None:
-            raise ValueError(f"{p}: unsupported file type (expected .py or .json)")
+            raise ValueError(
+                f"{p}: unsupported file type (expected .py, .json or TypeScript/JavaScript)"
+            )
         return [(p, kind)], True, 0
     if p.is_dir():
         files: list[tuple[Path, str]] = []
@@ -177,6 +215,8 @@ def _kind_of(p: Path) -> str | None:
         return "python"  # LangGraph and/or FastMCP, resolved by parse_python_source
     if p.suffix == ".json":
         return "mcp"
+    if p.suffix in _JS_SUFFIXES and not p.name.endswith(_JS_IGNORED):
+        return "javascript"
     return None
 
 
@@ -194,4 +234,6 @@ def _is_test_path(relative: Path) -> bool:
     if any(part in _TEST_DIRS for part in relative.parts[:-1]):
         return True
     name = relative.name
+    if relative.suffix in _JS_SUFFIXES:
+        return relative.stem.endswith((".test", ".spec"))
     return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")

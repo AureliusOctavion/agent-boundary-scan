@@ -30,6 +30,13 @@ class NodeKind(StrEnum):
     TOOL = "TOOL"
 
 
+class Language(StrEnum):
+    """Source language of a node's body: selects the call tables, boundary checks and fix advice."""
+
+    PYTHON = "python"  # also the default for body-less nodes (MCP manifests, synthetic nodes)
+    JAVASCRIPT = "javascript"  # TypeScript and JavaScript
+
+
 class Capability(StrEnum):
     CODE_EXEC = "CODE_EXEC"
     FILE_WRITE = "FILE_WRITE"
@@ -124,6 +131,7 @@ class Node(BaseModel):
     name: str
     description: str | None = None
     provenance: Provenance
+    language: Language = Language.PYTHON
 
     # --- raw extraction evidence (Phase 2) ---
     mcp_annotations: dict[str, bool] = Field(default_factory=dict)

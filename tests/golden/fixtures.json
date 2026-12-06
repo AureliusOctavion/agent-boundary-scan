@@ -35,6 +35,18 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/mcp_typescript_validated_app/lib/docs.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "safe/mcp_typescript_validated_app/server.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/pydantic_ai_approval.py": {
     "findings": [],
     "notes": [],
@@ -959,6 +971,258 @@
         "sources": [],
         "suppressed_by": [],
         "title": "Lethal trifecta: untrusted input + private data + external egress"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/mcp_server_typescript.ts": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "disk_usage: call:child_process.exec -> CODE_EXEC"
+        ],
+        "file": "vulnerable/mcp_server_typescript.ts",
+        "line": 20,
+        "message": "Untrusted data (from: mcp_client, fetch_page) can reach privileged sink 'disk_usage' (CODE_EXEC) with no trust boundary in between. Example path: mcp_client -> disk_usage.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "disk_usage"
+        ],
+        "remediation": "Put a trust boundary in front of 'disk_usage': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands (z.enum in the input schema, or ALLOWED.includes(command) with a throw). If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "disk_usage",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__",
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "disk_usage: call:child_process.exec -> CODE_EXEC"
+        ],
+        "file": "vulnerable/mcp_server_typescript.ts",
+        "line": 20,
+        "message": "Tool 'disk_usage' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "disk_usage"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: use execFile or spawn with an argument array and no shell, restrict to an allowlist (z.enum) and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "disk_usage",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "fetch_page: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/mcp_server_typescript.ts",
+        "line": 11,
+        "message": "Untrusted data (from: mcp_client) can reach privileged sink 'fetch_page' (NETWORK_EGRESS) with no trust boundary in between. Example path: mcp_client -> fetch_page.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "fetch_page"
+        ],
+        "remediation": "Put a trust boundary in front of 'fetch_page': validate the destination against an allowlist and throw on anything else (z.enum, or ALLOWED_HOSTS.has(url.hostname) with a throw), and block private and metadata address ranges. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_page: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/mcp_server_typescript.ts",
+        "line": 11,
+        "message": "Tool 'fetch_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check url.hostname against an allowlist (ALLOWED_HOSTS.has(...), throw on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/mcp_typescript_app/lib/io.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/mcp_typescript_app/lib/schemas.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/mcp_typescript_app/server.ts": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "import_page: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL"
+        ],
+        "file": "vulnerable/mcp_typescript_app/server.ts",
+        "line": 10,
+        "message": "Untrusted data (from: mcp_client) can reach privileged sink 'import_page' (NETWORK_EGRESS) with no trust boundary in between. Example path: mcp_client -> import_page.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "import_page"
+        ],
+        "remediation": "Put a trust boundary in front of 'import_page': validate the destination against an allowlist and throw on anything else (z.enum, or ALLOWED_HOSTS.has(url.hostname) with a throw), and block private and metadata address ranges. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "import_page",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "FILE_WRITE",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "save_note: call:fs.writeFile -> FILE_WRITE; keyword:'save' -> FILE_WRITE"
+        ],
+        "file": "vulnerable/mcp_typescript_app/server.ts",
+        "line": 14,
+        "message": "Untrusted data (from: mcp_client, import_page) can reach privileged sink 'save_note' (FILE_WRITE) with no trust boundary in between. Example path: mcp_client -> save_note.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "save_note"
+        ],
+        "remediation": "Put a trust boundary in front of 'save_note': confine writes to an allowlist of paths or file names (z.enum, or ALLOWED.has(name) with a throw). If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "save_note",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__",
+          "import_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "import_page: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL"
+        ],
+        "file": "vulnerable/mcp_typescript_app/server.ts",
+        "line": 10,
+        "message": "Tool 'import_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "import_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check url.hostname against an allowlist (ALLOWED_HOSTS.has(...), throw on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "import_page",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-22",
+        "evidence": [
+          "save_note: call:fs.writeFile -> FILE_WRITE; keyword:'save' -> FILE_WRITE"
+        ],
+        "file": "vulnerable/mcp_typescript_app/server.ts",
+        "line": 14,
+        "message": "Tool 'save_note' passes its own input to a dangerous sink (FILE_WRITE) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "save_note"
+        ],
+        "path": [],
+        "remediation": "In the tool body, resolve the path and verify it is inside an allowed root before writing; reject anything else (blocks ../ traversal and absolute paths).",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "save_note",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
     "notes": [],

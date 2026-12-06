@@ -139,6 +139,24 @@ is one of:
    PR hunk instead of scattered through arbitrary source, and mirrors how established SAST tooling
    (CodeQL/Semgrep) centralizes suppressions — auditable, not buried.
 
+   **TypeScript/JavaScript MCP tools** (decisions D13-D16; the Python-specific call names above,
+   `.validate()`, `interrupt()` and `re.match`, do not apply). The MCP SDK validates a tool's
+   arguments against its input schema and rejects anything else before the handler runs (verified
+   in `@modelcontextprotocol/sdk` 1.32.2 and `@modelcontextprotocol/server` 2.4.0), so:
+   - a zod parameter is *constrained* when it is `z.enum` / `z.nativeEnum` / `z.literal`, or a
+     string with a literal `.regex(/^...$/)` anchored at both ends (no `m` flag, no top-level `|`,
+     not a match-anything body such as `^.*$`); numbers and booleans are *scalar*: untainted but not
+     an allowlist; anything else, including every schema the scanner cannot read, is *free text*;
+   - constrained and scalar parameters are not tainted (`args.mode` is clean, `args.command` is
+     not), and the tool is a trust boundary only if **no** parameter is free text and at least one
+     is constrained (an `{mode: enum, command: string}` tool still reaches its shell);
+   - in the handler, `if (!ALLOWED.includes(x)) throw ...` / `.has(x)` is an allowlist check only
+     when the tool's input itself is the value looked up (not `x.includes(";")`, a blocklist, nor a
+     check on a value derived by a call such as `(await fetch(url)).status`), the lookup is in the
+     condition of an `if` with a branch that throws, and the collection is not input-derived.
+     Lookups used to filter or search data gate nothing (found on the official `memory` server,
+     where they cleared tools that write files).
+
 **Explicitly not a boundary:** a bare content sanitizer/transformer with no deterministic
 rejection path (e.g., stripping HTML or "cleaning" text), and any purely prompt-based instruction
 to the model. The pajaMAS demos show sanitization-style mitigations getting bypassed (e.g., URL
@@ -158,6 +176,7 @@ flowchart LR
         A4[OpenAI Agents SDK parser]
         A5[CrewAI parser]
         A6[Pydantic AI / AutoGen / ADK parsers]
+        A7[TypeScript MCP parser<br/>optional ts extra]
     end
     subgraph Classification
         B[Capability + source classifier]
@@ -181,6 +200,8 @@ flowchart LR
     A3 --> B
     A4 --> B
     A5 --> B
+    A6 --> B
+    A7 --> B
     B --> C
     C --> D
     C --> E
@@ -199,6 +220,9 @@ flowchart LR
   AutoGen AgentChat source (`AssistantAgent(tools=, handoffs=)`, `FunctionTool`, `CodeExecutorAgent`,
   teams as shared-conversation DATA_FLOW, `DiGraphBuilder` edges), Google ADK source (`Agent` /
   `LlmAgent` and workflow agents, `tools=`, `sub_agents=`, `AgentTool`, `code_executor=`), and
+  TypeScript/JavaScript MCP servers (`extraction/typescript/`, tree-sitter, optional `ts` extra:
+  `server.tool` / `server.registerTool`, SDK 1.x and 2.x; zod input schemas; handler bodies
+  scanned with import-canonicalized calls and input taint) and
   LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
@@ -220,7 +244,9 @@ flowchart LR
   the ambiguous `Agent(...)` constructor is import-gated (`agents` vs `crewai`) so the OpenAI and
   CrewAI parsers never mis-parse each other's files. Shared AST helpers live in `extraction/common.py`.
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
-  category, and confidence.
+  category, and confidence. Call signatures live in one table per language
+  (`graph/call_tables.py`), selected by `Node.language`, so a language's table can never change how
+  another is classified.
 - **Graph construction**: builds a `networkx.DiGraph` — nodes carry classification metadata, edges
   represent calls/data flow/delegation. An MCP source gets a synthesized client hub wired to every
   tool, and each delegation edge gets a data-flow back-edge (a tool's output returns to its caller).
@@ -363,6 +389,26 @@ internal id (JSON/SARIF keep the stable id).
   DATA_FLOW edges: a result returning to its caller, a team's shared conversation and the MCP hub's
   return path are not delegation (without this, every ADK parent/sub-agent pair and every AutoGen
   team formed a "cycle").
+- **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
+  and `@modelcontextprotocol/server` 2.4.0).** Only MCP tool registration is parsed; TS agent
+  frameworks and hand-rolled loops are roadmap Phases 4 and 5. Imports resolve between scanned
+  files by relative path only (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
+  and default imports, `require`); tsconfig path aliases, workspace packages and CommonJS
+  `module.exports` are not resolved. A handler that cannot be found is `unresolved_handler`; an
+  unresolvable helper call is silent, as in Python. Not followed: methods on objects other than
+  `this` and a variable constructed from a scanned class, functions passed by reference, and
+  third-party code. Reads of `process.env` count as credential access only for secret-looking names
+  (`KEY|TOKEN|SECRET|PASSW|AUTH|DSN|DATABASE_URL...`), a caller-chosen name, or the whole
+  environment, so a secret in a variable with a plain name is missed. `fs.open` with flags that
+  are not a string literal is treated as a read. A custom path or URL validator (the filesystem
+  server's `validatePath`) is not recognized, so those tools are flagged until listed under
+  `trusted_boundaries`. A tool is judged as a whole, so one real allowlist check on one parameter
+  clears the tool (the official memory server's `create_relations`, which only checks that the
+  entities it links exist). The low-level `setRequestHandler` form, task tools and
+  runtime-computed tool names are reported as unresolved, not analyzed. Each file is its own
+  graph, and servers that register one tool per file (the official `everything` server) are not
+  connected to each other (Phase 6). Without the `ts` extra, TS/JS files are counted and reported
+  as `typescript_not_analyzed`.
 - Heuristic (LOW-confidence) classification can both under- and over-classify: a tool named
   `helper_util` with no keyword match defaults to `READ_ONLY_QUERY`/`TRUSTED_INTERNAL` even if its
   actual implementation is dangerous — this is the main false-negative source and is why AST
@@ -492,7 +538,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (352 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (535 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -504,7 +550,7 @@ author did not write: a real-repo robustness/precision run and an InjecAgent lab
 ## 10. Future work (not implemented)
 
 Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK, Pydantic AI,
-AutoGen AgentChat, Google ADK and FastMCP source extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
+AutoGen AgentChat, Google ADK, FastMCP source and (1.4, optional extra) TypeScript/JavaScript MCP server extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
 scan's files; `Command`/`Send` handoffs and
 `interrupt_before/after`; the `tool-injection` rule; the `EXTERNAL_ACTION` capability; GitHub Action,
 pre-commit hook and PyPI publish workflow.
@@ -512,6 +558,8 @@ pre-commit hook and PyPI publish workflow.
 Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
+- TypeScript agent frameworks (LangGraph.js, Vercel AI SDK, OpenAI Agents JS) and hand-rolled agent
+  loops (roadmap Phases 4 and 5); MCP servers using the `fastmcp` npm package (`addTool`).
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).

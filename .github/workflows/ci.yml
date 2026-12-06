@@ -32,6 +32,22 @@ jobs:
       - name: Test (pytest)
         run: pytest -q
 
+  # The default install has no tree-sitter: the suite must pass with TypeScript tests skipped, and
+  # TypeScript files must be reported as skipped, not silently ignored (decision D1).
+  core-without-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install . pytest
+      - run: pytest -q
+      - name: TypeScript files are reported as not analyzed
+        run: |
+          agent-boundary-scan scan fixtures/vulnerable/mcp_typescript_app -f json | grep typescript_not_analyzed
+          ! agent-boundary-scan scan fixtures/vulnerable/mcp_typescript_app --strict
+
   # Runs the published composite Action from this checkout, so action.yml is exercised for real
   # (inputs, exit-code propagation, SARIF output) rather than only simulated locally.
   action-self-test:
@@ -52,6 +68,21 @@ jobs:
         with:
           path: fixtures/safe/human_approval_langgraph.py
           output: safe.sarif
+
+      # The Action installs the `ts` extra, so TypeScript must be analyzed, not skipped.
+      - name: Vulnerable TypeScript server must fail the gate
+        id: vulnerable_ts
+        continue-on-error: true
+        uses: ./
+        with:
+          path: fixtures/vulnerable/mcp_typescript_app
+          output: vulnerable-ts.sarif
+
+      - name: Validated TypeScript server must pass the gate
+        uses: ./
+        with:
+          path: fixtures/safe/mcp_typescript_validated_app
+          output: safe-ts.sarif
 
       - name: Prepare a graph whose tool list cannot be resolved statically
         shell: bash
@@ -82,4 +113,7 @@ jobs:
           test -s vulnerable.sarif && test -s safe.sarif
           python -c "import json; r=json.load(open('vulnerable.sarif'))['runs'][0]['results']; assert r, 'no SARIF results'"
           python -c "import json; r=json.load(open('safe.sarif'))['runs'][0]['results']; assert r == [], r"
+          test "${{ steps.vulnerable_ts.outcome }}" = "failure" || { echo "TypeScript fixture did not fail"; exit 1; }
+          python -c "import json; r=json.load(open('vulnerable-ts.sarif'))['runs'][0]['results']; assert r, 'no TypeScript SARIF results'"
+          python -c "import json; r=json.load(open('safe-ts.sarif'))['runs'][0]['results']; assert r == [], r"
           test "${{ steps.strict.outcome }}" = "failure" || { echo "strict did not fail on a gap"; exit 1; }

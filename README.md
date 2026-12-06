@@ -8,8 +8,9 @@ tool flags SQL injection before the query ever runs.
 
 Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, **Pydantic AI**, **AutoGen**
 (AgentChat), **Google ADK**, and **MCP** (both server manifests and **FastMCP** `@mcp.tool` server
-source, the latter giving HIGH-confidence analysis of the real tool bodies). Python only; imports
-between the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
+source, the latter giving HIGH-confidence analysis of the real tool bodies) and **TypeScript/JavaScript
+MCP servers** (`server.tool` / `server.registerTool`, the optional `[ts]` extra). Imports between
+the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
 > Status: **v1.3.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
@@ -38,7 +39,7 @@ flowchart LR
     subgraph Extraction
         A1[LangGraph parser]
         A2[OpenAI Agents / CrewAI /<br/>Pydantic AI / AutoGen / ADK parsers]
-        A3[FastMCP / MCP manifest parser]
+        A3[FastMCP / TypeScript MCP /<br/>MCP manifest parser]
     end
     B[Capability + source<br/>classification]
     C[networkx graph]
@@ -120,6 +121,7 @@ Requires Python 3.11+.
 
 ```bash
 pip install agent-boundary-scan
+pip install "agent-boundary-scan[ts]"   # also analyze TypeScript/JavaScript MCP servers
 ```
 
 Or from source:
@@ -280,6 +282,13 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   files**, but not calls on other objects (`obj.foo()`) or third-party code. A single-file scan only
   resolves imports within that file's directory; scan the project directory for full coverage.
   Each file is still its own graph (a graph split across files is not merged).
+- **TypeScript/JavaScript is MCP servers only** (`server.tool`, `server.registerTool`, SDK 1.x and
+  2.x); TS agent frameworks and hand-rolled loops are not parsed yet. It needs the `[ts]` extra:
+  without it those files are reported as "not analyzed" (and fail `--strict`). Zod schemas count as
+  a trust boundary only when **every** parameter is constrained (`z.enum`, `z.literal`, an anchored
+  `.regex(/^...$/)`, numbers, booleans); one free `z.string()` keeps the tool open, and a tool that
+  validates its input with its own helper is flagged until you list it under `trusted_boundaries`.
+  Each file is its own graph, so tools registered in separate files are not connected to each other.
 - **MCP-only scans** have no function bodies to inspect, so confidence is capped at MEDIUM/LOW, and
   the co-reachability model assumes all of a manifest's tools are exposed to one agent (can
   over-flag).
@@ -325,7 +334,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
-- **AutoGen / ag2, Google ADK, Pydantic AI** extraction, and cross-framework tracing.
+- **AG2** (the AutoGen fork's 1.x API), TypeScript agent frameworks and hand-rolled agent loops, and
+  cross-framework tracing (see the roadmap).
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
@@ -335,7 +345,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 352 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 535 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```
