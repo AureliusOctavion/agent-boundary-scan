@@ -112,7 +112,7 @@ langgraph's 8 `dynamic_edge` items were lists, 1 a conditional; the other 4 are 
   that defines it.
 - Follow `self.method()` calls within a tool class.
 
-### Phase 2 — Pydantic AI, AutoGen, Google ADK  *(done locally 2026-12-05, released as 1.3.0; CI pending push)*
+### Phase 2 — Pydantic AI, AutoGen, Google ADK  *(done 2026-12-05; CI green on all 7 jobs, commit 2e5fabe; version 1.3.0)*
 
 APIs verified 2026-12-05 against the published wheels (source read, not executed):
 pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, google-adk 2.16.0.
