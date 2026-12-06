@@ -130,7 +130,7 @@ pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, g
   execution, `before_tool_callback` (D5).
 - Import-gated: a matrix test checks no parser picks up another framework's `Agent`.
 
-### Phase 3 — TypeScript / JavaScript MCP servers  *(implemented 2026-12-06, awaiting review and push; D13-D16 signed off during the phase)*
+### Phase 3 — TypeScript / JavaScript MCP servers  *(done 2026-12-06; CI green on all 9 jobs, commit c2d4c9b; D13-D16 signed off during the phase)*
 - tree-sitter optional extra (D1). Discovery: `.ts .tsx .mts .cts .js .jsx .mjs .cjs`; skip
   `node_modules`, `dist`, `.next`, `*.d.ts`, `*.min.js`; tests are `*.test.*`, `*.spec.*`, `__tests__`.
 - `server.tool(...)` and `server.registerTool(...)` with inline or named handlers; the low-level
