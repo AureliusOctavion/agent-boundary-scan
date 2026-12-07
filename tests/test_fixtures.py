@@ -33,6 +33,9 @@ VULNERABLE = {
     "google_adk_agent.py": "confused-deputy",
     "mcp_server_typescript.ts": "confused-deputy",
     "mcp_typescript_app": "tool-injection",  # a directory: registration, schema and body apart
+    # Directories: one server, tools registered in different files (D17).
+    "fastmcp_split_server": "lethal-trifecta",
+    "mcp_typescript_split_server": "lethal-trifecta",
 }
 
 SAFE = [

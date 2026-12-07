@@ -81,6 +81,18 @@ gzip tool, and lookups used for filtering and search cleared the memory server's
 not followed, which hid all of the memory server's writes behind keyword guesses. Scan time: servers
 0.8s -> 1.7s default; the other repos are unchanged within noise.
 
+**Phase 3.5 (MCP tools grouped by server, D17; per-value guards, D18; 2026-12-06), same pins.**
+Against Phase 3, every repo is identical except three. `modelcontextprotocol/servers`: all 51 tools
+are traced to their 4 server objects (`everything` 25 across 25 files, `filesystem` 16, `memory` 9,
+`sequentialthinking` 1); findings 34 -> 35, the new one a lethal trifecta across two files of the
+`everything` server: `get-env` returns the whole environment and `gzip-file-as-resource` fetches a
+model-chosen URL, so injected content can have the model send the environment out (true positive by
+the rule; a demo server). `pydantic-ai` tests: +6 LOW keyword findings on test servers declared as
+`mcp: FastMCP = FastMCP(...)`, which 1.3 did not recognize, and 3 false duplicate-name warnings gone.
+`adk-samples`: +1 (`analyze_document_next_chunk`, CRITICAL/LOW), which 1.3 cleared only because an
+unrelated `in` comparison and a `raise` in a helper existed; it downloads documents and holds cloud
+credentials. Scan times unchanged.
+
 **After roadmap Phase 1 (cross-file resolution, 2026-12-05), same pins:** findings identical in all
 ten runs. Unresolved constructs: langgraph 33 -> 29 (default) and 547 -> 520 (with tests), from
 join and conditional edges now being modelled; openai-agents-python 4 -> 6 and 15 -> 17, the 2 new

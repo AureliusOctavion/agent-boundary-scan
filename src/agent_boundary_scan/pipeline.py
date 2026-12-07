@@ -13,13 +13,16 @@ Input handling (v1):
     so one bad file never aborts a directory scan. A single explicitly-named file is strict: a
     parse error is raised, since the user chose that file deliberately.
 
-Each file is its own graph, but imports resolve across the scan's files of the same language (a
-directory scan's tree, or a single file's own directory), so a tool defined in another file is
-analyzed from its real body. Merging one graph split across files is roadmap Phase 6.
+Each file is its own graph, except MCP tools: every tool registered on one traced server object is
+analyzed in that server's graph, whichever file registers it (D17). Imports resolve across the
+scan's files of the same language (a directory scan's tree, or a single file's own directory), so a
+tool defined in another file is analyzed from its real body. Merging agent graphs split across
+files is roadmap Phase 6.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -28,7 +31,7 @@ from agent_boundary_scan.config import Config
 from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source, typescript
 from agent_boundary_scan.extraction.project import ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
-from agent_boundary_scan.ir import Unresolved
+from agent_boundary_scan.ir import ExtractionResult, Node, Unresolved
 from agent_boundary_scan.rules.boundaries import detect_boundaries
 from agent_boundary_scan.rules.engine import Finding, finding_sort_key, run_rules
 from agent_boundary_scan.rules.taint import enumerate_taint_paths
@@ -66,6 +69,7 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         files = _skip_javascript(files, strict, result)
     project = _project_index(p)
     js_project = _js_project(p) if any(kind == "javascript" for _, kind in files) else None
+    extractions: list[ExtractionResult] = []
     for file_path, kind in files:
         try:
             if kind == "python":
@@ -79,11 +83,12 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
                 raise
             result.notes.append(f"skipped {exc}")  # the message already names the file
             continue
-
         result.files_scanned.append(str(file_path))
         result.unresolved.extend(extraction.unresolved)
+        extractions.append(extraction)
 
-        graph = build_graph(extraction)
+    for unit in _graph_units(extractions, result.unresolved):
+        graph = build_graph(unit)
         boundaries = detect_boundaries(graph, config)
         taint = enumerate_taint_paths(graph, boundaries)
         result.notes.extend(taint.notes)
@@ -95,6 +100,44 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     result.findings.sort(key=finding_sort_key)
     result.suppressed.sort(key=finding_sort_key)
     return result
+
+
+def _graph_units(
+    extractions: list[ExtractionResult], unresolved: list[Unresolved]
+) -> list[ExtractionResult]:
+    """What to analyze as one graph each (D17): every file, minus its MCP tools whose server was
+    traced, then one graph per server holding those tools, wherever they were registered.
+
+    A tool an edge of its own file refers to stays in that file's graph, so no edge is cut. Tool
+    names are node ids, so a server's tools must be unique: the first registration in file and line
+    order is kept and the others are reported, as a duplicate within one file already is.
+    """
+    units: list[ExtractionResult] = []
+    servers: dict[str, list[Node]] = defaultdict(list)
+    for extraction in extractions:
+        wired = {e.source for e in extraction.edges} | {e.target for e in extraction.edges}
+        kept = []
+        for node in extraction.nodes:
+            if node.server is not None and node.id not in wired:
+                servers[node.server].append(node)
+            else:
+                kept.append(node)
+        if kept or extraction.edges:
+            units.append(extraction.model_copy(update={"nodes": kept}))
+    for key in sorted(servers):
+        tools: dict[str, Node] = {}
+        for node in sorted(servers[key], key=lambda n: (n.provenance.file, n.provenance.line or 0)):
+            if node.id in tools:
+                unresolved.append(Unresolved(
+                    kind="duplicate_tool_name",
+                    detail=node.id,
+                    file=node.provenance.file,
+                    line=node.provenance.line,
+                ))
+                continue
+            tools[node.id] = node
+        units.append(ExtractionResult(nodes=list(tools.values())))
+    return units
 
 
 def _skip_javascript(

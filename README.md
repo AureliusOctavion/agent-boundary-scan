@@ -281,14 +281,21 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 - **Interprocedural analysis covers local helpers, `self.` methods and imports between the scanned
   files**, but not calls on other objects (`obj.foo()`) or third-party code. A single-file scan only
   resolves imports within that file's directory; scan the project directory for full coverage.
-  Each file is still its own graph (a graph split across files is not merged).
+  Each file is still its own graph (a graph split across files is not merged), except MCP tools:
+  every tool registered on one server is analyzed together, whichever file registers it.
 - **TypeScript/JavaScript is MCP servers only** (`server.tool`, `server.registerTool`, SDK 1.x and
   2.x); TS agent frameworks and hand-rolled loops are not parsed yet. It needs the `[ts]` extra:
   without it those files are reported as "not analyzed" (and fail `--strict`). Zod schemas count as
   a trust boundary only when **every** parameter is constrained (`z.enum`, `z.literal`, an anchored
   `.regex(/^...$/)`, numbers, booleans); one free `z.string()` keeps the tool open, and a tool that
   validates its input with its own helper is flagged until you list it under `trusted_boundaries`.
-  Each file is its own graph, so tools registered in separate files are not connected to each other.
+- **An allowlist guard clears only the value it checks** (`if (!ALLOWED.has(c)) throw` /
+  `if cmd not in ALLOWED: raise`, before any other use of `c`), so a tool with a second, unchecked
+  parameter that reaches a shell is still reported. Blocklists (`";" in cmd`) and `assert` are not
+  guards.
+- **MCP servers are traced across files** to the object the tools are registered on; a server the
+  scanner cannot trace (stored on another object, passed through a container) is reported as
+  `server_not_traced` and its tools are analyzed per file.
 - **MCP-only scans** have no function bodies to inspect, so confidence is capped at MEDIUM/LOW, and
   the co-reachability model assumes all of a manifest's tools are exposed to one agent (can
   over-flag).
@@ -345,7 +352,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 535 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 598 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

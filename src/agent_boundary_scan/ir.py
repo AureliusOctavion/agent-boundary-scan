@@ -132,16 +132,20 @@ class Node(BaseModel):
     description: str | None = None
     provenance: Provenance
     language: Language = Language.PYTHON
+    # MCP tools from source (D17): where the server object the tool is registered on is created,
+    # "<file>:<line>". Tools with the same key are analyzed as one graph. None when not traced.
+    server: str | None = None
 
     # --- raw extraction evidence (Phase 2) ---
     mcp_annotations: dict[str, bool] = Field(default_factory=dict)
     input_schema: dict[str, Any] | None = None
     output_schema: dict[str, Any] | None = None
     detected_calls: list[CallEvidence] = Field(default_factory=list)
-    # Boundary signals (LangGraph only; MCP nodes have no body to inspect). `has_rejection` = a
-    # raise/assert in the body (a "stop on invalid" path); `has_allowlist_check` = an in/not-in
-    # membership comparison; `is_interrupt_point` = named in compile(interrupt_before/after=[...]),
-    # i.e. a human-in-the-loop pause. Consumed by trust-boundary detection (DESIGN.md §3).
+    # Boundary signals (from a scanned body; manifest tools have none). `has_rejection` = a
+    # raise/assert/throw in the body (a "stop on invalid" path); `has_allowlist_check` = an
+    # allowlist guard on the input (D15, D16: `if x not in ALLOWED: raise`);
+    # `is_interrupt_point` = named in compile(interrupt_before/after=[...]), i.e. a
+    # human-in-the-loop pause. Consumed by trust-boundary detection (DESIGN.md §3).
     has_rejection: bool = False
     has_allowlist_check: bool = False
     is_interrupt_point: bool = False

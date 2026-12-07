@@ -157,6 +157,25 @@ is one of:
      Lookups used to filter or search data gate nothing (found on the official `memory` server,
      where they cleared tools that write files).
 
+   **Allowlist guards, both languages (D15, D16, D18; 1.4).** Python follows the same rule:
+   `if cmd not in ALLOWED: raise` counts only when the input itself is looked up, the comparison
+   is in the condition of an `if` with a branch that raises, and the collection is neither
+   input-derived nor a string (a substring test). Before 1.4, any `in` comparison plus any `raise`
+   anywhere in a tool or its helpers cleared it, so a blocklist (`if ";" in cmd: raise`) hid a
+   CRITICAL shell tool. `assert x in ALLOWED` is not a guard: it is not an `if`, and `python -O`
+   removes it. A guard **clears only the value it checks** (D18): placed directly in a function's
+   body (not nested) before any other use of that parameter, it makes the parameter clean for the
+   rest of that function, whether the function is the tool or a helper that checks its own
+   parameter first (`def fetch_docs(page): if page not in PAGES: raise ...`). TypeScript also
+   cleans one property of an object parameter (`args.c`); Python taint is per name, so a guard on
+   `state["cmd"]` cleans nothing. A check of where a URL points (`new URL(u).hostname`,
+   `urlparse(u).hostname`) cleans `u`; a check of a transformed value (`c.trim()`), of an alias,
+   or in a separate validator (`check(c); run(c)`) is still an allowlist check but cleans nothing.
+   A tool is a boundary through an allowlist only if it has a guard with a rejection **and no
+   tainted input still reaches a dangerous call**, so an unchecked second parameter keeps the tool
+   open. The other validator kinds (`.validate()`, `re.fullmatch` with a rejection) are unchanged
+   and still judge the tool as a whole (§7).
+
 **Explicitly not a boundary:** a bare content sanitizer/transformer with no deterministic
 rejection path (e.g., stripping HTML or "cleaning" text), and any purely prompt-based instruction
 to the model. The pajaMAS demos show sanitization-style mitigations getting bypassed (e.g., URL
@@ -402,13 +421,21 @@ internal id (JSON/SARIF keep the stable id).
   environment, so a secret in a variable with a plain name is missed. `fs.open` with flags that
   are not a string literal is treated as a read. A custom path or URL validator (the filesystem
   server's `validatePath`) is not recognized, so those tools are flagged until listed under
-  `trusted_boundaries`. A tool is judged as a whole, so one real allowlist check on one parameter
-  clears the tool (the official memory server's `create_relations`, which only checks that the
-  entities it links exist). The low-level `setRequestHandler` form, task tools and
-  runtime-computed tool names are reported as unresolved, not analyzed. Each file is its own
-  graph, and servers that register one tool per file (the official `everything` server) are not
-  connected to each other (Phase 6). Without the `ts` extra, TS/JS files are counted and reported
-  as `typescript_not_analyzed`.
+  `trusted_boundaries`. The low-level `setRequestHandler` form, task tools and runtime-computed
+  tool names are reported as unresolved, not analyzed. Without the `ts` extra, TS/JS files are
+  counted and reported as `typescript_not_analyzed`.
+- **MCP servers across files (D17, 1.4).** Tools are grouped by the server object they are
+  registered on, traced back to `new McpServer(...)` / `FastMCP(...)` through variables, imports,
+  factory functions, `this.server` and the parameters of registration functions (up to about five
+  hops). Not traced: servers stored on other objects (`app.server`), passed through containers or
+  callbacks, or registered by a method on another receiver; such tools stay in their file's graph
+  and are reported as `server_not_traced`, as is a registration function called with more than one
+  server. Python `.tool` decorators on an untraced receiver are taken as FastMCP tools only when
+  the name is assigned a `FastMCP(...)` somewhere in the file or is a parameter annotated
+  `FastMCP`. Agent graphs are still one per file (Phase 6).
+- **Guards (D18).** `.validate()`, a regex check with a rejection, and an `in` check on part of a
+  LangGraph state still clear the node as a whole. A host allowlist on a URL is treated as
+  checking the URL for every later use, not only for requests.
 - Heuristic (LOW-confidence) classification can both under- and over-classify: a tool named
   `helper_util` with no keyword match defaults to `READ_ONLY_QUERY`/`TRUSTED_INTERNAL` even if its
   actual implementation is dangerous — this is the main false-negative source and is why AST
@@ -519,8 +546,8 @@ internal id (JSON/SARIF keep the stable id).
   still tied is `ambiguous_import`; a name the target module does not define at all (not even as a
   class or variable, and not via a star import) is `unresolved_import`. Both are reported only when
   they hide a tool or node definition; an unresolvable helper call stays silent, as it always has,
-  and third-party imports are silent. Analysis is still one graph per file: a graph spread across
-  files is roadmap Phase 6.
+  and third-party imports are silent. Analysis is one graph per file, except MCP tools, which are
+  grouped by server (D17); agent graphs spread across files are roadmap Phase 6.
 
 ## 8. Output formats
 
@@ -538,7 +565,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (535 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (598 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with

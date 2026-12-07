@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased (roadmap Phase 3; version 1.4.0 follows Phase 4, decision D6)
+## Unreleased (roadmap Phases 3 and 3.5; version 1.4.0 follows Phase 4, decision D6)
+
+### Changed: MCP tools are grouped by server (D17, Phase 3.5a)
+- Tools registered on one server object are analyzed as one graph, whichever file registers them.
+  The server is traced to `new McpServer(...)` / `FastMCP(...)` through variables, imports,
+  factory functions, `this.server` and registration functions that take it as a parameter (the
+  official `everything` server's layout). On the official servers repo this finds a cross-file
+  lethal trifecta (`get-env` with `gzip-file-as-resource`) that per-file analysis missed.
+- A tool whose server cannot be traced is analyzed in its own file's graph, as before, and
+  reported as the unresolved construct `server_not_traced` (also when one registration function
+  serves several servers). Duplicate tool names are now checked per server, across files.
+- Fixed: Python FastMCP servers split across files (`mcp` created in one file, `@mcp.tool` in
+  another) produced no tools and no warning, and `mcp: FastMCP = FastMCP(...)` (an annotated
+  assignment) was not recognized at all.
+
+### Changed: allowlist guards clear only what they check (D18, Phase 3.5b)
+- Python allowlist checks follow the TypeScript rule (D15, D16): the input itself must be looked
+  up, in the condition of an `if` with a branch that raises, against a collection that is not
+  input-derived. Fixed: any `in` comparison plus any `raise` anywhere in a tool or its helpers
+  cleared it, so `if ";" in cmd: raise` hid a CRITICAL `subprocess.run(cmd, shell=True)` tool.
+  `assert x in ALLOWED` no longer counts (not an `if`; removed by `python -O`).
+- A guard directly in a function's body, before any other use of the value, makes that value clean
+  for the rest of the function (tool or helper). A tool is a boundary through an allowlist only if
+  no tainted input still reaches a dangerous call: a second, unchecked parameter keeps it open.
+- Expect new findings on Python code that 1.3 cleared through an unrelated `in` check (one in the
+  pinned corpus) and on tools that validate in a separate function (`validate(cmd); run(cmd)`);
+  clear a real validator with `trusted_boundaries`.
+
 
 ### Added: TypeScript / JavaScript MCP servers
 APIs verified against `@modelcontextprotocol/sdk` 1.32.2 and `@modelcontextprotocol/server` 2.4.0.

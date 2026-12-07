@@ -10,7 +10,8 @@ Name, config, schema and handler may be inline or constants, including imported 
 be arrows, functions, named or imported functions, `this.method`, or a wrapper call around one.
 
 Tools become IR TOOL nodes with `origin="mcp"`, so they are wired through the same synthetic
-client hub as manifest and FastMCP tools.
+client hub as manifest and FastMCP tools. Each records the server it is registered on
+(server_trace.py, D17); tools of one server are analyzed together, whichever file registers them.
 
 Surfaced as Unresolved, never skipped silently: the low-level `setRequestHandler` form, task tools,
 runtime-computed names, handlers that cannot be found, a registration in a file that does not
@@ -22,6 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_boundary_scan.extraction.typescript.handler import _method, scan_handler
+from agent_boundary_scan.extraction.typescript.server_trace import server_keys
 from agent_boundary_scan.extraction.typescript.source import (
     FUNCTION_TYPES,
     JsModule,
@@ -67,7 +69,7 @@ def parse_javascript_source(path: str | Path, project: JsProject | None = None) 
     module = project.module(p)
 
     gated = any(source.startswith(_SDK_PREFIX) for source in module.sources)
-    seen: set[str] = set()
+    seen: set[tuple[str | None, str]] = set()  # (server, name): one name per server
     for node in walk(module.root):
         if node.type != "call_expression":
             continue
@@ -205,7 +207,7 @@ def _register(
     module: JsModule,
     call,
     result: ExtractionResult,
-    seen: set[str],
+    seen: set[tuple[str | None, str]],
     *,
     config_style: bool,
 ) -> None:
@@ -218,10 +220,19 @@ def _register(
     if name is None:
         result.unresolved.append(_gap("dynamic_tool_name", call, p))
         return
-    if name in seen:
+    keys = server_keys(module, call.child_by_field_name("function").child_by_field_name("object"))
+    server = next(iter(keys)) if len(keys) == 1 else None
+    if (server, name) in seen:
         result.unresolved.append(_gap("duplicate_tool_name", call, p, name))
         return
-    seen.add(name)
+    seen.add((server, name))
+    if server is None:
+        detail = (
+            f"{name}: registered on {len(keys)} different servers"
+            if keys
+            else f"{name}: the server object it is registered on could not be traced"
+        )
+        result.unresolved.append(_gap("server_not_traced", call, p, detail))
 
     if config_style:
         description, annotations, schema, takes_input = _from_config(module, args[1], result, call)
@@ -260,6 +271,7 @@ def _register(
             description=description,
             provenance=Provenance(origin="mcp", file=file, line=line),
             language=Language.JAVASCRIPT,
+            server=server,
             mcp_annotations=annotations,
             detected_calls=calls,
             has_rejection=has_rejection,

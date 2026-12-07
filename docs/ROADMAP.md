@@ -26,7 +26,7 @@ once they ship; this file tracks the plan and its status.
 | D15 | Which `.includes()` / `.has()` is an allowlist check | Only when the tool input is the value looked up (`ALLOWED.includes(x)`), not `x.includes(";")`. Python's `in` check is unchanged. |
 | D16 | Shape of a TS allowlist guard (refines D15, from corpus testing) | The lookup must be in the condition of an `if` with a branch that throws. Data filtering and searches no longer clear a tool. |
 | D17 | MCP tools are grouped by server (approved 2026-12-05) | Tools registered on the same server object share one graph and one client hub, across files and in both languages. The server is traced from where it is created through calls and imports; a tool whose server cannot be traced stays in its file's graph and is reported (`server_not_traced`). No package-level guessing. Lands before 1.4.0. |
-| D18 | A guard clears only the value it checks (approved 2026-12-05) | A top-level `if <input not in allowlist>: reject` before any other use marks that value clean. A tool is a boundary only if it has such a guard and no tainted input still reaches a dangerous call. Same rule for Python and TypeScript. Lands before 1.4.0. |
+| D18 | A guard clears only the value it checks (approved 2026-12-05; Python parity with D15/D16 approved 2026-12-06) | A top-level `if <input not in allowlist>: reject` before any other use marks that value clean, in the function where it appears (the tool, or a helper checking its own parameter first). A tool is a boundary through an allowlist only if it has such a guard and no tainted input still reaches a dangerous call. Same rule for Python and TypeScript; Python allowlist checks follow D15/D16 first. Lands before 1.4.0. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -140,8 +140,7 @@ pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, g
 - Handler input taint (destructured params, template literals); `throw` = rejection;
   `.includes()` / `.has()` = allowlist; zod per D4.
 
-### Phase 3.5 — MCP server grouping and per-value guards (D17, D18; before 1.4.0)
-Design for review. No code until approved.
+### Phase 3.5 — MCP server grouping and per-value guards (D17, D18; before 1.4.0)  *(design approved 2026-12-06; implemented 2026-12-06, awaiting review and push)*
 
 **Graph units.** Today the unit of analysis is the file. This phase adds a second unit, the MCP
 server: every tool registered on one server object, wherever it is registered. Phase 6 adds the
@@ -160,6 +159,10 @@ here; nothing below presumes how Phase 6 merges them.
   finding is reported twice. Graph construction, rules and reports are unchanged.
 - A tool whose server cannot be traced stays in its file's graph and adds a `server_not_traced`
   unresolved entry.
+- Node ids are tool names, so two files registering the same name on one server would collide in
+  the shared graph. The duplicate check moves from per file to per server: the first registration
+  (in sorted file order, so the result is deterministic) is kept, and the rest are reported as
+  `duplicate_tool_name`, as within one file today.
 - Pre-existing gap this closes (found while designing, 2026-12-05): a Python FastMCP server split
   across files (`mcp` created in `server.py`, `@mcp.tool` in `tools.py`) produces no tools, no
   findings and no unresolved entry today, because the tool file has no `FastMCP(...)` of its own.
@@ -176,6 +179,12 @@ here; nothing below presumes how Phase 6 merges them.
   CRITICAL (reproduced 2026-12-05). D18 needs the Python check brought to D15/D16 parity first: the
   input is the value looked up, the comparison gates a `raise` in an `if`, and the collection is
   not input-derived.
+- Guards inside a separate validator (`validate(cmd); run(cmd)`) stop clearing the tool, because
+  the scanner cannot tell which value the validator checked or whether its rejection always runs.
+  Such tools start being reported; a real validator is cleared with `trusted_boundaries`, which
+  stays auditable (D8). Refined during implementation: a helper that checks its own parameter
+  first and then uses it (`fetchDocs(page)` in the validated TypeScript fixture) is the same
+  top-level guard one function down, so the parameter is clean inside that helper.
 - The boundary condition in `rules/boundaries.py` becomes: guard with rejection AND no tainted
   dangerous call. One change, both languages.
 - Fixtures: guarded and unguarded parameters side by side; fully guarded; guard after use; nested
@@ -183,6 +192,21 @@ here; nothing below presumes how Phase 6 merges them.
 
 **Gates:** the standard gates, plus a corpus before/after with every new finding triaged, and the
 golden snapshot diff reviewed line by line (Python output will change in 3.5b; that is intended).
+
+**Notes (2026-12-06).**
+- Corpus (8 pinned repos, default and with tests), against Phase 3: every repo identical except
+  `servers` (+1, the cross-file lethal trifecta `get-env` + `gzip-file-as-resource`; all 51 tools
+  traced to their 4 servers, none `server_not_traced`), `pydantic-ai` tests (+6 LOW findings on
+  test servers declared `mcp: FastMCP = FastMCP(...)`, previously not recognized; 3 false
+  `duplicate_tool_name` gone) and `adk-samples` (+1: a tool cleared in 1.3 by an unrelated `in`
+  check and a `raise` in a helper, now reported). No crashes; scan times unchanged.
+- Defects found while building: tool-name duplicates were checked per file, not per server
+  (same name on two test servers in one file); a `raise` inside a function defined directly in
+  an `if` branch counted as rejecting, and the same walk bug let an assignment or `return` inside a
+  nested function be taken as the server. Fixed with regression tests.
+- D13's "every parameter constrained" now overlaps with D18 (a free parameter that reaches a sink
+  keeps the tool open either way); kept as signed off and pinned by a test. Open question for
+  review: relax D13 so that a free parameter reaching no dangerous call does not keep the tool open.
 
 ### Phase 4 — TypeScript agent frameworks
 - LangGraph.js (chained `addNode` / `addEdge`, `createReactAgent`, `tool()`, interrupts).

@@ -28,6 +28,7 @@ from agent_boundary_scan.extraction.common import (
     _scan_body,
     module_symbols,
 )
+from agent_boundary_scan.extraction.server_trace import ServerTracer
 from agent_boundary_scan.ir import (
     ExtractionResult,
     Node,
@@ -43,28 +44,35 @@ def parse_fastmcp_source(path: str | Path | PyModule) -> ExtractionResult:
     p, tree = module.path, module.tree
 
     server_vars = _find_server_vars(tree)
-    if not server_vars:
-        return ExtractionResult()
-
-    funcdefs = module_symbols(module)
+    funcdefs = None
+    tracer = ServerTracer()
     result = ExtractionResult()
-    seen: set[str] = set()
+    seen: set[tuple[str | None, str]] = set()  # (server, name): one name per server
 
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        meta = _tool_decorator(node, server_vars)
+        meta = _tool_decorator(node)
         if meta is None:
             continue
-        name, description = meta
+        receiver, name, description = meta
+        keys = tracer.keys(module, receiver, node)
+        local = isinstance(receiver, ast.Name) and receiver.id in server_vars
+        if not (keys or local or _typed_as_server(receiver, node, tracer, module)):
+            continue  # `@agent.tool` and other `.tool` decorators that are not FastMCP
 
-        if name in seen:
+        server = next(iter(keys)) if len(keys) == 1 else None
+        if (server, name) in seen:
             result.unresolved.append(
                 Unresolved(kind="duplicate_tool_name", detail=name, file=str(p), line=node.lineno)
             )
             continue
-        seen.add(name)
+        seen.add((server, name))
+        if server is None:
+            result.unresolved.append(_untraced(name, keys, p, node.lineno))
 
+        if funcdefs is None:
+            funcdefs = module_symbols(module)
         detected, has_rejection, has_allowlist = _scan_body(
             node, funcdefs, gaps=result.unresolved, file=str(p)
         )
@@ -75,6 +83,7 @@ def parse_fastmcp_source(path: str | Path | PyModule) -> ExtractionResult:
                 name=name,
                 description=description,
                 provenance=Provenance(origin="mcp", file=str(p), line=node.lineno),
+                server=server,
                 detected_calls=detected,
                 has_rejection=has_rejection,
                 has_allowlist_check=has_allowlist,
@@ -100,19 +109,42 @@ def _find_server_vars(tree: ast.AST) -> set[str]:
 
 
 def _tool_decorator(
-    funcdef: ast.FunctionDef | ast.AsyncFunctionDef, server_vars: set[str]
-) -> tuple[str, str | None] | None:
-    """If the function is decorated as a FastMCP tool, return (name, description); else None."""
+    funcdef: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[ast.expr, str, str | None] | None:
+    """(receiver, name, description) of a `@<receiver>.tool` / `@<receiver>.tool(...)` decorator."""
     for decorator in funcdef.decorator_list:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         if not (isinstance(target, ast.Attribute) and target.attr == "tool"):
             continue
-        if not (isinstance(target.value, ast.Name) and target.value.id in server_vars):
+        if not isinstance(target.value, (ast.Name, ast.Attribute)):
             continue
         name = _decorator_str_kw(decorator, "name") or funcdef.name
         description = _decorator_str_kw(decorator, "description") or ast.get_docstring(funcdef)
-        return name, description
+        return target.value, name, description
     return None
+
+
+def _typed_as_server(receiver: ast.expr, funcdef, tracer: ServerTracer, module) -> bool:
+    """A parameter annotated `FastMCP` (`def register(mcp: FastMCP)`) whose callers are unseen."""
+    if not isinstance(receiver, ast.Name):
+        return False
+    for scope in tracer.enclosing(module, funcdef):
+        if isinstance(scope, ast.Lambda):
+            continue
+        args = scope.args
+        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+            if arg.arg == receiver.id:
+                return arg.annotation is not None and _last_name(arg.annotation) == "FastMCP"
+    return False
+
+
+def _untraced(name: str, keys: frozenset[str], path: Path, line: int) -> Unresolved:
+    detail = (
+        f"{name}: registered on {len(keys)} different servers"
+        if keys
+        else f"{name}: the server object it is registered on could not be traced"
+    )
+    return Unresolved(kind="server_not_traced", detail=detail, file=str(path), line=line)
 
 
 def _decorator_str_kw(decorator: ast.expr, key: str) -> str | None:

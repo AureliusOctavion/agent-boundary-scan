@@ -535,6 +535,10 @@ class JsProject:
         self._files = {f.resolve(): f for f in files}
         self._modules: dict[Path, JsModule | None] = {}
 
+    @property
+    def files(self) -> list[Path]:
+        return sorted(self._files.values())
+
     def module(self, path: Path) -> JsModule:
         """Parse a file once. Raises ValueError if it cannot be read or is implausibly large."""
         key = path.resolve()

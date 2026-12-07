@@ -410,15 +410,64 @@ _FREE = "{ c: z.string() }"
     'if (!ALLOWED.includes(c)) throw new Error("no"); execSync(c);',
     'if (!allowed.has(c)) { throw new Error("no"); } execSync(c);',
     'if (allowed.has(c)) { execSync(c); } else { throw new Error("no"); }',
-    'const u = new URL(c); if (!HOSTS.has(u.hostname)) throw new Error("no"); execSync(c);',
-    'if (!HOSTS.has(c.trim().toLowerCase())) throw new Error("no"); execSync(c);',
     'if (c.length > 3 || !allowed.has(c)) throw new Error("no"); execSync(c);',
-    'check(c); execSync(c);',
+    'run(c);',  # the helper checks its own parameter first (D18)
 ])
 def test_a_lookup_that_gates_a_throw_is_a_boundary(tmp_path, body):
+    pre = ('function run(v) { if (!ALLOWED.includes(v)) throw new Error("no"); execSync(v); }\n')
+    node = _tool(tmp_path, _shell_tool(_FREE, f"async ({{ c }}) => {{ {body} }}", pre))
+    assert node.has_allowlist_check and node.injectable == []
+    assert _is_boundary(node)
+
+
+@pytest.mark.parametrize("body", [
+    # A check of the input that does not check the value the shell runs (D18):
+    'const u = new URL(c); if (!HOSTS.has(u.hostname)) throw new Error("no"); execSync(c);',
+    'if (!HOSTS.has(c.trim().toLowerCase())) throw new Error("no"); execSync(c);',
+    'check(c); execSync(c);',  # a separate validator: which value, and does it always run?
+    'execSync(c); if (!ALLOWED.has(c)) throw new Error("no");',  # after the use
+    'if (x) { if (!ALLOWED.has(c)) throw new Error("no"); } execSync(c);',  # nested
+])
+def test_an_allowlist_check_clears_only_the_value_it_checks(tmp_path, body):
     pre = 'function check(v) { if (!ALLOWED.includes(v)) throw new Error("no"); }\n'
     node = _tool(tmp_path, _shell_tool(_FREE, f"async ({{ c }}) => {{ {body} }}", pre))
-    assert _is_boundary(node)
+    assert node.has_allowlist_check
+    assert node.injectable == [Capability.CODE_EXEC]
+    assert not _is_boundary(node)
+
+
+def test_guarded_and_unguarded_parameters_side_by_side(tmp_path):
+    handler = ('async ({ c, d }) => { if (!ALLOWED.has(c)) throw new Error("no"); '
+               "execSync(c); execSync(d); }")
+    node = _tool(tmp_path, _shell_tool("{ c: z.string(), d: z.string() }", handler))
+    assert node.injectable == [Capability.CODE_EXEC] and not _is_boundary(node)
+    fully = handler.replace("execSync(d);", "")
+    assert _is_boundary(_tool(tmp_path, _shell_tool("{ c: z.string(), d: z.string() }", fully)))
+
+
+@pytest.mark.parametrize("handler", [
+    'async (args) => { if (!ALLOWED.has(args.c)) throw new Error("no"); execSync(args.c); }',
+    'async ({ c: cmd }) => { if (!ALLOWED.has(cmd)) throw new Error("no"); execSync(cmd); }',
+    'async ({ c }) => { if (!HOSTS.has(new URL(c).hostname)) throw new Error("no"); '
+    "await fetch(c); }",
+])
+def test_guard_forms_that_clean_the_value(tmp_path, handler):
+    node = _tool(tmp_path, _shell_tool(_FREE, handler))
+    assert node.injectable == [] and _is_boundary(node)
+
+
+def test_a_guarded_value_reassigned_from_input_is_tainted_again(tmp_path):
+    handler = ('async ({ c, d }) => { if (!ALLOWED.has(c)) throw new Error("no"); '
+               "c = d; execSync(c); }")
+    node = _tool(tmp_path, _shell_tool("{ c: z.string(), d: z.string() }", handler))
+    assert node.injectable == [Capability.CODE_EXEC] and not _is_boundary(node)
+
+
+def test_guarding_one_property_leaves_the_object_tainted(tmp_path):
+    handler = ('async (args) => { if (!ALLOWED.has(args.c)) throw new Error("no"); '
+               "execSync(args.d); }")
+    node = _tool(tmp_path, _shell_tool("{ c: z.string(), d: z.string() }", handler))
+    assert node.injectable == [Capability.CODE_EXEC] and not _is_boundary(node)
 
 
 @pytest.mark.parametrize("body", [
@@ -436,6 +485,16 @@ def test_a_lookup_that_gates_a_throw_is_a_boundary(tmp_path, body):
 ])
 def test_other_membership_tests_are_not(tmp_path, body):
     node = _tool(tmp_path, _shell_tool(_FREE, f"async ({{ c }}) => {{ {body} }}"))
+    assert not node.has_allowlist_check  # D15/D16: none of these is a check of the input
+    assert not _is_boundary(node)
+
+
+def test_d13_one_free_parameter_keeps_the_tool_open_even_unused(tmp_path):
+    # D13 as signed off: a free string anywhere in the schema means the schema is not an allowlist,
+    # even when that string reaches no dangerous call (relaxing this under D18 is an open question).
+    handler = 'async ({ mode, note }) => { execSync("systemctl " + mode); log(note); }'
+    node = _tool(tmp_path, _shell_tool('{ mode: z.enum(["status"]), note: z.string() }', handler))
+    assert node.injectable == [] and not node.has_allowlist_check
     assert not _is_boundary(node)
 
 

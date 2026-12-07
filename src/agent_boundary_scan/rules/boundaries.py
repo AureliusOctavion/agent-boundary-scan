@@ -10,9 +10,12 @@ kinds are recognized, in priority order:
 For (3), validation operations split by whether they reject on their own:
   - SELF-REJECTING (raise intrinsically on invalid input): pydantic .model_validate*/.parse_*,
     jsonschema.validate, a generic .validate(). These count as a boundary by themselves.
-  - CHECK-ONLY (return a truthy/None result you must act on): re.fullmatch / re.match, and in/not-in
-    allowlist comparisons. These count ONLY when the body also has a rejection path (raise/assert),
-    since a check whose result is ignored gates nothing.
+  - CHECK-ONLY (return a truthy/None result you must act on): re.fullmatch / re.match. These count
+    ONLY when the body also has a rejection path (raise/assert), since a check whose result is
+    ignored gates nothing.
+  - ALLOWLIST GUARDS (`if x not in ALLOWED: raise`, recognized by the extractors, D15/D16): count
+    only if no tainted input still reaches one of the tool's dangerous calls (D18), because a guard
+    clears only the value it checks.
 
 Deliberately NOT boundaries: sanitizers (re.sub, .strip, .replace, bleach) that transform without
 rejecting, and any LLM "please check this" call (prompt-based, non-deterministic — Rule 4's target).
@@ -113,7 +116,10 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             reason=f"deterministic validator: {check_only} + rejection path",
         )
 
-    if node.has_allowlist_check and node.has_rejection:
+    # D18: a guard clears only what it checks. If the tool's own input still reaches a dangerous
+    # call (an unguarded parameter, or one checked only in a helper or after use), the tool is not
+    # a boundary, whatever else it validates.
+    if node.has_allowlist_check and node.has_rejection and not node.injectable:
         return BoundaryInfo(
             node_id=node.id,
             kind="deterministic_validator",

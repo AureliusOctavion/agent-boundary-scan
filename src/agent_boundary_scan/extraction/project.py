@@ -76,6 +76,22 @@ class ProjectIndex:
         self._symbols[path] = sym
         return sym
 
+    @property
+    def files(self) -> list[Path]:
+        return sorted(self._files)
+
+    def import_target(self, sym: Symbols, name: str) -> tuple[Path, str] | None:
+        """(project file, name in it) that a `from m import name` binding refers to."""
+        if name not in sym.imports:
+            return None
+        module, level, original, _ = sym.imports[name]
+        path = self._lookup(module, sym.path, level)[0]
+        return None if path is None else (path, original)
+
+    def alias_module(self, sym: Symbols, alias: str) -> Path | None:
+        """The project file an imported module alias (`import pkg.server as s`) refers to."""
+        return self._module_for_alias(sym, alias)
+
     # ----------------------------------------------------------------- name resolution
 
     def resolve_name(

@@ -49,11 +49,16 @@ from agent_boundary_scan.extraction.typescript.zod import Param
 from agent_boundary_scan.ir import CallEvidence, Unresolved
 
 Taint = dict[str, frozenset[str]]
+# D18 guards of one function: (parameter names checked before use, {object parameter: checked
+# properties}).
+Guards = tuple[frozenset[str], dict[str, frozenset[str]]]
 _NOTHING: frozenset[str] = frozenset()
+_NO_GUARDS: Guards = (frozenset(), {})
 # Calls whose result can no longer carry injected text.
 _SANITIZERS = frozenset({"Number", "parseInt", "parseFloat", "Boolean", "encodeURIComponent",
                          "shell-quote.quote"})
 _ALLOWLIST_METHODS = frozenset({"includes", "has"})
+_URL_PARTS = frozenset({"hostname", "host", "origin"})
 _CALLS = ("call_expression", "new_expression")
 # Calls whose result is still "the input" for an allowlist check: they only reshape the value.
 _CONVERSIONS = frozenset({
@@ -73,6 +78,16 @@ class _Scan:
         self.direct = direct  # strict tracking (the input itself), for allowlist checks
         self.states: dict[tuple, Taint] = {}
         self.functions: dict[tuple, tuple[JsModule, object]] = {}
+        self._guards: dict[tuple, Guards] = {}
+
+    def guards(self, key: tuple) -> Guards:
+        """D18 guards of a function, for the taint that reaches calls; the strict tracking ignores
+        them, so a guard is still seen as a check of the input."""
+        if self.direct:
+            return _NO_GUARDS
+        if key not in self._guards:
+            self._guards[key] = _guards(*self.functions[key])
+        return self._guards[key]
 
     def key(self, module: JsModule, function) -> tuple:
         key = (module.path, function.start_byte, function.end_byte)
@@ -97,7 +112,7 @@ def scan_handler(
     scan, strict = _Scan(), _Scan(direct=True)
     for tracking in (scan, strict):
         root = tracking.key(module, function)
-        tracking.states[root] = _seed(function, takes_input, params)
+        tracking.states[root] = _seed(function, takes_input, params, tracking.guards(root))
         _propagate_calls(tracking, root)
 
     calls: list[CallEvidence] = []
@@ -159,7 +174,7 @@ def _add(taint: Taint, name: str, clean: frozenset[str] = _NOTHING) -> bool:
     return True
 
 
-def _seed(function, takes_input: bool, params: dict[str, Param] | None) -> Taint:
+def _seed(function, takes_input: bool, params: dict[str, Param] | None, guards: Guards) -> Taint:
     taint: Taint = {}
     declared = parameters(function)
     if not takes_input or not declared:
@@ -167,18 +182,27 @@ def _seed(function, takes_input: bool, params: dict[str, Param] | None) -> Taint
     safe = frozenset(k for k, v in (params or {}).items() if v is not Param.FREE)
     if params is not None and len(safe) == len(params):
         return taint  # every argument is constrained or scalar (the SDK drops unknown keys)
-    _bind(taint, declared[0], safe)
+    _bind(taint, declared[0], safe, guards)
     return taint
 
 
-def _bind(taint: Taint, pattern, clean: frozenset[str]) -> bool:
-    """Bind the input object (whose `clean` properties are safe) to a parameter pattern."""
+def _bind(taint: Taint, pattern, clean: frozenset[str], guards: Guards = None) -> bool:
+    """Bind the input object (whose `clean` properties are safe) to a parameter pattern.
+
+    `guards` (D18): names checked by an allowlist guard before use are not bound, and properties
+    checked on an object parameter (`args.c`) are clean.
+    """
+    skip, props = guards or _NO_GUARDS
     if pattern.type == "identifier":
-        return _add(taint, text(pattern), clean)
+        name = text(pattern)
+        if name in skip:
+            return False
+        return _add(taint, name, clean | props.get(name, _NOTHING))
     changed = False
     if pattern.type != "object_pattern":
         for name in pattern_names(pattern):
-            changed |= _add(taint, name)
+            if name not in skip:
+                changed |= _add(taint, name)
         return changed
     for child in pattern.named_children:
         if child.type == "object_assignment_pattern":
@@ -192,7 +216,8 @@ def _bind(taint: Taint, pattern, clean: frozenset[str]) -> bool:
         if key in clean:
             continue
         for name in names:
-            changed |= _add(taint, name)
+            if name not in skip:
+                changed |= _add(taint, name)
     return changed
 
 
@@ -346,12 +371,13 @@ def _propagate_calls(scan: _Scan, root: tuple) -> None:
                 continue
             follow = scan.key(*target)
             known = scan.states.setdefault(follow, {})
-            if _pass_arguments(module, node, taint, target[1], known, scan.direct):
+            guards = scan.guards(follow)
+            if _pass_arguments(module, node, taint, target[1], known, scan.direct, guards):
                 queue.append(follow)
 
 
 def _pass_arguments(
-    module: JsModule, call, taint: Taint, target, known: Taint, direct: bool
+    module: JsModule, call, taint: Taint, target, known: Taint, direct: bool, guards: Guards
 ) -> bool:
     declared = parameters(target)
     changed = False
@@ -366,7 +392,8 @@ def _pass_arguments(
             receivers = [p for p in declared if p.type == "rest_pattern"]
         source = _alias(arg, taint)
         for param in receivers:
-            changed |= _bind(known, param, taint[source] if source is not None else _NOTHING)
+            clean = taint[source] if source is not None else _NOTHING
+            changed |= _bind(known, param, clean, guards)
     return changed
 
 
@@ -474,6 +501,60 @@ def _guards_rejection(module: JsModule, statement, taint: Taint) -> bool:
         node.type == "call_expression" and _is_allowlist_check(module, node, taint)
         for node in walk(condition)
     )
+
+
+def _guards(module: JsModule, function) -> Guards:
+    """D18: what an allowlist guard directly in this function's body checks before any other use
+    of it: a parameter (`if (!ALLOWED.has(page)) throw`, also destructured) or a property of an
+    object parameter (`args.c`). A host check on where a URL points (`new URL(url).hostname`)
+    counts as checking `url`. A guard elsewhere (nested, after a use, in a separate validator
+    function) checks nothing for the taint that reaches this function's calls."""
+    body = function.child_by_field_name("body")
+    declared = parameters(function)
+    if body is None or body.type != "statement_block" or not declared:
+        return _NO_GUARDS
+    names = {name for pattern in declared for name in pattern_names(pattern)}
+    objects = {text(p) for p in declared if p.type == "identifier"}
+    direct: Taint = {}
+    for pattern in declared:
+        _bind(direct, pattern, _NOTHING)
+    _propagate_local(module, function, direct, direct=True)
+    used: set[str] = set()
+    skip: set[str] = set()
+    props: dict[str, set[str]] = {}
+    for statement in body.named_children:
+        if statement.type == "if_statement" and _guards_rejection(module, statement, direct):
+            for call in walk(statement.child_by_field_name("condition")):
+                if call.type != "call_expression" or not _is_allowlist_check(module, call, direct):
+                    continue
+                found = _checked(unwrap(arguments(call)[0]), names, objects)
+                if found is None or found[0] in used:
+                    continue
+                name, prop = found
+                if prop is None:
+                    skip.add(name)
+                else:
+                    props.setdefault(name, set()).add(prop)
+        used |= {text(n) for n in walk(statement) if n.type == "identifier"}
+    return frozenset(skip), {k: frozenset(v) for k, v in props.items()}
+
+
+def _checked(value, names: set[str], objects: set[str]) -> tuple[str, str | None] | None:
+    """(parameter, property or None) a looked-up value is exactly."""
+    if value.type == "identifier" and text(value) in names:
+        return text(value), None
+    if value.type != "member_expression":
+        return None
+    obj = unwrap(value.child_by_field_name("object"))
+    prop = text(value.child_by_field_name("property"))
+    if obj.type == "identifier" and text(obj) in objects:
+        return text(obj), prop
+    if prop in _URL_PARTS and obj.type == "new_expression":
+        constructor = obj.child_by_field_name("constructor")
+        args = arguments(obj)
+        if constructor is not None and text(constructor) == "URL" and len(args) == 1:
+            return _checked(unwrap(args[0]), names, objects)
+    return None
 
 
 def _throws(branch) -> bool:

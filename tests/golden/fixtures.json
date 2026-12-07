@@ -693,6 +693,121 @@
     "truncated": false,
     "unresolved": []
   },
+  "vulnerable/fastmcp_split_server/__init__.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/fastmcp_split_server/admin.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CREDENTIAL_ACCESS",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "read_api_key: call:os.getenv -> CREDENTIAL_ACCESS; keyword:'key' -> CREDENTIAL_ACCESS; keyword:'read' -> FILE_READ"
+        ],
+        "file": "vulnerable/fastmcp_split_server/admin.py",
+        "line": 8,
+        "message": "Untrusted data (from: mcp_client) can reach privileged sink 'read_api_key' (CREDENTIAL_ACCESS, FILE_READ) with no trust boundary in between. Example path: mcp_client -> read_api_key.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "read_api_key"
+        ],
+        "remediation": "Put a trust boundary in front of 'read_api_key': remove it from agents that read untrusted content, and never return secrets into the model context; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "read_api_key",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/fastmcp_split_server/server.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/fastmcp_split_server/web.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "fetch_page: call:httpx.get -> NETWORK_EGRESS; call:httpx.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/fastmcp_split_server/web.py",
+        "line": 7,
+        "message": "Untrusted data (from: mcp_client) can reach privileged sink 'fetch_page' (NETWORK_EGRESS) with no trust boundary in between. Example path: mcp_client -> fetch_page.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "fetch_page"
+        ],
+        "remediation": "Put a trust boundary in front of 'fetch_page': validate the destination against an allowlist with a check that rejects (not cleans), and block private and metadata address ranges; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_page: call:httpx.get -> NETWORK_EGRESS; call:httpx.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/fastmcp_split_server/web.py",
+        "line": 7,
+        "message": "Tool 'fetch_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "vulnerable/google_adk_agent.py": {
     "findings": [
       {
@@ -1228,6 +1343,135 @@
     "notes": [],
     "truncated": false,
     "unresolved": []
+  },
+  "vulnerable/mcp_typescript_split_server/server.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/mcp_typescript_split_server/tools/fetch.ts": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "NETWORK_EGRESS",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "fetch_url: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/mcp_typescript_split_server/tools/fetch.ts",
+        "line": 5,
+        "message": "Untrusted data (from: mcp_client) can reach privileged sink 'fetch_url' (NETWORK_EGRESS) with no trust boundary in between. Example path: mcp_client -> fetch_url.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "fetch_url"
+        ],
+        "remediation": "Put a trust boundary in front of 'fetch_url': validate the destination against an allowlist and throw on anything else (z.enum, or ALLOWED_HOSTS.has(url.hostname) with a throw), and block private and metadata address ranges. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "fetch_url",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_url: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/mcp_typescript_split_server/tools/fetch.ts",
+        "line": 5,
+        "message": "Tool 'fetch_url' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_url"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check url.hostname against an allowlist (ALLOWED_HOSTS.has(...), throw on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_url",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": [
+      {
+        "detail": "fetch_url: the server object it is registered on could not be traced",
+        "file": "vulnerable/mcp_typescript_split_server/tools/fetch.ts",
+        "kind": "server_not_traced",
+        "line": 5
+      }
+    ]
+  },
+  "vulnerable/mcp_typescript_split_server/tools/index.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/mcp_typescript_split_server/tools/token.ts": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CREDENTIAL_ACCESS",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "mcp_client: synthetic: MCP client hub (all tools co-reachable)",
+          "get_token: call:process.env -> CREDENTIAL_ACCESS; keyword:'token' -> CREDENTIAL_ACCESS"
+        ],
+        "file": "vulnerable/mcp_typescript_split_server/tools/token.ts",
+        "line": 4,
+        "message": "Untrusted data (from: mcp_client) can reach privileged sink 'get_token' (CREDENTIAL_ACCESS) with no trust boundary in between. Example path: mcp_client -> get_token.",
+        "nodes_involved": [],
+        "path": [
+          "__mcp_client__",
+          "get_token"
+        ],
+        "remediation": "Put a trust boundary in front of 'get_token': remove it from agents that read untrusted content, and never return secrets into the model context. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "get_token",
+        "source_id": "__mcp_client__",
+        "sources": [
+          "__mcp_client__"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": [
+      {
+        "detail": "get_token: the server object it is registered on could not be traced",
+        "file": "vulnerable/mcp_typescript_split_server/tools/token.ts",
+        "kind": "server_not_traced",
+        "line": 4
+      }
+    ]
   },
   "vulnerable/openai_agents_handoff.py": {
     "findings": [

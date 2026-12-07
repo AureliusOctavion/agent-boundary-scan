@@ -556,6 +556,7 @@ def _params_receiving_taint(
 def _param_tainted_calls(
     root: ast.FunctionDef | ast.AsyncFunctionDef,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None,
+    clean: set[str] | None = None,
 ) -> set[int]:
     """Ids of Call nodes reached by `root`'s own parameters, following local helpers.
 
@@ -564,10 +565,13 @@ def _param_tainted_calls(
     tainted too, and the helper's calls are analyzed the same way, to fixpoint. Without this, a
     tool that hands its argument to `_exec(cmd)` which runs a shell looked like a hardcoded command.
     Tainted parameter sets only grow and are finite, so this terminates.
+
+    `clean`: root parameters checked against an allowlist before any use (D18); not tainted. A
+    helper's own guards (`_guarded_params`) likewise keep the parameters they check clean there.
     """
     # Not `funcdefs or {}`: an empty Symbols is falsy but still resolves imports.
     funcdefs = {} if funcdefs is None else funcdefs
-    seeds: dict[int, set[str]] = {id(root): _param_names(root)}
+    seeds: dict[int, set[str]] = {id(root): _param_names(root) - (clean or set())}
     queue = [root]
     tainted_calls: set[int] = set()
     while queue:
@@ -583,11 +587,164 @@ def _param_tainted_calls(
             if target is None:
                 continue
             received = _params_receiving_taint(node, target, names, bound)
+            received -= _guarded_params(target)
             known = seeds.setdefault(id(target), set())
             if not received <= known:
                 known |= received
                 queue.append(target)
     return tainted_calls
+
+
+# Calls whose result is still "the input" for an allowlist check: they only reshape the value
+# (the Python counterpart of the TypeScript `_CONVERSIONS`, D15).
+_CONVERSIONS = frozenset({
+    "str", "urlparse", "urlsplit", "urllib.parse.urlparse", "urllib.parse.urlsplit", "unquote",
+    "urllib.parse.unquote", "Path", "pathlib.Path", "os.path.basename", "os.path.normpath",
+    "os.path.abspath", "os.path.realpath", "os.path.join", "os.path.dirname", "os.path.splitext",
+})
+# `urlparse(url).hostname in ALLOWED_HOSTS` checks where the request goes: it validates `url` for
+# network egress, the canonical SSRF allowlist.
+_URL_PARSERS = frozenset({"urlparse", "urlsplit", "urllib.parse.urlparse", "urllib.parse.urlsplit"})
+_URL_PARTS = frozenset({"hostname", "netloc"})
+
+
+def _is_direct(expr: ast.expr, names: set[str]) -> bool:
+    """Is `expr` the input itself (D15): a name in `names`, a part of one, a method on one or a
+    conversion of one? Results of other calls (`requests.get(url).status_code`) are not."""
+    if isinstance(expr, ast.Name):
+        return expr.id in names
+    if isinstance(expr, (ast.Attribute, ast.Subscript)):
+        return _is_direct(expr.value, names)
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Attribute) and _is_direct(expr.func.value, names):
+            return True  # `url.lower()`, `cmd.strip()`
+        if _dotted_name(expr.func) in _CONVERSIONS and expr.args:
+            return _is_direct(expr.args[0], names)
+    return False
+
+
+def _direct_names(funcdef: _FuncDef, initial: set[str]) -> set[str]:
+    """Names in `funcdef` that hold the input itself: the seeds and names assigned from them
+    through `_is_direct` expressions only (strict tracking, used for allowlist checks)."""
+    names = set(initial)
+    assigns = [n for n in ast.walk(funcdef) if isinstance(n, ast.Assign)]
+    changed = bool(names)
+    while changed:
+        changed = False
+        for assign in assigns:
+            if not _is_direct(assign.value, names):
+                continue
+            for target in assign.targets:
+                if isinstance(target, ast.Name) and target.id not in names:
+                    names.add(target.id)
+                    changed = True
+    return names
+
+
+def _direct_flow(root: _FuncDef, funcdefs) -> dict[int, set[str]]:
+    """Strict input names per function: the root's parameters, followed into the helpers that
+    receive one of them as an argument (so a guard factored into a helper is still seen)."""
+    funcdefs = {} if funcdefs is None else funcdefs
+    seeds: dict[int, set[str]] = {id(root): _param_names(root)}
+    out: dict[int, set[str]] = {}
+    queue = [root]
+    while queue:
+        current = queue.pop()
+        names = _direct_names(current, seeds[id(current)])
+        out[id(current)] = names
+        if not names:
+            continue
+        for node in ast.walk(current):
+            if not isinstance(node, ast.Call):
+                continue
+            target, bound = _resolve_call(funcdefs, _dotted_name(node.func), current)
+            if target is None:
+                continue
+            a = target.args
+            positional = [p.arg for p in (*a.posonlyargs, *a.args)][1 if bound else 0:]
+            received = {
+                positional[i] for i, arg in enumerate(node.args)
+                if i < len(positional) and not isinstance(arg, ast.Starred)
+                and _is_direct(arg, names)
+            }
+            received |= {
+                k.arg for k in node.keywords if k.arg is not None and _is_direct(k.value, names)
+            }
+            received &= _param_names(target)
+            known = seeds.setdefault(id(target), set())
+            if not received <= known:
+                known |= received
+                queue.append(target)
+    return out
+
+
+def _allowlist_lookups(test: ast.expr, direct: set[str]) -> list[ast.expr]:
+    """The values `test` looks up in an allowlist: `x in ALLOWED` / `x not in ALLOWED` where x is
+    the input itself and the collection is not input-derived nor a string (a substring test)."""
+    out = []
+    for node in ast.walk(test):
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1
+                and isinstance(node.ops[0], (ast.In, ast.NotIn))):
+            continue
+        collection = node.comparators[0]
+        if isinstance(collection, (ast.Constant, ast.JoinedStr)):
+            continue
+        if _is_direct(node.left, direct) and not _refs_tainted(collection, direct):
+            out.append(node.left)
+    return out
+
+
+def _guards_rejection(statement: ast.If, direct: set[str]) -> bool:
+    """D16: an allowlist lookup of the input in the condition of an `if` with a branch that
+    raises (not a raise inside a function defined there)."""
+    raises = any(
+        isinstance(n, ast.Raise) for branch in (statement.body, statement.orelse)
+        for n in _own_walk(branch)
+    )
+    return raises and bool(_allowlist_lookups(statement.test, direct))
+
+
+def _guarded_params(funcdef: _FuncDef) -> frozenset[str]:
+    """Parameters made clean by a guard (D18): an allowlist guard directly in the body (not
+    nested), before any other use of the parameter, on the parameter itself
+    (`if cmd not in ALLOWED: raise`) or on where its URL points (`urlparse(url).hostname`)."""
+    params = _param_names(funcdef)
+    used: set[str] = set()
+    cleaned: set[str] = set()
+    for statement in funcdef.body:
+        if isinstance(statement, ast.If) and _guards_rejection(statement, params):
+            for value in _allowlist_lookups(statement.test, params):
+                name = _guarded_name(value)
+                if name in params and name not in used:
+                    cleaned.add(name)
+        used |= {n.id for n in ast.walk(statement) if isinstance(n, ast.Name)}
+    return frozenset(cleaned)
+
+
+def _guarded_name(value: ast.expr) -> str | None:
+    if isinstance(value, ast.Name):
+        return value.id
+    if (
+        isinstance(value, ast.Attribute) and value.attr in _URL_PARTS
+        and isinstance(value.value, ast.Call) and _dotted_name(value.value.func) in _URL_PARSERS
+        and len(value.value.args) == 1 and isinstance(value.value.args[0], ast.Name)
+    ):
+        return value.value.args[0].id
+    return None
+
+
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_walk(body: list[ast.stmt]):
+    """Nodes of a statement list, not entering functions or classes defined there (their code does
+    not run where they are defined)."""
+    stack = [node for node in body if not isinstance(node, _SCOPES)]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(child for child in ast.iter_child_nodes(node)
+                     if not isinstance(child, _SCOPES))
 
 
 def _scan_body(
@@ -606,15 +763,24 @@ def _scan_body(
     not followed, since the receiver's type cannot be resolved statically (documented limitation).
 
     A missing funcdef (unresolved/imported action) yields empty/False signals. `has_rejection` marks
-    a raise/assert; `has_allowlist_check` marks an in/not-in membership comparison — either found in
-    the node OR in a helper it calls (so a validator factored into a helper is still detected).
+    a raise/assert anywhere in the node or a helper it calls. `has_allowlist_check` marks an
+    allowlist guard (D15, D16, the same rule as TypeScript): `if <input> not in ALLOWED: raise`,
+    where the input itself is the value looked up (not `";" in cmd`, a blocklist, nor a value
+    derived by a call such as `requests.get(url).status_code`), the comparison is in the condition
+    of an `if` with a branch that raises, and the collection is not input-derived. A guard on a
+    whole parameter, directly in the tool body and before any other use of it, also makes that
+    parameter clean (D18), so only the unchecked inputs reach the tool's calls as taint; the same
+    holds in a helper for the parameters it checks first. A check in a separate validator
+    (`validate(cmd); run(cmd)`) is an allowlist check but cleans nothing.
     """
     if funcdef is None:
         return [], False, False
 
     # Which calls (in the tool's body or in local helpers it passes its input to) are reached by
-    # the tool's own parameters.
-    tainted_call_ids = _param_tainted_calls(funcdef, funcdefs)
+    # the tool's own parameters, and which names in each function are the input itself.
+    cleaned = _guarded_params(funcdef)
+    tainted_call_ids = _param_tainted_calls(funcdef, funcdefs, cleaned)
+    direct_names = _direct_flow(funcdef, funcdefs)
 
     calls: list[CallEvidence] = []
     has_rejection = False
@@ -627,6 +793,7 @@ def _scan_body(
         if id(current) in visited:
             continue
         visited.add(id(current))
+        direct = direct_names.get(id(current), set())
         for node in ast.walk(current):
             if isinstance(node, ast.Call):
                 qualified = _dotted_name(node.func)
@@ -647,9 +814,7 @@ def _scan_body(
                     worklist.append(target)
             elif isinstance(node, (ast.Raise, ast.Assert)):
                 has_rejection = True
-            elif isinstance(node, ast.Compare) and any(
-                isinstance(op, (ast.In, ast.NotIn)) for op in node.ops
-            ):
+            elif isinstance(node, ast.If) and direct and _guards_rejection(node, direct):
                 has_allowlist_check = True
 
     if gaps is not None and any(id(f) not in visited for f in worklist):
