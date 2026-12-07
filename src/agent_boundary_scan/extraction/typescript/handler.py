@@ -150,6 +150,9 @@ def scan_handler(
                     calls.append(environment)
 
     if any(key not in visited for key in worklist):
+        # A guard cannot make the tool a boundary (D18): an unchecked input may reach a dangerous
+        # call in a helper that was not read. (A schema that constrains every input still does.)
+        has_allowlist = False
         gaps.append(
             Unresolved(
                 kind="analysis_limit",

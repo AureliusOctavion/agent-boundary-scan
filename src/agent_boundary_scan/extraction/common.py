@@ -817,9 +817,13 @@ def _scan_body(
             elif isinstance(node, ast.If) and direct and _guards_rejection(node, direct):
                 has_allowlist_check = True
 
-    if gaps is not None and any(id(f) not in visited for f in worklist):
-        # The helper-function budget ran out with helpers still unread: say so rather than let a
-        # capability hidden in an unread helper read as "not present".
+    truncated = any(id(f) not in visited for f in worklist)
+    if truncated:
+        # The helper-function budget ran out with helpers still unread. A guard cannot make the
+        # node a boundary (D18): an unchecked input may reach a dangerous call in an unread helper.
+        has_allowlist_check = False
+    if gaps is not None and truncated:
+        # Say so rather than let a capability hidden in an unread helper read as "not present".
         gaps.append(
             Unresolved(
                 kind="analysis_limit",

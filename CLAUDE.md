@@ -3474,7 +3474,7 @@ _Fill in as the codebase takes shape:_
   (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
   `--fail-on` (default HIGH) and `--min-confidence` (default LOW), 2 usage/scan error. Directory scans skip test code unless
   `--include-tests`.
-- **Test:** `pytest -q` (598 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+- **Test:** `pytest -q` (608 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
   unreferenced fixture). `tests/test_golden.py` snapshots every fixture's full output; after an
   intended change run `UPDATE_GOLDEN=1 pytest tests/test_golden.py` and review the JSON diff. Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
   `python benchmark/injecagent_bench.py`.

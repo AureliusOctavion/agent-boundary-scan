@@ -133,3 +133,21 @@ def test_a_langgraph_validator_node_is_still_a_boundary(tmp_path):
     function = module.tree.body[1]
     _, rejection, allowlist = _scan_body(function, module_symbols(module))
     assert rejection and allowlist
+
+
+@pytest.mark.parametrize("length,boundary", [(5, True), (150, False)])
+def test_a_truncated_helper_scan_stops_a_guard_from_clearing_the_tool(tmp_path, length, boundary):
+    # D18: `cmd` is guarded and `note` goes down a helper chain. Read in full, the chain ends in a
+    # log and the tool is a boundary; past the helper budget the end is unread, so it is not.
+    chain = "".join(f"def f{i}(x):\n    f{i + 1}(x)\n\n\n" for i in range(length))
+    chain += f"def f{length}(x):\n    print(x)\n"
+    body = 'if cmd not in ALLOWED:\n    raise ValueError("no")\nsubprocess.run(cmd, shell=True)\n' \
+        "f0(note)"
+    lines = "\n".join("    " + line for line in body.splitlines())
+    source = f'{_HEAD}\n{chain}\n\n@mcp.tool()\ndef t(cmd: str, note: str) -> str:\n{lines}\n'
+    path = tmp_path / "s.py"
+    path.write_text(source, encoding="utf-8")
+    result = parse_python_source(path)
+    graph = build_graph(result)
+    assert ("analysis_limit" in {u.kind for u in result.unresolved}) is not boundary
+    assert ("t" in detect_boundaries(graph, Config())) is boundary

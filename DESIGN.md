@@ -148,8 +148,12 @@ is one of:
      not a match-anything body such as `^.*$`); numbers and booleans are *scalar*: untainted but not
      an allowlist; anything else, including every schema the scanner cannot read, is *free text*;
    - constrained and scalar parameters are not tainted (`args.mode` is clean, `args.command` is
-     not), and the tool is a trust boundary only if **no** parameter is free text and at least one
-     is constrained (an `{mode: enum, command: string}` tool still reaches its shell);
+     not); a constrained parameter acts as a guard on that parameter. With no free-text parameter and
+     at least one constrained, the schema alone makes the tool a trust boundary. With free-text
+     parameters as well, the tool is a boundary only if the handler was scanned in full (resolved,
+     within the helper budget) and none of them reaches a dangerous call (D13 relaxed under D18:
+     `{mode: enum, note: string}` that only logs `note` is a boundary, while
+     `{mode: enum, command: string}` that runs `command` still reaches its shell);
    - in the handler, `if (!ALLOWED.includes(x)) throw ...` / `.has(x)` is an allowlist check only
      when the tool's input itself is the value looked up (not `x.includes(";")`, a blocklist, nor a
      check on a value derived by a call such as `(await fetch(url)).status`), the lookup is in the
@@ -173,7 +177,8 @@ is one of:
    or in a separate validator (`check(c); run(c)`) is still an allowlist check but cleans nothing.
    A tool is a boundary through an allowlist only if it has a guard with a rejection **and no
    tainted input still reaches a dangerous call**, so an unchecked second parameter keeps the tool
-   open. The other validator kinds (`.validate()`, `re.fullmatch` with a rejection) are unchanged
+   open. If the helper budget runs out (`analysis_limit`), no guard counts: an unchecked input may
+   reach a dangerous call in a helper that was not read. The other validator kinds (`.validate()`, `re.fullmatch` with a rejection) are unchanged
    and still judge the tool as a whole (§7).
 
 **Explicitly not a boundary:** a bare content sanitizer/transformer with no deterministic
@@ -527,7 +532,8 @@ internal id (JSON/SARIF keep the stable id).
   (positional, keyword, `*args`/`**kwargs`) is tainted, to fixpoint, so `run(cmd)` calling
   `_exec(cmd)` which runs a shell is a command injection (up to 1.2 helpers were not
   taint-analyzed, so this looked like a hardcoded command and was dropped). Following more than 100
-  helpers from one function stops and is reported as an `analysis_limit` unresolved construct.
+  helpers from one function stops and is reported as an `analysis_limit` unresolved construct;
+  an allowlist guard in such a function no longer makes it a boundary (D18).
   Calls resolve through `self.`/`cls.` to the enclosing class's methods (static methods without the
   instance argument), and through imports to the scan's other files (below). Remaining gap: calls on
   other receivers (`obj.foo()`, type unknown) and into third-party code are not followed, so danger
@@ -565,7 +571,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (598 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (608 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with

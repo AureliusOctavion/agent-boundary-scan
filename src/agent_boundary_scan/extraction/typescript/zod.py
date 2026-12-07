@@ -120,12 +120,18 @@ def classify_schema(module: JsModule, node, depth: int = 0) -> Param:
 
 
 def constrains_every_input(params: dict[str, Param] | None) -> bool:
-    """D13: the schema makes the tool a trust boundary only if no parameter is free text and at
-    least one is an actual allowlist."""
+    """No parameter is free text and at least one is an actual allowlist: the schema alone makes
+    the tool a trust boundary (D13), whatever the handler does."""
     if not params:
         return False
     values = params.values()
     return Param.FREE not in values and Param.CONSTRAINED in values
+
+
+def constrains_some_input(params: dict[str, Param] | None) -> bool:
+    """At least one parameter is an allowlist. With free parameters as well, the tool is a boundary
+    only if none of them reaches a dangerous call (D13 relaxed under D18)."""
+    return bool(params) and Param.CONSTRAINED in params.values()
 
 
 def _combine(members: list[Param]) -> Param:

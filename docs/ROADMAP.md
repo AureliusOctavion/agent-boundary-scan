@@ -21,7 +21,7 @@ once they ship; this file tracks the plan and its status.
 | D10 | Framework approval gates | Pydantic AI `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen `CodeExecutorAgent(approval_func=...)` and ADK `FunctionTool(require_confirmation=True)` count as human-in-the-loop boundaries (`is_interrupt_point`), like LangGraph `interrupt_before`: trusted as declared; cleared findings stay visible only via override audit if overridden, and fix advice already ranks approval last. |
 | D11 | Sandboxed code executors | Docker / container / ADK `BuiltInCodeExecutor` / Vertex / GKE executors are still CODE_EXEC (model-chosen code runs; sandboxes have escapes and network access). The evidence names the executor so a reviewer can see it is sandboxed. |
 | D12 | AG2 | AG2 1.x (the fork with a new `ag2` package) is future work, not Phase 2. Phase 2 covers Microsoft AutoGen AgentChat. |
-| D13 | When a zod input schema makes a tool a boundary (refines D4) | A constrained parameter is not tainted. The tool is a trust boundary only if every parameter is constrained, a number or a boolean, and at least one is constrained. One free string keeps the tool open. |
+| D13 | When a zod input schema makes a tool a boundary (refines D4; relaxed under D18, approved 2026-12-06) | A constrained parameter is not tainted. The tool is a trust boundary if every parameter is constrained, a number or a boolean, and at least one is constrained. With free strings as well, it is one only if the handler was scanned in full and no free string reaches a dangerous call (originally: one free string kept the tool open). |
 | D14 | Which `.regex()` constrains (refines D4) | Only a literal regex anchored `^...$`, without the `m` flag; match-anything bodies and top-level alternation do not count. |
 | D15 | Which `.includes()` / `.has()` is an allowlist check | Only when the tool input is the value looked up (`ALLOWED.includes(x)`), not `x.includes(";")`. Python's `in` check is unchanged. |
 | D16 | Shape of a TS allowlist guard (refines D15, from corpus testing) | The lookup must be in the condition of an `if` with a branch that throws. Data filtering and searches no longer clear a tool. |
@@ -205,8 +205,12 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   an `if` branch counted as rejecting, and the same walk bug let an assignment or `return` inside a
   nested function be taken as the server. Fixed with regression tests.
 - D13's "every parameter constrained" now overlaps with D18 (a free parameter that reaches a sink
-  keeps the tool open either way); kept as signed off and pinned by a test. Open question for
-  review: relax D13 so that a free parameter reaching no dangerous call does not keep the tool open.
+  keeps the tool open either way). Relaxed after review (2026-12-06): a free parameter that reaches
+  no dangerous call no longer keeps the tool open, provided the handler was resolved and scanned
+  within the helper budget. Corpus unchanged by the relaxation. The helper-guard refinement was
+  kept after review.
+- Fixed the same blind spot in D18, both languages (approved 2026-12-07): once the helper budget
+  runs out, an allowlist guard no longer makes the tool a boundary. Corpus unchanged.
 
 ### Phase 4 — TypeScript agent frameworks
 - LangGraph.js (chained `addNode` / `addEdge`, `createReactAgent`, `tool()`, interrupts).

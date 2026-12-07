@@ -27,6 +27,12 @@
 - Expect new findings on Python code that 1.3 cleared through an unrelated `in` check (one in the
   pinned corpus) and on tools that validate in a separate function (`validate(cmd); run(cmd)`);
   clear a real validator with `trusted_boundaries`.
+- D13 relaxed under D18: a TypeScript tool with at least one constrained zod parameter is a
+  boundary when its free-text parameters reach no dangerous call, provided the handler was
+  resolved and scanned in full. Before, one free string kept it open whatever it did.
+- Fixed, both languages: when the 100-helper budget ran out, an allowlist guard still made the
+  tool a boundary, though an unchecked input could reach a dangerous call in an unread helper.
+  A guard no longer counts once the scan is truncated (`analysis_limit` is reported as before).
 
 
 ### Added: TypeScript / JavaScript MCP servers

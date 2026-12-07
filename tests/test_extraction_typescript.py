@@ -489,13 +489,56 @@ def test_other_membership_tests_are_not(tmp_path, body):
     assert not _is_boundary(node)
 
 
-def test_d13_one_free_parameter_keeps_the_tool_open_even_unused(tmp_path):
-    # D13 as signed off: a free string anywhere in the schema means the schema is not an allowlist,
-    # even when that string reaches no dangerous call (relaxing this under D18 is an open question).
+_MIXED = '{ mode: z.enum(["status"]), note: z.string() }'
+
+
+def test_d13_a_free_parameter_that_reaches_no_dangerous_call_leaves_the_tool_a_boundary(tmp_path):
+    # D13 relaxed under D18: the enum is a guard on `mode`; `note` goes nowhere dangerous.
     handler = 'async ({ mode, note }) => { execSync("systemctl " + mode); log(note); }'
-    node = _tool(tmp_path, _shell_tool('{ mode: z.enum(["status"]), note: z.string() }', handler))
-    assert node.injectable == [] and not node.has_allowlist_check
+    node = _tool(tmp_path, _shell_tool(_MIXED, handler))
+    assert node.injectable == [] and node.has_allowlist_check
+    assert _is_boundary(node)
+
+
+@pytest.mark.parametrize("handler", [
+    'async ({ mode, note }) => { execSync("systemctl " + mode + note); }',
+    'async ({ mode, note }) => { run(note); }',  # reaches the sink through a helper
+])
+def test_d13_a_free_parameter_that_reaches_a_dangerous_call_keeps_the_tool_open(tmp_path, handler):
+    pre = "function run(x) { execSync(x); }\n"
+    node = _tool(tmp_path, _shell_tool(_MIXED, handler, pre))
+    assert node.injectable == [Capability.CODE_EXEC]
     assert not _is_boundary(node)
+
+
+def test_d13_needs_at_least_one_allowlisted_parameter(tmp_path):
+    handler = 'async ({ n, note }) => { execSync("uptime"); log(note); }'
+    node = _tool(tmp_path, _shell_tool("{ n: z.number(), note: z.string() }", handler))
+    assert not node.has_allowlist_check and not _is_boundary(node)
+
+
+def test_d13_an_unresolved_handler_keeps_a_tool_with_free_parameters_open(tmp_path):
+    source = _HEAD + 'import { handle } from "some-package";\n' \
+        f'server.registerTool("t", {{ inputSchema: {_MIXED} }}, handle);\n'
+    result = _extract(tmp_path, source)
+    node = _tools(result)["t"]
+    assert "unresolved_handler" in _kinds(result)
+    assert not node.has_allowlist_check and not _is_boundary(node)
+
+
+def test_d13_an_unresolved_handler_with_no_free_parameters_is_still_a_boundary(tmp_path):
+    source = _HEAD + 'import { handle } from "some-package";\n' \
+        'server.registerTool("t", { inputSchema: { mode: z.enum(["a"]) } }, handle);\n'
+    assert _is_boundary(_tools(_extract(tmp_path, source))["t"])
+
+
+def test_d13_a_truncated_handler_scan_keeps_a_tool_with_free_parameters_open(tmp_path):
+    # The free parameter might reach a dangerous call past the helper budget.
+    chain = "".join(f"function f{i}(x) {{ f{i + 1}(x); }}\n" for i in range(150))
+    result = _extract(tmp_path, _shell_tool(_MIXED, "async ({ mode, note }) => f0(note)", chain))
+    node = _tools(result)["t"]
+    assert "analysis_limit" in _kinds(result)
+    assert not node.has_allowlist_check and not _is_boundary(node)
 
 
 @pytest.mark.parametrize("call", ["ajv.validate(s, c)", "form.model_validate(c)",
@@ -534,6 +577,20 @@ def test_deeply_nested_expression_does_not_overflow(tmp_path):
     expr = " + ".join(["c"] * 5000)
     node = _tool(tmp_path, _shell_tool(_FREE, f"async ({{ c }}) => execSync({expr})"))
     assert node.injectable == [Capability.CODE_EXEC]
+
+
+@pytest.mark.parametrize("length,boundary", [(5, True), (150, False)])
+def test_a_truncated_handler_scan_stops_a_guard_from_clearing_the_tool(tmp_path, length, boundary):
+    # D18: `c` is guarded and `d` goes down a helper chain. Read in full, the chain ends in a log
+    # and the tool is a boundary; past the helper budget the end is unread, so it is not.
+    chain = "".join(f"function f{i}(x) {{ f{i + 1}(x); }}\n" for i in range(length))
+    chain += f"function f{length}(x) {{ log(x); }}\n"
+    handler = 'async ({ c, d }) => { if (!ALLOWED.includes(c)) throw new Error("no"); ' \
+        "execSync(c); f0(d); }"
+    result = _extract(tmp_path, _shell_tool("{ c: z.string(), d: z.string() }", handler, chain))
+    node = _tools(result)["t"]
+    assert ("analysis_limit" in _kinds(result)) is not boundary
+    assert _is_boundary(node) is boundary
 
 
 def test_helper_budget_is_reported(tmp_path):

@@ -37,7 +37,11 @@ from agent_boundary_scan.extraction.typescript.source import (
     unwrap,
     walk,
 )
-from agent_boundary_scan.extraction.typescript.zod import constrains_every_input, schema_params
+from agent_boundary_scan.extraction.typescript.zod import (
+    constrains_every_input,
+    constrains_some_input,
+    schema_params,
+)
 from agent_boundary_scan.ir import (
     ExtractionResult,
     Language,
@@ -244,11 +248,13 @@ def _register(
 
     owner, handler = _handler(module, args[-1])
     calls, has_rejection, has_allowlist = [], False, False
+    complete = False  # every function the handler reaches was scanned
     file, line = str(p), line_of(call)
     if handler is None:
         detail = f"{name}: {text(args[-1])[:80]}"
         result.unresolved.append(_gap("unresolved_handler", call, p, detail))
     else:
+        before = len(result.unresolved)
         calls, has_rejection, has_allowlist = scan_handler(
             owner,
             handler,
@@ -257,10 +263,17 @@ def _register(
             gaps=result.unresolved,
             name=name,
         )
+        complete = not any(g.kind == "analysis_limit" for g in result.unresolved[before:])
         if owner.path.resolve() != p.resolve():
             file, line = str(owner.path), line_of(handler)
-    if takes_input and constrains_every_input(params):
-        # D13: the SDK validates arguments against the schema and rejects before the handler runs.
+    # D13: the SDK validates arguments against the schema and rejects before the handler runs, so a
+    # constrained parameter is a guard on that parameter. A schema with no free text makes the tool
+    # a boundary by itself. With free parameters too, it is one only if the handler was scanned in
+    # full and none of them reaches a dangerous call (relaxed under D18; the boundary rule checks
+    # `injectable`).
+    if takes_input and (
+        constrains_every_input(params) or (complete and constrains_some_input(params))
+    ):
         has_allowlist = has_rejection = True
 
     result.nodes.append(
