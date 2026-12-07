@@ -140,7 +140,7 @@ pydantic-ai-slim 2.79.0, autogen-agentchat / autogen-core / autogen-ext 0.7.5, g
 - Handler input taint (destructured params, template literals); `throw` = rejection;
   `.includes()` / `.has()` = allowlist; zod per D4.
 
-### Phase 3.5 — MCP server grouping and per-value guards (D17, D18; before 1.4.0)  *(design approved 2026-12-06; implemented 2026-12-06, awaiting review and push)*
+### Phase 3.5 — MCP server grouping and per-value guards (D17, D18; before 1.4.0)  *(done 2026-12-06; CI green on all 9 jobs, commit 075b6dc; D17 and D18 signed off, Python parity approved)*
 
 **Graph units.** Today the unit of analysis is the file. This phase adds a second unit, the MCP
 server: every tool registered on one server object, wherever it is registered. Phase 6 adds the
