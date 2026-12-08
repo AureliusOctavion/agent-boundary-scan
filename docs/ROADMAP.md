@@ -242,7 +242,7 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   gain it too. Corpus: `vercel/ai-chatbot` tool bodies now read; 2 `unresolved_import` in `vercel/ai`
   examples (a Nuxt alias defined in a generated config; one factory now reached).
 - **4b.2 local factories and providers made in code** *(D23/D24 approved 2026-12-08; done
-  2026-12-08)*. AI SDK and LangGraph.js. Corpus: 33 gaps gone in `vercel/ai`, all 4 in
+  2026-12-08; CI green on all 9 jobs, commit eaf8b38)*. AI SDK and LangGraph.js. Corpus: 33 gaps gone in `vercel/ai`, all 4 in
   `vercel/ai-chatbot`, 6 node factories in langgraphjs; 8 new findings, 6 of them LOW from tool-name keywords alone.
   Open, logged for later: **Python parity** (no corpus case today), and the keyword heuristic
   firing on tool names such as `requestSuggestions` (`request` -> network egress).
