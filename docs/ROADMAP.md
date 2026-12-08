@@ -217,7 +217,7 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   runs out, an allowlist guard no longer makes the tool a boundary. Corpus unchanged.
 
 ### Phase 4 — TypeScript agent frameworks  *(design approved 2026-12-07: D19-D22; split into 4a/4b/4c with a review stop after each, then 1.4.0)*
-- **4a LangGraph.js / LangChain JS + Python D22 middleware** *(implemented 2026-12-07, awaiting review and push)*.
+- **4a LangGraph.js / LangChain JS + Python D22 middleware** *(done 2026-12-07; CI green on all 9 jobs, commit cce8cbe)*.
   Notes: D19 refined during build: approval set per agent (middleware) clears a shared tool only
   if every agent in the file using it approves it. A `when:` approval is reported as the unresolved
   kind `conditional_approval` (whether a human is asked cannot be known statically). LangChain's
