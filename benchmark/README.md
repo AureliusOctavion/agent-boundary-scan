@@ -98,6 +98,27 @@ MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
 plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
 names only, because every tool is imported through the `@/` alias.
 
+**Phase 4c (OpenAI Agents JS, D25-D27, 2026-12-08): two new pins**, `openai/openai-agents-js`
+(the SDK and its examples) and `openai/openai-realtime-agents` (a Next.js voice-agent app).
+- `openai-agents-js`: 810 files, 7 findings. Five are computer-use agents (the screen the tool
+  reads can steer its own clicks and typing, D25), one is hosted file search feeding the code
+  interpreter, one a LOW lethal-trifecta. 36 unresolved: 23 `external_toolset` (MCP servers),
+  7 `conditional_approval` (`needsApproval` functions), 5 `dynamic_tool_list`, 1 alias to a
+  build output (`dist/`) that is not in the source tree.
+- `openai-realtime-agents`: 35 files, 6 findings, 0 unresolved. Two HIGH/HIGH tool-injection
+  (model text sent in a `fetch` body to the app's own API: true by the rule, low real risk) and
+  four HIGH/LOW confused-deputy from tool-name keywords only.
+- `openai-agents-python`: 0 -> 1 finding (the computer-use example, D25), 6 -> 20 unresolved
+  (14 `mcp_servers` now reported as `external_toolset`, D27). With tests: 1 -> 4 findings (all
+  computer use), plus 9 `conditional_approval` and 2 `dynamic_handoff`. D26 (agent guardrails no
+  longer clear paths) changed no corpus finding.
+- `crewAI` tests: one finding LOW -> MEDIUM confidence (a test's own `WebSearchTool` class now
+  matches the D25 table). `pydantic-ai` tests: generic `FunctionToolset[T](...)` constructors now
+  recognized; the same `external_toolset` gaps point at their definitions (10 -> 12), and one
+  `dynamic_tool_list` is no longer seen because a variable rebound in another test function keeps
+  only its first binding (pre-existing gap, now on the roadmap).
+- Every other repo identical; scan times unchanged; InjecAgent unchanged (44% / 76%).
+
 **D23/D24 (local factories, providers made in code, 2026-12-08), same pins.** Python repos and
 `servers` identical. `vercel/ai-chatbot`: its 4 factory tools are read (4 `dynamic_tool_ref` ->
 0 unresolved); 1 -> 4 findings, the 3 new ones HIGH/LOW confused-deputy from tool-name keywords

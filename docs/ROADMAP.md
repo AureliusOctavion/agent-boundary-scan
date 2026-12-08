@@ -33,6 +33,9 @@ once they ship; this file tracks the plan and its status.
 | D22 | Python parity for approvals (approved 2026-12-07) | LangChain `HumanInTheLoopMiddleware(interrupt_on=...)` (4a) and OpenAI Agents `needs_approval=True` (4c) count under D19. Python `interrupt_on` has no `when`; `True` or a config counts, `False` does not. |
 | D23 | Following local factories (approved 2026-12-08) | A tool, tool list or graph node given as a call to a function of the scanned code (`createDocument({session})`, `getTools()`, `makeNode(1)`) is read through what the function returns: an arrow's expression body or each direct `return`, nested factories followed up to 8 levels. One tool / node needs exactly one returned definition (else reported); a tool list is the union of every return (`[...]`, an object's values, `Object.values(obj)`), computed parts still reported. Arguments are not substituted. Applies only where nothing was found before, so a wrapper call keeps scanning the function passed to it. AI SDK and LangGraph.js; Python parity logged for later (no corpus evidence). |
 | D24 | Providers created in code (approved 2026-12-08) | `const anthropic = createAnthropic(...)` makes `anthropic.tools.x(...)` that package's provider tool: its `execute` is scanned, with no schema credit. Fixes a 4b gap (reported as `dynamic_tool_ref`). |
+| D25 | OpenAI built-in tools (approved 2026-12-08) | Classified by tool class in both languages: web search and file search are untrusted sources only (the query goes to OpenAI; file search returns retrieved documents); code interpreter, a local or hosted shell and the sandbox `shell()` are code execution (D11: sandboxes count); apply-patch and the sandbox `filesystem()` are file writes; computer use is code execution and an untrusted source (it reads the screen); image generation is neither. Hosted MCP tools and `mcpServers` / `mcp_servers` are `external_toolset`. |
+| D26 | Agent-level SDK guardrails are not boundaries (approved 2026-12-08) | OpenAI Agents input guardrails run only on the first agent's user input and output guardrails only on the final answer (`agent.ts`, `run.ts` in @openai/agents-core 0.23.1; same in Python): neither sees a tool result before the next tool call. So `input_guardrails` / `output_guardrails` on an agent no longer clear paths (Python changed; findings can only increase). Tool-level guardrails still count: they run on that tool's arguments / result. |
+| D27 | OpenAI Agents parity fixes (approved 2026-12-08) | `agent.as_tool(...)` / `agent.asTool(...)` is a tool node (its `tool_name` / `toolName`, else the agent's) that delegates to the agent, so the sub-agent's tools are reachable; before, Python made one node literally named `as_tool`. Python `mcp_servers=[...]` is reported as `external_toolset` instead of ignored. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -246,7 +249,15 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   `vercel/ai-chatbot`, 6 node factories in langgraphjs; 8 new findings, 6 of them LOW from tool-name keywords alone.
   Open, logged for later: **Python parity** (no corpus case today), and the keyword heuristic
   firing on tool names such as `requestSuggestions` (`request` -> network egress).
-- OpenAI Agents JS (tools, handoffs, guardrails).
+- **4c OpenAI Agents JS + Python parity** *(D25-D27 approved 2026-12-08; done 2026-12-08)*.
+  Agents, realtime and sandbox agents, tools, `asTool`, handoffs, approvals, tool guardrails,
+  built-in tools (D25), MCP as `external_toolset`; Python D22 `needs_approval`, `as_tool`,
+  `mcp_servers`, agent guardrails no longer boundaries (D26). Found while building and fixed:
+  handoffs set after construction and `handoff(agent=x)` were missed (Python), and generic
+  constructors `Agent[Ctx](...)` were not recognized (all Python frameworks; 6 example files in
+  openai-agents-python). Found, **open**: a variable bound to several agents in one file keeps
+  only its first binding, the rest are silently not analyzed (pre-existing, all Python parsers;
+  seen in pydantic-ai tests). New pins: `openai/openai-agents-js`, `openai/openai-realtime-agents`.
 
 ### Phase 5 — Hand-rolled agent loops
 - Raw `chat.completions.create` / `responses.create` / `messages.create` calls with `tools=`.

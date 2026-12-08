@@ -5,7 +5,17 @@ as `Agent(name=..., tools=[...], handoffs=[...])`, function tools, and agent-to-
 
   - `x = Agent(name="X", tools=[fn1, fn2], handoffs=[other_agent, handoff(third)])`
     -> an AGENT node (id = the variable name), DELEGATION edges to each tool (bodies scanned
-       interprocedurally), and CALL edges to each handoff target agent.
+       interprocedurally), and CALL edges to each handoff target agent; also handoffs set later
+       (`x.handoffs = [...]`, `x.handoffs.append(y)`, `.extend([...])`);
+  - `other.as_tool(tool_name="t", ...)` in `tools` -> a TOOL node `t` (else `<agent>.as_tool`)
+    that delegates to the agent, so the sub-agent's tools are reachable (D27);
+  - `mcp_servers=[...]` and a `HostedMCPTool(...)` in `tools` -> `external_toolset`: those tools
+    are not analyzed (D25, D27);
+  - human approval (D19, D22): `@function_tool(needs_approval=True)` and
+    `.as_tool(needs_approval=True)`; a function or other non-literal is `conditional_approval`;
+  - tool guardrails (`@function_tool(tool_input_guardrails=[...])`, or the attribute set later)
+    are boundaries. Agent-level `input_guardrails` / `output_guardrails` are not (D26): they run
+    only on the first agent's user input and on the final answer, never on a tool result.
 
 `Agent(...)` is ambiguous — CrewAI and Pydantic-AI reuse the name — so this parser only activates on
 a file that imports from `agents` (the OpenAI SDK), to avoid mis-parsing those frameworks.
@@ -24,6 +34,7 @@ from agent_boundary_scan.extraction.common import (
     _add_node,
     _as_module,
     _find_agent_vars,
+    _flatten_tool_exprs,
     _index_list_vars,
     _kwarg,
     _last_name,
@@ -74,33 +85,115 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
             ),
         )
 
+    approved: set[str] = set()
     for var, call in agent_vars.items():
-        _link_tools(
-            var, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno, lists
-        )
+        tools = _kwarg(call, "tools")
+        if tools is not None:
+            elements, dynamic = _flatten_tool_exprs(tools, lists)
+            for detail in dynamic:
+                result.unresolved.append(Unresolved(
+                    kind="dynamic_tool_list", detail=detail, file=str(p), line=call.lineno
+                ))
+            hosted_mcp = [e for e in elements
+                          if isinstance(e, ast.Call) and _last_name(e.func) == "HostedMCPTool"]
+            _external_toolsets(ast.List(elts=hosted_mcp, ctx=ast.Load()), result, p, call.lineno)
+            rest = [e for e in elements if e not in hosted_mcp
+                    and not _as_tool(var, e, result, node_ids, approved, p)]
+            _link_tools(var, ast.List(elts=rest, ctx=ast.Load()), funcdefs, result, node_ids, p,
+                        call.lineno, lists)
         _link_handoffs(var, _kwarg(call, "handoffs"), result, p, call.lineno)
+        _external_toolsets(_kwarg(call, "mcp_servers"), result, p, call.lineno)
+    _handoff_updates(tree, agent_vars, result, p)
 
-    guarded = _guarded_nodes(tree, agent_vars)
+    guarded = _guarded_tools(tree)
+    approved |= _approved_tools(tree, result, p)
     for node in result.nodes:
         node.provenance.origin = _ORIGIN  # shared linker stamps a langgraph origin; normalize
-        if node.id in guarded:
+        if node.kind is NodeKind.TOOL and node.id in guarded:
             node.has_sdk_guardrail = True
+        if node.kind is NodeKind.TOOL and node.id in approved:
+            node.is_interrupt_point = True  # a person approves each call (D19, D22)
 
     return result
 
 
-# Guardrail hooks: agent-level (Agent(input_guardrails=/output_guardrails=)) and tool-level
-# (`tool.tool_input_guardrails = [...]` / `.tool_output_guardrails = [...]` attribute assignments).
-_AGENT_GUARDRAIL_KWARGS = ("input_guardrails", "output_guardrails")
+def _as_tool(owner: str, element: ast.expr, result: ExtractionResult, node_ids: set[str],
+             approved: set[str], p: Path) -> bool:
+    """D27: `agent.as_tool(...)` -> a tool node delegating to that agent. False if not one."""
+    if not (isinstance(element, ast.Call) and isinstance(element.func, ast.Attribute)
+            and element.func.attr == "as_tool" and isinstance(element.func.value, ast.Name)):
+        return False
+    agent = element.func.value.id
+    tool_id = _str_kwarg(element, "tool_name") or f"{agent}.as_tool"
+    if tool_id in node_ids:
+        tool_id = f"{tool_id}@{element.lineno}"
+    _add_node(result, node_ids, Node(
+        id=tool_id, kind=NodeKind.TOOL, name=tool_id,
+        provenance=Provenance(origin=_ORIGIN, file=str(p), line=element.lineno),
+    ))
+    result.edges.append(Edge(source=owner, target=tool_id, kind=EdgeKind.DELEGATION))
+    result.edges.append(Edge(source=tool_id, target=agent, kind=EdgeKind.DELEGATION))
+    if _approval(_kwarg(element, "needs_approval"), tool_id, result, p, element.lineno):
+        approved.add(tool_id)
+    return True
+
+
+def _approval(setting: ast.expr | None, tool_id: str, result: ExtractionResult, p: Path,
+              line: int) -> bool:
+    """D19: True only for a literal `needs_approval=True`; anything not a literal bool is decided
+    at run time and reported as `conditional_approval`."""
+    if setting is None:
+        return False
+    if isinstance(setting, ast.Constant) and isinstance(setting.value, bool):
+        return setting.value
+    result.unresolved.append(Unresolved(
+        kind="conditional_approval", detail=f"{tool_id}: needs_approval decided at run time",
+        file=str(p), line=line,
+    ))
+    return False
+
+
+def _function_tool_decorators(tree: ast.AST):
+    """(function name, `@function_tool(...)` call) for each decorated function."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for deco in node.decorator_list:
+                if isinstance(deco, ast.Call) and _last_name(deco.func) == "function_tool":
+                    yield node, deco
+
+
+def _approved_tools(tree: ast.AST, result: ExtractionResult, p: Path) -> set[str]:
+    """D22: tools declared with `@function_tool(needs_approval=True)`."""
+    return {
+        fn.name for fn, deco in _function_tool_decorators(tree)
+        if _approval(_kwarg(deco, "needs_approval"), fn.name, result, p, deco.lineno)
+    }
+
+
+def _external_toolsets(expr: ast.expr | None, result: ExtractionResult, p: Path,
+                       line: int) -> None:
+    """D27: MCP servers attached to an agent supply tools this scan cannot see."""
+    if expr is None:
+        return
+    elements = expr.elts if isinstance(expr, (ast.List, ast.Tuple)) else [expr]
+    for element in elements:
+        result.unresolved.append(Unresolved(
+            kind="external_toolset", detail=ast.unparse(element)[:120], file=str(p), line=line,
+        ))
+
+
+# Tool guardrails run on that tool's arguments / result, so they sit on the path: a decorator
+# argument (`@function_tool(tool_input_guardrails=[...])`) or an attribute set later
+# (`tool.tool_input_guardrails = [...]`). Agent-level guardrails do not (D26).
 _TOOL_GUARDRAIL_ATTRS = ("tool_input_guardrails", "tool_output_guardrails")
 
 
-def _guarded_nodes(tree: ast.AST, agent_vars: dict[str, ast.Call]) -> set[str]:
-    """Node ids that have an SDK guardrail attached (agent kwarg or tool attribute assignment)."""
-    guarded: set[str] = set()
-    for var, call in agent_vars.items():
-        if any(_is_nonempty_list(_kwarg(call, kw)) for kw in _AGENT_GUARDRAIL_KWARGS):
-            guarded.add(var)
+def _guarded_tools(tree: ast.AST) -> set[str]:
+    """Tool ids that have an SDK tool guardrail attached."""
+    guarded = {
+        fn.name for fn, deco in _function_tool_decorators(tree)
+        if any(_is_nonempty_list(_kwarg(deco, kw)) for kw in _TOOL_GUARDRAIL_ATTRS)
+    }
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
@@ -172,12 +265,40 @@ def _link_handoffs(
         result.edges.append(Edge(source=owner_id, target=target, kind=EdgeKind.CALL))
 
 
+def _handoff_updates(tree: ast.AST, agent_vars: dict[str, ast.Call], result: ExtractionResult,
+                     p: Path) -> None:
+    """Handoffs set after construction, the usual way to close a cycle between two agents:
+    `x.handoffs = [...]`, `x.handoffs.append(y)`, `x.handoffs.extend([...])`."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                agent = _handoffs_owner(target, agent_vars)
+                if agent is not None:
+                    _link_handoffs(agent, node.value, result, p, node.lineno)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            agent = _handoffs_owner(node.func.value, agent_vars)
+            if agent is not None and node.func.attr == "append" and node.args:
+                _link_handoffs(agent, ast.List(elts=node.args[:1], ctx=ast.Load()), result, p,
+                               node.lineno)
+            elif agent is not None and node.func.attr == "extend" and node.args:
+                _link_handoffs(agent, node.args[0], result, p, node.lineno)
+
+
+def _handoffs_owner(expr: ast.expr, agent_vars: dict[str, ast.Call]) -> str | None:
+    """`agent.handoffs` for an agent of this file -> that agent's id."""
+    if (isinstance(expr, ast.Attribute) and expr.attr == "handoffs"
+            and isinstance(expr.value, ast.Name) and expr.value.id in agent_vars):
+        return expr.value.id
+    return None
+
+
 def _handoff_target(element: ast.expr) -> str | None:
-    """A handoff target: a bare agent variable, or handoff(agent, ...) wrapping one."""
+    """A handoff target: a bare agent variable, or handoff(agent, ...) / handoff(agent=...)
+    wrapping one."""
     if isinstance(element, ast.Name):
         return element.id
-    if isinstance(element, ast.Call) and _last_name(element.func) == "handoff" and element.args:
-        first = element.args[0]
+    if isinstance(element, ast.Call) and _last_name(element.func) == "handoff":
+        first = element.args[0] if element.args else _kwarg(element, "agent")
         if isinstance(first, ast.Name):
             return first.id
     return None

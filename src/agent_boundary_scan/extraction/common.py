@@ -353,7 +353,7 @@ def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
 def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
     """Variables bound to a call of one of the constructor `names`: `x = Name(...)` -> {x: call}.
 
-    Also `x: T = Name(...)`. First binding wins, in source order.
+    Also `x: T = Name(...)` and a generic `x = Name[T](...)`. First binding wins, in source order.
     """
     out: dict[str, ast.Call] = {}
     for node in ast.walk(tree):
@@ -363,7 +363,10 @@ def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
             targets, value = [node.target], node.value
         else:
             continue
-        if isinstance(value, ast.Call) and _last_name(value.func) in names:
+        if not isinstance(value, ast.Call):
+            continue
+        func = value.func.value if isinstance(value.func, ast.Subscript) else value.func
+        if _last_name(func) in names:
             for target in targets:
                 if isinstance(target, ast.Name):
                     out.setdefault(target.id, value)

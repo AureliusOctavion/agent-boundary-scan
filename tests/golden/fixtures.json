@@ -84,6 +84,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/openai_agents_js_approved/agents.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/pydantic_ai_approval.py": {
     "findings": [],
     "notes": [],
@@ -1716,6 +1722,72 @@
         "sources": [],
         "suppressed_by": [],
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/openai_agents_js_research/agents.ts": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_command: call:child_process.execSync -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/openai_agents_js_research/agents.ts",
+        "line": 12,
+        "message": "Tool 'run_command' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_command"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: use execFile or spawn with an argument array and no shell, restrict to an allowlist (z.enum) and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "webSearchTool: tool-class:webSearchTool -> UNTRUSTED_EXTERNAL",
+          "run_command: call:child_process.execSync -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/openai_agents_js_research/agents.ts",
+        "line": 12,
+        "message": "Untrusted data (from: webSearchTool) can reach privileged sink 'run_command' (CODE_EXEC) with no trust boundary in between. Example path: webSearchTool -> Research agent -> ask_ops -> Ops agent -> run_command.",
+        "nodes_involved": [],
+        "path": [
+          "webSearchTool",
+          "researchAgent",
+          "ask_ops",
+          "opsAgent",
+          "run_command"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_command': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands (z.enum in the input schema, or ALLOWED.includes(command) with a throw). If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": "webSearchTool",
+        "sources": [
+          "webSearchTool"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
       }
     ],
     "notes": [],

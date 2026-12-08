@@ -150,6 +150,18 @@ _KNOWN_TOOL_CLASS_CAPABILITY: dict[str, Capability] = {
     "VertexAiCodeExecutor": Capability.CODE_EXEC,
     "GkeCodeExecutor": Capability.CODE_EXEC,
     "AgentEngineSandboxCodeExecutor": Capability.CODE_EXEC,
+    # OpenAI Agents built-in tools (D25), Python class / JS factory names. Hosted code interpreter
+    # and shells count as code execution (D11); computer use acts on a machine and reads its screen.
+    # (Python's CodeInterpreterTool is listed above.)
+    "codeInterpreterTool": Capability.CODE_EXEC,
+    "LocalShellTool": Capability.CODE_EXEC,
+    "shellTool": Capability.CODE_EXEC,
+    "sandboxShell": Capability.CODE_EXEC,  # SandboxAgent `shell()` capability
+    "ComputerTool": Capability.CODE_EXEC,
+    "computerTool": Capability.CODE_EXEC,
+    "ApplyPatchTool": Capability.FILE_WRITE,
+    "applyPatchTool": Capability.FILE_WRITE,
+    "sandboxFilesystem": Capability.FILE_WRITE,  # SandboxAgent `filesystem()` capability
 }
 # Tool classes that fetch external content: both a network egress AND an untrusted source.
 _KNOWN_UNTRUSTED_TOOL_CLASSES: frozenset[str] = frozenset({
@@ -160,8 +172,13 @@ _KNOWN_UNTRUSTED_TOOL_CLASSES: frozenset[str] = frozenset({
     "url_context", "load_web_page",
 })
 # Tools that bring in untrusted content but only send a query to a fixed, trusted endpoint: a
-# source, not an egress sink (Google ADK's hosted search grounding).
-_KNOWN_SOURCE_ONLY_TOOLS: frozenset[str] = frozenset({"google_search", "enterprise_web_search"})
+# source, not an egress sink (Google ADK's hosted search grounding, OpenAI's hosted search).
+_KNOWN_SOURCE_ONLY_TOOLS: frozenset[str] = frozenset({
+    "google_search", "enterprise_web_search",
+    # OpenAI Agents (D25): hosted web search and vector-store retrieval; computer use reads a screen
+    "WebSearchTool", "webSearchTool", "FileSearchTool", "fileSearchTool",
+    "ComputerTool", "computerTool",
+})
 
 
 def _capabilities_from_tool_class(name: str) -> list[tuple[Capability, str]]:

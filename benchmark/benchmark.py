@@ -49,6 +49,9 @@ DEFAULT_REPOS = [
     "vercel/ai@56203d3e8737464c07a5b3d69897c9f56b46f284",  # the SDK and its examples
     "vercel/ai-chatbot@a8989b522fa3672a2ae52f053105e40993b36ca1",  # Next.js chat app
     "vercel-labs/ai-sdk-preview-roundtrips@9242a902cb7ba9df4d7d8eda296199a1a1102f79",  # v4 app
+    # added in roadmap Phase 4c (OpenAI Agents JS)
+    "openai/openai-agents-js@97669fdb9d7e6319256a5424977f76853ce8c408",  # the SDK and its examples
+    "openai/openai-realtime-agents@94c9e9116b581052655cff7b756cc5e02771cda1",  # Next.js voice app
 ]
 
 

@@ -11,8 +11,9 @@ Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, **Pydantic AI**, 
 source, the latter giving HIGH-confidence analysis of the real tool bodies), and, with the optional
 `[ts]` extra, **TypeScript/JavaScript MCP servers** (`server.tool` / `server.registerTool`) and
 **LangGraph.js / LangChain JS** agents (`StateGraph`, `ToolNode`, `createReactAgent`, `createAgent`,
-`tool()`) and the **Vercel AI SDK** (`generateText` / `streamText` / `ToolLoopAgent` with
-`tools: {name: tool({execute})}`). Imports between
+`tool()`), the **Vercel AI SDK** (`generateText` / `streamText` / `ToolLoopAgent` with
+`tools: {name: tool({execute})}`) and **OpenAI Agents JS** (`Agent`, `RealtimeAgent`,
+`SandboxAgent`, `tool()`, `asTool`, handoffs). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
@@ -113,8 +114,9 @@ reachability rather than value-tracking, grounded in the AgentFlow / VIPER-MCP l
 
 **What counts as a trust boundary** (a path crossing one is *mitigated*): a human-in-the-loop
 `interrupt()`; a deterministic validator with a rejection path (pydantic/jsonschema validation, or a
-regex/allowlist check followed by `raise`); an OpenAI Agents SDK guardrail (`tool_input_guardrails`
-/ `output_guardrails`, trusted as declared, not independently verified); or a node you explicitly
+regex/allowlist check followed by `raise`); an OpenAI Agents SDK tool guardrail
+(`tool_input_guardrails` / `tool_output_guardrails`, trusted as declared, not independently
+verified; agent-level guardrails never see tool results, so they do not count); or a node you explicitly
 trust in the config. A bare sanitizer (`re.sub`, `.strip`) or an LLM "is this safe?" check is **not**
 a boundary.
 
@@ -124,7 +126,7 @@ Requires Python 3.11+.
 
 ```bash
 pip install agent-boundary-scan
-pip install "agent-boundary-scan[ts]"   # also analyze TypeScript/JavaScript (MCP, LangGraph.js, AI SDK)
+pip install "agent-boundary-scan[ts]"   # also analyze TypeScript/JavaScript (MCP, LangGraph.js, AI SDK, OpenAI Agents JS)
 ```
 
 Or from source:
@@ -286,8 +288,10 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   resolves imports within that file's directory; scan the project directory for full coverage.
   Each file is still its own graph (a graph split across files is not merged), except MCP tools:
   every tool registered on one server is analyzed together, whichever file registers it.
-- **TypeScript/JavaScript covers MCP servers, LangGraph.js / LangChain JS and the Vercel AI SDK**
-  (OpenAI Agents JS is next on the roadmap). Imports are followed by relative path and through
+- **TypeScript/JavaScript covers MCP servers, LangGraph.js / LangChain JS, the Vercel AI SDK and
+  OpenAI Agents JS** (including realtime and sandbox agents). OpenAI's built-in tools (web and file
+  search, code interpreter, shell, apply-patch, computer use) are classified by class; MCP servers
+  attached to an agent are listed as `external_toolset`. Imports are followed by relative path and through
   tsconfig / jsconfig path aliases (`paths`, `baseUrl`, `extends`; `@/lib/tools`, the Next.js
   default). An alias that reaches no scanned file (`@/`, `~/` and `#` imports always count as
   aliases) is reported as `unresolved_import` rather than taken for a package. A tool, tool list
@@ -359,7 +363,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
-- **AG2** (the AutoGen fork's 1.x API), OpenAI Agents JS, LangGraph.js swarm / supervisor
+- **AG2** (the AutoGen fork's 1.x API), LangGraph.js swarm / supervisor
   packages, AI SDK `ai/rsc` `streamUI`, hand-rolled agent loops, and cross-framework tracing (see the roadmap).
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.

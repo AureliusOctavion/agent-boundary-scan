@@ -44,6 +44,32 @@ APIs verified against ai 7.1.1 (and 5.0.296 / 4.3.19 for older spellings).
 - `tsconfig*.json` / `jsconfig*.json` are no longer read as MCP manifests (which only added a
   "skipped" note per project).
 
+### Added: OpenAI Agents JS (Phase 4c)
+APIs verified against @openai/agents, @openai/agents-core and @openai/agents-openai 0.23.1.
+- `new Agent({...})`, `Agent.create({...})`, `new RealtimeAgent({...})` and `new SandboxAgent({...})`
+  are agents; `tools`, `handoffs` (`handoff(agent)`, and `x.handoffs = [...]` / `.push(...)` after
+  construction) and agents in other files are followed. `tool({parameters, execute})` bodies are
+  scanned; a zod `parameters` earns schema credit (D20), a JSON-schema object does not.
+- `agent.asTool({toolName})` is a tool delegating to that agent, so its tools are reachable (D27).
+- `needsApproval: true` (tools, `asTool`, `shellTool`, `applyPatchTool`, `computerTool`) is a human
+  approval (D19); a function is reported as `conditional_approval`. `inputGuardrails` /
+  `outputGuardrails` on a tool are a boundary.
+- `mcpServers` and `hostedMcpTool(...)` are reported as `external_toolset`.
+
+### Changed: OpenAI built-in tools, agent guardrails, Python parity (D25-D27, D22)
+- OpenAI built-in tools are classified by class in both languages (D25): web search and file
+  search are untrusted sources only; code interpreter, shells and the sandbox `shell()` are code
+  execution; apply-patch and the sandbox `filesystem()` are file writes; computer use is code
+  execution and an untrusted source (it reads the screen), so a computer-use agent is now flagged.
+- **Agent-level `input_guardrails` / `output_guardrails` no longer clear paths** (D26): the SDK runs
+  them only on the first agent's user input and on the final answer, never on a tool result. Tool
+  guardrails still count, and can now be declared in `@function_tool(tool_input_guardrails=...)`.
+- Python: `@function_tool(needs_approval=True)` and `.as_tool(needs_approval=True)` count as
+  approval (D22); `agent.as_tool(...)` delegates to the agent instead of becoming a tool named
+  `as_tool` (D27); `mcp_servers` / `HostedMCPTool` are `external_toolset` instead of ignored;
+  `handoff(agent=x)`, handoffs set after construction, and generic constructors (`Agent[Ctx](...)`,
+  all frameworks) are recognized.
+
 ### Added: local factories and providers made in code (D23, D24)
 - A tool, `tools` object, tool list or LangGraph.js node given as a call to a function of the
   scanned code (`createDocument({session})`, `getTools()`, `makeNode(1)`), in this file or

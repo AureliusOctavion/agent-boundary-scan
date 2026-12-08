@@ -111,8 +111,11 @@ is one of:
    validation with rejection, a regex `fullmatch` allowlist check with a rejection branch, or
    equivalent structural gating. Never an LLM call — a second model invocation asked to
    "double check" is still non-deterministic and is exactly the failure mode rule 4 (§4) targets.
-3. **Declared SDK guardrail** — an OpenAI Agents SDK guardrail attached to a node
-   (`Agent(input_guardrails=/output_guardrails=)` or `tool.tool_input_guardrails = [...]`). It is a
+3. **Declared SDK guardrail** — an OpenAI Agents SDK *tool* guardrail
+   (`@function_tool(tool_input_guardrails=[...])`, `tool.tool_input_guardrails = [...]`, JS
+   `tool({inputGuardrails})`), which runs on that tool's arguments or result. Agent-level
+   `input_guardrails` / `output_guardrails` are not boundaries (decision D26): they run only on the
+   first agent's user input and on the final answer, never on a tool result. It is a
    deliberate code-level reject control, so it is trusted as declared; its implementation is not
    analyzed (see §7). Google ADK's `before_tool_callback` is treated the same way (decision D5),
    on the agent and the tools it calls. Likewise, a node named in LangGraph's
@@ -272,8 +275,10 @@ flowchart LR
   Vercel AI SDK (`ai_sdk.py`: `generateText` / `streamText` calls and `ToolLoopAgent` /
   `Experimental_Agent` objects with a `tools` object, tool definitions in every v4-v7 spelling,
   provider tools with an `execute`, `toolApproval` / `needsApproval`, a tool that runs a sub-agent;
-  verified against ai 7.1.1, 5.0.296 and 4.3.19; the helpers both agent parsers share are in
-  `agents.py`), and
+  verified against ai 7.1.1, 5.0.296 and 4.3.19), OpenAI Agents JS (`openai_agents.py`: `Agent`
+  / `RealtimeAgent` / `SandboxAgent`, `tool()`, `asTool`, handoffs, built-in tools, approvals and
+  tool guardrails; verified against @openai/agents 0.23.1; the helpers the agent parsers share
+  are in `agents.py`), and
   LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
@@ -466,9 +471,27 @@ internal id (JSON/SARIF keep the stable id).
   (no schema credit). The user's own prompt is not modeled as an untrusted source, as for the
   other agent frameworks: sources come from what the tools read. Python parsers do not follow
   local factories yet (logged on the roadmap; no case in the benchmark corpus).
+- **OpenAI Agents JS (1.4, roadmap Phase 4c, verified against @openai/agents 0.23.1).** Same model
+  as the Python parser: `new Agent` / `Agent.create` / `new RealtimeAgent` / `new SandboxAgent`
+  are agents (named by variable, D21); `tools` delegate, `handoffs` (also set later with
+  `x.handoffs = [...]` / `.push(...)`) are CALL edges, followed into other files. A zod
+  `parameters` earns schema credit (D20); a JSON-schema object does not, because `tool()` only
+  `JSON.parse`s it. `agent.asTool()` is a tool that delegates to the agent (D27). Built-in tools are
+  classified by class (D25): hosted web and file search are sources only, code interpreter /
+  shell / sandbox `shell()` are code execution, apply-patch / sandbox `filesystem()` are file
+  writes, computer use is both code execution and a source. `mcpServers` and `hostedMcpTool` are
+  `external_toolset`. A SandboxAgent without `capabilities` gets the SDK's default set (shell and
+  filesystem included). Not modeled: `agent.clone()`, run-level guardrails, tools added at run time.
+- **OpenAI Agents parity fixes (Python, 1.4).** `agent.as_tool(...)` is now a tool delegating to
+  the agent (it was a node literally named `as_tool`); `mcp_servers` and `HostedMCPTool` are
+  `external_toolset` (they were ignored); `@function_tool(needs_approval=True)` counts as approval
+  (D22); handoffs set after construction (`x.handoffs.append(handoff(agent=y))`) and generic
+  constructors (`Agent[Ctx](...)`, for every framework) are recognized. Known gap: a variable bound
+  to several agents in one file (`agent = Agent(...)` in each test function) keeps only its first
+  binding; the others are not analyzed (roadmap).
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
   and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
-  LangChain JS and the AI SDK, and hand-rolled loops, are roadmap Phases 4c and 5. Imports resolve between scanned
+  LangChain JS, the AI SDK and OpenAI Agents JS, and hand-rolled loops, are roadmap Phase 5. Imports resolve between scanned
   files by relative path (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
   and default imports, `require`) and, since Phase 4b.1, through tsconfig / jsconfig path aliases
   (`extraction/typescript/tsconfig.py`: the nearest config up to the project's `package.json` /
@@ -534,13 +557,15 @@ internal id (JSON/SARIF keep the stable id).
   guard/filter/moderation/policy/check name, or a sanitizer-only body) but is not a real §3 boundary.
   This catches the common "moderation node that just asks the LLM if the content is safe" case, but
   will not flag a bypassable control that carries no such structural signal.
-- **OpenAI Agents SDK guardrails are trusted as declared, not verified.** A node with a declared
-  guardrail (`Agent(input_guardrails=/output_guardrails=)`, or `tool.tool_input_guardrails = [...]`)
-  is treated as a trust boundary, since it is a deliberate code-level reject control — the same
+- **OpenAI Agents SDK tool guardrails are trusted as declared, not verified.** A tool with a
+  declared tool guardrail (`tool_input_guardrails` / `tool_output_guardrails`, JS
+  `inputGuardrails` / `outputGuardrails` on `tool()`) is treated as a trust boundary, since it is a deliberate code-level reject control — the same
   trust we extend to a detected `re.fullmatch`+`raise` validator or a config override. We do not
   analyze the guardrail's implementation, so a weak or LLM-based guardrail could clear a path it
   does not actually protect (a false negative). A future strict mode could downgrade rather than
-  clear. (Surfaced by the real-corpus benchmark on `examples/basic/tool_guardrails.py`.)
+  clear. (Surfaced by the real-corpus benchmark on `examples/basic/tool_guardrails.py`.) Agent-level
+  guardrails used to count too; since 1.4 they do not (D26), because the SDK never runs them on a
+  tool result (`agent.ts`, `run.ts` in @openai/agents-core 0.23.1).
 - **Hardcoded-exec sink suppression is CODE_EXEC-only (a deliberate FN/FP tradeoff).** A TOOL whose
   only dangerous capability is a hardcoded/sanitized `subprocess`/`os.system`/`eval` call (the
   command is not reached by the tool's own parameters) is not treated as an exploitable path sink —
@@ -651,8 +676,7 @@ pre-commit hook and PyPI publish workflow.
 Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
-- TypeScript agent frameworks still to come (OpenAI Agents JS) and hand-rolled agent loops
-  (roadmap Phases 4c and 5); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
+- Hand-rolled agent loops (roadmap Phase 5); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).
