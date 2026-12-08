@@ -278,3 +278,18 @@ def test_package_dir_rule_decides_without_a_src_layout(tmp_path):
                    "agent = create_react_agent(model, [fetch, run_shell])\n",
     })
     assert "tool-injection" in _rules(scan_path(root), "run_shell")
+
+
+def test_a_tool_shared_by_agents_in_two_files_is_reported_once(tmp_path):
+    (tmp_path / "tools.py").write_text(
+        "import subprocess\nfrom langchain_core.tools import tool\n\n@tool\n"
+        'def run(cmd: str) -> str:\n    """Run."""\n'
+        "    return subprocess.run(cmd, shell=True).stdout\n"
+    )
+    for name in ("agent_a.py", "agent_b.py"):
+        (tmp_path / name).write_text(
+            "from langgraph.prebuilt import create_react_agent\nfrom tools import run\n"
+            "agent = create_react_agent(model, [run])\n"
+        )
+    findings = [(f.rule_id, f.sink_id) for f in scan_path(tmp_path).findings]
+    assert findings.count(("tool-injection", "run")) == 1

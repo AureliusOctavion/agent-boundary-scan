@@ -97,9 +97,22 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         result.findings.extend(findings)
         result.suppressed.extend(_suppressed_by_overrides(graph, config, boundaries, findings))
 
-    result.findings.sort(key=finding_sort_key)
-    result.suppressed.sort(key=finding_sort_key)
+    result.findings = _unique(sorted(result.findings, key=finding_sort_key))
+    result.suppressed = _unique(sorted(result.suppressed, key=finding_sort_key))
     return result
+
+
+def _unique(findings: list[Finding]) -> list[Finding]:
+    """Drop findings identical in every field. Two graphs can report the same one: agents in two
+    files that share a tool file each analyze that tool (each file is its own graph)."""
+    seen: set[str] = set()
+    out = []
+    for f in findings:
+        key = f.model_dump_json()
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out
 
 
 def _graph_units(
