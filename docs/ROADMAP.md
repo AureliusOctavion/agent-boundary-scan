@@ -221,7 +221,7 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
 - Fixed the same blind spot in D18, both languages (approved 2026-12-07): once the helper budget
   runs out, an allowlist guard no longer makes the tool a boundary. Corpus unchanged.
 
-### Phase 4 — TypeScript agent frameworks  *(design approved 2026-12-07: D19-D22; split into 4a/4b/4c with a review stop after each, then 1.4.0)*
+### Phase 4 — TypeScript agent frameworks  *(design approved 2026-12-07: D19-D22; split into 4a/4b/4c with a review stop after each; done 2026-12-08; version 1.4.0)*
 - **4a LangGraph.js / LangChain JS + Python D22 middleware** *(done 2026-12-07; CI green on all 9 jobs, commit cce8cbe)*.
   Notes: D19 refined during build: approval set per agent (middleware) clears a shared tool only
   if every agent in the file using it approves it. A `when:` approval is reported as the unresolved
@@ -249,7 +249,8 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   `vercel/ai-chatbot`, 6 node factories in langgraphjs; 8 new findings, 6 of them LOW from tool-name keywords alone.
   Open, logged for later: **Python parity** (no corpus case today), and the keyword heuristic
   firing on tool names such as `requestSuggestions` (`request` -> network egress).
-- **4c OpenAI Agents JS + Python parity** *(D25-D27 approved 2026-12-08; done 2026-12-08)*.
+- **4c OpenAI Agents JS + Python parity** *(D25-D27 approved 2026-12-08; done 2026-12-08; CI green on
+  all 9 jobs, commit d5ea9b5)*.
   Agents, realtime and sandbox agents, tools, `asTool`, handoffs, approvals, tool guardrails,
   built-in tools (D25), MCP as `external_toolset`; Python D22 `needs_approval`, `as_tool`,
   `mcp_servers`, agent guardrails no longer boundaries (D26). Found while building and fixed:

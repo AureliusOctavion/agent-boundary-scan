@@ -1,6 +1,6 @@
 # DESIGN.md — agent-boundary-scan
 
-Status: **implemented — describes the shipped v1.3.0 tool.** This began as the Phase 1 design
+Status: **implemented — describes the shipped v1.4.0 tool.** This began as the Phase 1 design
 document and has been kept in sync with the code as it evolved. Where the shipped scope grew past
 the original v1 plan (CrewAI, the OpenAI Agents SDK, Pydantic AI, AutoGen, Google ADK, FastMCP
 source, the `tool-injection` rule, the `EXTERNAL_ACTION` capability), the sections below describe

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (roadmap Phases 3, 3.5 and 4; version 1.4.0 follows Phase 4, decision D6)
+## 1.4.0 (roadmap Phases 3, 3.5 and 4)
 
 ### Added: LangGraph.js and LangChain JS (Phase 4a)
 APIs verified against @langchain/langgraph 1.7.7, @langchain/core 1.5.2 and langchain 1.6.10.
