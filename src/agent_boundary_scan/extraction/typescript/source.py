@@ -9,7 +9,9 @@ Parses each file at most once per scan and answers the two questions the extract
 
 tree-sitter is an optional dependency (decision D1); `available()` says whether it is installed and
 nothing here imports it before that check. Nothing is ever executed or installed from the scanned
-project: `node_modules`, tsconfig path aliases and workspace packages are not resolved.
+project: `node_modules` and workspace packages are not resolved. tsconfig / jsconfig path aliases
+(`@/lib/tools`) are (`tsconfig.py`), to scanned files only; an alias with no scanned file behind
+it is not taken for a package.
 """
 
 from __future__ import annotations
@@ -20,12 +22,16 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
+from agent_boundary_scan.extraction.typescript.tsconfig import PathConfig, find_config
+
 INSTALL_HINT = "pip install 'agent-boundary-scan[ts]'"
 TS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts")
 JS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs")
 # A hand-written source file is far smaller; anything bigger is a bundle or generated code.
 MAX_SOURCE_BYTES = 1_500_000
 _MAX_HOPS = 5  # re-export / alias chain length, as for Python imports
+# Specifier prefixes that are never npm package names: project code, or a Node `imports` map.
+ALIAS_PREFIXES = ("@/", "~/", "#")
 
 FUNCTION_TYPES = frozenset({
     "arrow_function", "function_expression", "function_declaration", "method_definition",
@@ -211,6 +217,7 @@ class JsModule:
     project: JsProject
     imports: dict[str, _Import] = field(default_factory=dict)
     sources: set[str] = field(default_factory=set)  # every module specifier mentioned
+    source_lines: dict[str, int] = field(default_factory=dict)  # specifier -> first line
     exports: dict[str, str] = field(default_factory=dict)  # exported name -> local name
     reexports: dict[str, _Import] = field(default_factory=dict)  # `export {a} from "./b"`
     star_exports: list[str] = field(default_factory=list)
@@ -230,7 +237,11 @@ class JsModule:
             elif node.type == "call_expression":
                 spec = _required_module(node)
                 if spec:
-                    self.sources.add(spec)
+                    self._source(spec, node)
+
+    def _source(self, spec: str, node) -> None:
+        self.sources.add(spec)
+        self.source_lines.setdefault(spec, line_of(node))
 
     def _index_import(self, node) -> None:
         source = string_value(node.child_by_field_name("source"))
@@ -238,7 +249,7 @@ class JsModule:
             if child.type == "import_require_clause":  # import x = require("y")
                 spec = string_value(child.child_by_field_name("source"))
                 if spec:
-                    self.sources.add(spec)
+                    self._source(spec, node)
                     self.imports[text(child.named_children[0])] = _Import(spec, None)
             elif child.type == "import_clause" and source:
                 for part in child.named_children:
@@ -255,7 +266,7 @@ class JsModule:
                             local = text(alias) if alias is not None else name
                             self.imports[local] = _Import(source, name)
         if source:
-            self.sources.add(source)
+            self._source(source, node)
 
     def _index_require(self, node) -> None:
         value = unwrap(node.child_by_field_name("value"))
@@ -277,7 +288,7 @@ class JsModule:
     def _index_export(self, node) -> None:
         source = string_value(node.child_by_field_name("source"))
         if source:
-            self.sources.add(source)
+            self._source(source, node)
         is_default = any(c.type == "default" for c in node.children)
         declaration = node.child_by_field_name("declaration")
         value = node.child_by_field_name("value")
@@ -337,12 +348,14 @@ class JsModule:
         return Binding(kind, self, node)
 
     def _follow(self, imported: _Import, hops: int) -> Binding:
-        if not imported.source.startswith("."):
+        other = self.project.resolve(self.path, imported.source)
+        if other is None and not imported.source.startswith(".") and (
+            not self.project.is_alias(self.path, imported.source)
+        ):
             base = canonical_module(imported.source)
             whole = imported.name in (None, "default")
             target = base if whole else f"{base}.{imported.name}"
             return Binding("import", self, target=target)
-        other = self.project.resolve(self.path, imported.source)
         if other is not None and hops < _MAX_HOPS:
             if imported.name is None:  # `import * as lib from "./lib.js"`
                 return Binding("namespace", other)
@@ -534,6 +547,9 @@ class JsProject:
     def __init__(self, files: list[Path]) -> None:
         self._files = {f.resolve(): f for f in files}
         self._modules: dict[Path, JsModule | None] = {}
+        self._configs: dict[Path, PathConfig | None] = {}  # directory -> its tsconfig paths
+        self._dir_configs: dict[Path, PathConfig | None] = {}  # importer directory, as given
+        self._resolved: dict[tuple[Path, str], Path | None] = {}
 
     @property
     def files(self) -> list[Path]:
@@ -559,8 +575,27 @@ class JsProject:
         return cached
 
     def resolve(self, importer: Path, specifier: str) -> JsModule | None:
-        """The scanned file a relative specifier refers to, or None."""
-        base = importer.parent / specifier
+        """The scanned file a specifier refers to, or None: relative paths, and other specifiers
+        through the importer's tsconfig `paths` / `baseUrl` (a package is never a scanned file)."""
+        key = (importer.parent, specifier)
+        if key not in self._resolved:
+            if specifier.startswith("."):
+                bases = [importer.parent / specifier]
+            else:
+                config = self.path_config(importer)
+                bases = config.targets(specifier) if config is not None else []
+            self._resolved[key] = next(
+                (f for base in bases if (f := self._find(base)) is not None), None
+            )
+        found = self._resolved[key]
+        if found is None:
+            return None
+        try:
+            return self.module(found)
+        except (ValueError, OSError):
+            return None
+
+    def _find(self, base: Path) -> Path | None:
         candidates = [base]
         # TS projects import the compiled name: "./lib.js" is written lib.ts.
         swaps = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
@@ -571,8 +606,20 @@ class JsProject:
         for candidate in candidates:
             found = self._files.get(candidate.resolve())
             if found is not None:
-                try:
-                    return self.module(found)
-                except (ValueError, OSError):
-                    return None
+                return found
         return None
+
+    def path_config(self, importer: Path) -> PathConfig | None:
+        """The tsconfig / jsconfig `paths` and `baseUrl` that govern a file."""
+        directory = importer.parent
+        if directory not in self._dir_configs:
+            self._dir_configs[directory] = find_config(directory.resolve(), self._configs)
+        return self._dir_configs[directory]
+
+    def is_alias(self, importer: Path, specifier: str) -> bool:
+        """Whether a non-relative specifier names project code rather than a package: it matches a
+        `paths` pattern of the importer's config, or starts with `@/`, `~/` or `#`."""
+        if specifier.startswith(ALIAS_PREFIXES):
+            return True
+        config = self.path_config(importer)
+        return config is not None and config.matches(specifier)

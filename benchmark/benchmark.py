@@ -45,6 +45,10 @@ DEFAULT_REPOS = [
     "langchain-ai/langgraphjs@8169e17b2b598ff0de7820fefc0ff379c067e49e",  # LangGraph.js
     "langchain-ai/open-canvas@0310cecd51f31b3d37a52d6d1060137da3405280",  # a LangGraph.js app
     "langchain-ai/agents-from-scratch-ts@21202b5f47fb05fc1997f69e32c9074e12a6e05d",  # HITL agent
+    # added in roadmap Phase 4b (Vercel AI SDK)
+    "vercel/ai@56203d3e8737464c07a5b3d69897c9f56b46f284",  # the SDK and its examples
+    "vercel/ai-chatbot@a8989b522fa3672a2ae52f053105e40993b36ca1",  # Next.js chat app
+    "vercel-labs/ai-sdk-preview-roundtrips@9242a902cb7ba9df4d7d8eda296199a1a1102f79",  # v4 app
 ]
 
 

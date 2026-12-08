@@ -32,7 +32,10 @@ def _rel(path: str | None) -> str | None:
 
 def _snapshot() -> dict:
     out: dict = {}
-    for fixture in sorted(p for p in _ROOT.rglob("*") if p.suffix in {".py", ".json", ".ts"}):
+    for fixture in sorted(
+        p for p in _ROOT.rglob("*")
+        if p.suffix in {".py", ".json", ".ts"} and not p.name.startswith(("tsconfig", "jsconfig"))
+    ):
         result = scan_path(fixture)
         findings = []
         for f in result.findings:

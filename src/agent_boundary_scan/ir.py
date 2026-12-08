@@ -129,6 +129,9 @@ class Node(BaseModel):
     id: str
     kind: NodeKind
     name: str
+    # The name only says where the node is (D21: an AI SDK `generateText` call named after the
+    # function around it, e.g. a route's `POST`), not what it does: classification ignores it.
+    name_is_locator: bool = False
     description: str | None = None
     provenance: Provenance
     language: Language = Language.PYTHON

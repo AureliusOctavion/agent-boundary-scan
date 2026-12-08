@@ -307,14 +307,15 @@ def classify_node(node: Node) -> Node:
         add_source(hint_src[0], Confidence.MEDIUM, hint_src[1])
 
     # MEDIUM — known dangerous tool classes (by exact node name)
-    for cap, why in _capabilities_from_tool_class(node.name):
+    name = "" if node.name_is_locator else node.name
+    for cap, why in _capabilities_from_tool_class(name):
         add_cap(cap, Confidence.MEDIUM, why)
-    class_src = _source_from_tool_class(node.name)
+    class_src = _source_from_tool_class(name)
     if class_src:
         add_source(class_src[0], Confidence.MEDIUM, class_src[1])
 
     # LOW — name/description keywords (over tokenized text; see _tokenize)
-    tokens = _tokenize(f"{node.name} {node.description or ''}")
+    tokens = _tokenize(f"{name} {node.description or ''}")
     for cap, why in _capabilities_from_text(tokens):
         add_cap(cap, Confidence.LOW, why)
     text_src = _source_from_text(tokens)

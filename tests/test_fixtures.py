@@ -38,6 +38,7 @@ VULNERABLE = {
     "mcp_typescript_split_server": "lethal-trifecta",
     # LangGraph.js agent, tools in other files (Phase 4a).
     "langgraph_js_agent": "confused-deputy",
+    "ai_sdk_chat_route": "confused-deputy",
 }
 
 SAFE = [
@@ -52,6 +53,7 @@ SAFE = [
     "google_adk_confirmation.py",
     "mcp_typescript_validated_app",
     "langgraph_js_approved_agent",  # middleware approval, enum schema, host allowlist (D18-D20)
+    "ai_sdk_approved_route",  # toolApproval, enum schema, host allowlist (D18-D20)
 ]
 
 

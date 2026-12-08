@@ -223,11 +223,24 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   kind `conditional_approval` (whether a human is asked cannot be known statically). LangChain's
   headless `tool({name, schema})` is reported as `client_implemented_tool`. Found while triaging:
   identical findings are reported twice when two agent files share a tool file, in both languages
-  (pre-existing; candidate fix: drop exact duplicate findings in the pipeline). Candidate
+  (pre-existing; fixed 2026-12-07 after review: exact duplicate findings are dropped; langgraphjs
+  15 -> 10 findings, every other repo unchanged). Candidate
   improvement for both languages: follow a tool list or node function returned by a local
   function (`getTools()`, `makeNode(1)`).
 - LangGraph.js (chained `addNode` / `addEdge`, `createReactAgent`, `tool()`, interrupts).
 - Vercel AI SDK (`generateText` / `streamText` with `tools: {name: tool({execute})}`).
+- **4b Vercel AI SDK** *(implemented 2026-12-07, awaiting review and push)*. Notes: agents named
+  after their enclosing function are display-only names (`name_is_locator`, approved 2026-12-07: a
+  route's `POST` was read as network egress). Two agents with one name in a file get `@<line>`
+  rather than being merged. Approval follows the SDK's precedence (`toolApproval` before
+  `needsApproval`), checked in `resolveToolApproval`. Found while triaging: Next.js apps import
+  through the `@/` tsconfig alias, which was not resolved and not reported.
+- **4b.1 tsconfig path aliases** *(approved 2026-12-07: resolve `paths` / `baseUrl` and report
+  what stays unresolved; implemented, awaiting review and push)*. Shared resolver, so MCP servers
+  gain it too. Corpus: `vercel/ai-chatbot` tool bodies now read; 2 `unresolved_import` in `vercel/ai`
+  examples (a Nuxt alias defined in a generated config; one factory now reached). Candidate
+  improvement for both languages, still open: follow a tool (list) or node function returned by
+  a local function (`createDocument({session})`, `getTools()`, `makeNode(1)`).
 - OpenAI Agents JS (tools, handoffs, guardrails).
 
 ### Phase 5 — Hand-rolled agent loops

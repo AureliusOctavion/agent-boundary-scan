@@ -19,12 +19,39 @@ APIs verified against @langchain/langgraph 1.7.7, @langchain/core 1.5.2 and lang
 - `parse_javascript_source` now runs every TypeScript parser on a file (`extraction/typescript/
   dispatch.py`), reading it once.
 
+### Added: Vercel AI SDK (Phase 4b)
+APIs verified against ai 7.1.1 (and 5.0.296 / 4.3.19 for older spellings).
+- `generateText({tools})`, `streamText({tools})`, `new ToolLoopAgent({tools})` and
+  `new Experimental_Agent({tools})` are agents; the keys of `tools` (followed through constants,
+  spreads and imports) name their tools. Tools written with `tool()`, `dynamicTool()`, as a plain
+  object, or as a provider tool with an `execute` (scanned); imported tools are named, with no body.
+  A tool with no `execute` is reported as `client_implemented_tool`.
+- Agent names (D21): an agent object by its variable, a call by the function around it (a route's
+  `POST`), else `generateText@<line>`. A call's name only locates it and is not read for
+  capability keywords (new `Node.name_is_locator`).
+- Schema credit (D20) for `inputSchema` and v4 `parameters`; none for tools in
+  `experimental_refineToolInput`.
+- Approval (D19) resolved as the SDK resolves it: `toolApproval` (function, or the tool's entry)
+  before the tool's `needsApproval`. Functions are reported as `conditional_approval`.
+- A tool whose `execute` runs another agent delegates to it.
+
+### Added: tsconfig / jsconfig path aliases (Phase 4b.1)
+- TypeScript imports through `compilerOptions.paths` / `baseUrl` (with relative `extends`) resolve
+  to the scanned file behind them, for every TypeScript parser (MCP servers included). Next.js
+  apps import their tools through `@/`; before, that code was never read.
+- An alias that reaches no scanned file is reported as `unresolved_import` (and fails `--strict`)
+  instead of passing for a third-party package. `@/`, `~/` and `#` imports always count as aliases.
+- `tsconfig*.json` / `jsconfig*.json` are no longer read as MCP manifests (which only added a
+  "skipped" note per project).
+
 ### Added: Python approvals in prebuilt agents (D22, Phase 4a)
 - `create_agent(middleware=[HumanInTheLoopMiddleware(interrupt_on={...})])` and
   `create_react_agent(..., interrupt_before=["tools"])` make the approved tools human-in-the-loop
   boundaries, under the same rules. Before, these approved tools were flagged.
 
 ### Fixed
+- A finding is reported once when agents in two files share a tool file (each file is analyzed
+  as its own graph, so it was reported once per file, in both languages).
 - `*.test-d.ts` / `*.spec-d.ts` type-test files are test code and skipped by default.
 
 ### Changed: MCP tools are grouped by server (D17, Phase 3.5a)

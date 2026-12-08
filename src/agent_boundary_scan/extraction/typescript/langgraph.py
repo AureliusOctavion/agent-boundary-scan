@@ -36,23 +36,29 @@ supervisor packages, functional API (`entrypoint` / `task`).
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 from agent_boundary_scan.extraction.common import _add_node
+from agent_boundary_scan.extraction.typescript.agents import (
+    ALL,
+    api,
+    apply_tool_approvals,
+    callee,
+    external,
+    first,
+    object_value,
+    scan_tool,
+    variable_name,
+)
 from agent_boundary_scan.extraction.typescript.handler import scan_handler
 from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _handler, _string, _value
 from agent_boundary_scan.extraction.typescript.source import (
-    FUNCTION_TYPES,
     JsModule,
     arguments,
-    canonical_name,
     line_of,
     object_entries,
     text,
     unwrap,
     walk,
 )
-from agent_boundary_scan.extraction.typescript.zod import schema_clears, schema_params
 from agent_boundary_scan.ir import (
     END_ID,
     START_ID,
@@ -73,7 +79,6 @@ _BUILDERS = frozenset({"StateGraph", "MessageGraph"})
 _BUILDER_METHODS = frozenset({"addNode", "addEdge", "addConditionalEdges", "addSequence"})
 _SENTINELS = {"START": START_ID, "END": END_ID}
 _TOOL_CLASSES = frozenset({"DynamicStructuredTool", "DynamicTool"})
-_ALL = "*"  # every node / every tool
 _MAX_DEPTH = 8
 
 
@@ -90,18 +95,8 @@ def _is_langchain(source: str) -> bool:
     return source in _GRAPH_PACKAGES or source == "langchain" or source.startswith("langchain/")
 
 
-def _api(module: JsModule, callee) -> tuple[str, str]:
-    """(package, exported name) a callee refers to through the imports, e.g.
-    ("@langchain/langgraph", "StateGraph"); ("", "") when it is not imported."""
-    if callee is None:
-        return "", ""
-    name = canonical_name(module, callee)
-    package, _, attr = name.rpartition(".")
-    return package, attr
 
 
-def _callee(node):
-    return node.child_by_field_name("function") or node.child_by_field_name("constructor")
 
 
 class _Parser:
@@ -113,7 +108,7 @@ class _Parser:
         self.consumed: set[int] = set()  # agent factory calls wired in as a graph node
         self.factories: list = []
         self.interrupts: set[str] = set()
-        self.approvals: dict[str, set[str]] = {}  # agent id -> tool names it approves (or _ALL)
+        self.approvals: dict[str, set[str]] = {}  # agent id -> tool names it approves (or ALL)
 
     # ----------------------------------------------------------------- driver
 
@@ -121,7 +116,7 @@ class _Parser:
         for node in walk(self.module.root):
             if node.type not in ("call_expression", "new_expression"):
                 continue
-            package, attr = _api(self.module, _callee(node))
+            package, attr = api(self.module, callee(node))
             if _factory_kind(package, attr) == "agent":
                 self.factories.append(node)
             function = node.child_by_field_name("function")
@@ -155,7 +150,7 @@ class _Parser:
         if expr is None or depth > _MAX_DEPTH:
             return False
         if expr.type == "new_expression":
-            package, attr = _api(module, expr.child_by_field_name("constructor"))
+            package, attr = api(module, expr.child_by_field_name("constructor"))
             return package in _GRAPH_PACKAGES and attr in _BUILDERS
         if expr.type == "call_expression":
             function = expr.child_by_field_name("function")
@@ -221,10 +216,10 @@ class _Parser:
             return
         owner, value = _value(self.module, action)
         if value is not None and value.type in ("call_expression", "new_expression"):
-            kind = _factory_kind(*_api(owner, _callee(value)))
+            kind = _factory_kind(*api(owner, callee(value)))
             if kind == "tool_node":
                 self._agent_node(name, call)
-                self._link_tools(name, owner, _first(value), call)
+                self._link_tools(name, owner, first(value), call)
                 self._ends(name, owner, options)
                 return
             if kind == "agent":
@@ -268,22 +263,22 @@ class _Parser:
         for node in walk(function):
             if node.type not in ("call_expression", "new_expression"):
                 continue
-            callee = unwrap(_callee(node))
-            if callee is not None and callee.type == "member_expression" and (
-                text(callee.child_by_field_name("property")) == "bindTools"
+            method = unwrap(callee(node))
+            if method is not None and method.type == "member_expression" and (
+                text(method.child_by_field_name("property")) == "bindTools"
             ):
-                self._link_tools(source, module, _first(node), node)
+                self._link_tools(source, module, first(node), node)
                 continue
-            package, attr = _api(module, callee)
+            package, attr = api(module, method)
             if package not in _GRAPH_PACKAGES:
                 continue
             if attr == "Command":
-                config = _object(module, _first(node))
+                config = object_value(module, first(node))
                 goto = object_entries(config[1])[0].get("goto") if config else None
                 if goto is not None:
                     self._targets(source, module, goto, node, "dynamic_command_goto")
             elif attr == "Send":
-                self._targets(source, module, _first(node), node, "dynamic_send_target")
+                self._targets(source, module, first(node), node, "dynamic_send_target")
 
     def _targets(self, source: str, module: JsModule, expr, at, gap: str) -> None:
         owner, value = _value(module, expr)
@@ -298,7 +293,7 @@ class _Parser:
 
     def _ends(self, name: str, module: JsModule, options) -> None:
         """`addNode(name, fn, {ends: [...]})`: where the node's `Command` may route."""
-        config = _object(module, options) if options is not None else None
+        config = object_value(module, options) if options is not None else None
         if config is None:
             return
         ends = object_entries(config[1])[0].get("ends")
@@ -310,7 +305,7 @@ class _Parser:
     def _factory_agent(self, name: str, module: JsModule, call, at) -> None:
         """`createReactAgent({llm, tools})` / `createAgent({model, tools, middleware})`."""
         self._agent_node(name, at)
-        config = _object(module, _first(call))
+        config = object_value(module, first(call))
         if config is None:
             self.result.unresolved.append(_gap("dynamic_tool_list", call, self.path))
             return
@@ -321,26 +316,16 @@ class _Parser:
         for key in ("interruptBefore", "interruptAfter"):  # createReactAgent's "tools" node
             names = entries.get(key)
             if names is not None and _names_tools_node(owner, names):
-                approved.add(_ALL)
+                approved.add(ALL)
         middleware = entries.get("middleware")
         if middleware is not None:
             approved |= self._middleware_approvals(owner, middleware)
         self.approvals[name] = approved
 
     def _standalone_agent(self, call) -> None:
-        declarator = call.parent
-        while declarator is not None and declarator.type in (
-            "await_expression", "parenthesized_expression", "as_expression",
-            "satisfies_expression", "non_null_expression",
-        ):
-            declarator = declarator.parent
-        name = None
-        if declarator is not None and declarator.type == "variable_declarator":
-            target = declarator.child_by_field_name("name")
-            if target is not None and target.type == "identifier":
-                name = text(target)
+        name = variable_name(call)
         if name is None:  # D21: no variable
-            name = f"{_api(self.module, _callee(call))[1]}@{line_of(call)}"
+            name = f"{api(self.module, callee(call))[1]}@{line_of(call)}"
         self._factory_agent(name, self.module, call, call)
 
     def _middleware_approvals(self, module: JsModule, middleware) -> set[str]:
@@ -354,11 +339,11 @@ class _Parser:
             m_owner, m_value = _value(owner, element)
             if m_value is None or m_value.type != "call_expression":
                 continue
-            if _api(m_owner, _callee(m_value)) != ("langchain", "humanInTheLoopMiddleware"):
+            if api(m_owner, callee(m_value)) != ("langchain", "humanInTheLoopMiddleware"):
                 continue
-            options = _object(m_owner, _first(m_value))
+            options = object_value(m_owner, first(m_value))
             interrupt_on = object_entries(options[1])[0].get("interruptOn") if options else None
-            table = _object(options[0], interrupt_on) if interrupt_on is not None else None
+            table = object_value(options[0], interrupt_on) if interrupt_on is not None else None
             if table is None:
                 self.result.unresolved.append(_gap("conditional_approval", m_value, self.path,
                                                    "interruptOn is not a literal object"))
@@ -379,9 +364,9 @@ class _Parser:
             return
         owner, value = _value(module, expr)
         if value is not None and value.type in ("new_expression", "call_expression") and (
-            _factory_kind(*_api(owner, _callee(value))) == "tool_node"
+            _factory_kind(*api(owner, callee(value))) == "tool_node"
         ):
-            expr = _first(value)
+            expr = first(value)
             if expr is None:
                 return
             owner, value = _value(owner, expr)
@@ -431,36 +416,12 @@ class _Parser:
                 "client_implemented_tool", value, owner.path,
                 f"{name}: implemented on the client (.implement()), not analyzed",
             ))
-        calls, rejection, allowlist, complete = [], False, False, False
-        file, line = str(owner.path), line_of(value)
-        function = None
-        if body is not None:
-            fn_owner, function = (
-                (body_owner, body) if body.type in FUNCTION_TYPES else _handler(body_owner, body)
-            )
-            if function is None:
-                self.result.unresolved.append(_gap("unresolved_handler", value, owner.path, name))
-            else:
-                before = len(self.result.unresolved)
-                calls, rejection, allowlist = scan_handler(
-                    fn_owner, function, takes_input=True,
-                    params=schema_params(*schema) if schema else None,
-                    gaps=self.result.unresolved, name=name,
-                )
-                complete = not any(
-                    g.kind == "analysis_limit" for g in self.result.unresolved[before:]
-                )
-                file, line = str(fn_owner.path), line_of(function)
-        params = schema_params(*schema) if schema else None
-        if function is not None and schema_clears(True, params, complete):  # D20
-            allowlist = rejection = True
-        self.result.nodes.append(Node(
-            id=name, kind=NodeKind.TOOL, name=name,
-            provenance=Provenance(origin="langgraph", file=file, line=line),
-            language=Language.JAVASCRIPT, detected_calls=calls,
-            has_rejection=rejection, has_allowlist_check=allowlist,
-            is_interrupt_point=_calls_interrupt(calls),
-        ))
+        node, fn_owner, function = scan_tool(
+            self.result, name=name, origin="langgraph", module=owner, at=value,
+            body_module=body_owner, body=body, schema=schema,
+        )
+        node.is_interrupt_point = _calls_interrupt(node.detected_calls)
+        self.result.nodes.append(node)
         if function is not None:
             self._body_links(name, fn_owner, function)
         return name
@@ -474,10 +435,10 @@ class _Parser:
         if len(args) < 2:
             self.result.unresolved.append(_gap("malformed_add_edge", call, self.path))
             return
-        owner, first = _value(self.module, args[0])
+        owner, head = _value(self.module, args[0])
         starts = (
-            [(owner, s) for s in first.named_children]
-            if first is not None and first.type == "array" else [(self.module, args[0])]
+            [(owner, s) for s in head.named_children]
+            if head is not None and head.type == "array" else [(self.module, args[0])]
         )
         sources = [_endpoint(m, s) for m, s in starts]
         target = _endpoint(self.module, args[1])
@@ -491,7 +452,7 @@ class _Parser:
         if not args:
             self.result.unresolved.append(_gap("malformed_conditional_edges", call, self.path))
             return
-        options = _object(self.module, args[0])
+        options = object_value(self.module, args[0])
         if options is not None:  # addConditionalEdges({source, path, pathMap})
             entries = object_entries(options[1])[0]
             module, source_expr = options[0], entries.get("source")
@@ -520,7 +481,7 @@ class _Parser:
                 self._edge(source, target)
 
     def _compile(self, args: list) -> None:
-        config = _object(self.module, args[0]) if args else None
+        config = object_value(self.module, args[0]) if args else None
         if config is None:
             return
         entries = object_entries(config[1])[0]
@@ -529,8 +490,8 @@ class _Parser:
             if names is None:
                 continue
             owner, value = _value(config[0], names)
-            if _string(owner, value) == _ALL:
-                self.interrupts.add(_ALL)
+            if _string(owner, value) == ALL:
+                self.interrupts.add(ALL)
             elif value is not None and value.type == "array":
                 self.interrupts |= {
                     n for n in (_string(owner, e) for e in value.named_children) if n is not None
@@ -539,21 +500,12 @@ class _Parser:
     # ----------------------------------------------------------------- approvals
 
     def _apply_approvals(self) -> None:
-        delegating: dict[str, set[str]] = defaultdict(set)
-        for edge in self.result.edges:
-            if edge.kind is EdgeKind.DELEGATION:
-                delegating[edge.target].add(edge.source)
         for node in self.result.nodes:
-            if node.provenance.origin != "langgraph":
-                continue
-            if _ALL in self.interrupts or node.id in self.interrupts:
-                node.is_interrupt_point = True
-            agents = delegating.get(node.id)
-            if node.kind is NodeKind.TOOL and agents and all(
-                _ALL in self.approvals.get(a, ()) or node.id in self.approvals.get(a, ())
-                for a in agents
+            if node.provenance.origin == "langgraph" and (
+                ALL in self.interrupts or node.id in self.interrupts
             ):
                 node.is_interrupt_point = True
+        apply_tool_approvals(self.result, "langgraph", self.approvals)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -569,16 +521,8 @@ def _factory_kind(package: str, attr: str) -> str | None:
     return None
 
 
-def _first(call):
-    args = arguments(call)
-    return args[0] if args else None
 
 
-def _object(module: JsModule, expr) -> tuple[JsModule, object] | None:
-    if expr is None:
-        return None
-    owner, value = _value(module, expr)
-    return (owner, value) if value is not None and value.type == "object" else None
 
 
 def _endpoint(module: JsModule, expr) -> str | None:
@@ -587,7 +531,7 @@ def _endpoint(module: JsModule, expr) -> str | None:
         return None
     node = unwrap(expr)
     if node.type in ("identifier", "member_expression"):
-        package, attr = _api(module, node)
+        package, attr = api(module, node)
         if package in _GRAPH_PACKAGES and attr in _SENTINELS:
             return _SENTINELS[attr]
     return _string(module, node)
@@ -613,10 +557,10 @@ def _is_compiled_graph(value) -> bool:
 
 def _names_tools_node(module: JsModule, names) -> bool:
     owner, value = _value(module, names)
-    if _string(owner, value) == _ALL:
+    if _string(owner, value) == ALL:
         return True
     return value is not None and value.type == "array" and any(
-        _string(owner, e) in ("tools", _ALL) for e in value.named_children
+        _string(owner, e) in ("tools", ALL) for e in value.named_children
     )
 
 
@@ -638,27 +582,27 @@ def _tool_spec(module: JsModule, value, hint: str | None):
     """(name, body module, body expression or None, schema (module, node) or None) of a tool
     definition, or None when it is not one."""
     if value.type == "call_expression":
-        package, attr = _api(module, value.child_by_field_name("function"))
+        package, attr = api(module, value.child_by_field_name("function"))
         args = arguments(value)
         if _headless(module, value):
-            fields = _object(module, args[0])
+            fields = object_value(module, args[0])
             name = _string(fields[0], object_entries(fields[1])[0].get("name")) or hint
             return (name, module, None, None) if name else None
         if package in _TOOL_PACKAGES and attr == "tool" and args:
-            fields = _object(module, args[1]) if len(args) > 1 else None
+            fields = object_value(module, args[1]) if len(args) > 1 else None
             entries = object_entries(fields[1])[0] if fields else {}
             name = _string(fields[0], entries.get("name")) if fields else None
             schema = (fields[0], entries["schema"]) if fields and "schema" in entries else None
             return (name or hint), module, args[0], schema
-        if _external(package):
+        if external(package):
             return _named_tool(module, args, hint or attr)  # a third-party tool factory
         return None
     if value.type == "new_expression":
         constructor = value.child_by_field_name("constructor")
-        package, attr = _api(module, constructor)
+        package, attr = api(module, constructor)
         args = arguments(value)
         if package in _TOOL_PACKAGES and attr in _TOOL_CLASSES:
-            config = _object(module, args[0]) if args else None
+            config = object_value(module, args[0]) if args else None
             if config is None:
                 return None
             entries = object_entries(config[1])[0]
@@ -668,7 +612,7 @@ def _tool_spec(module: JsModule, value, hint: str | None):
         local = _local_tool_class(module, constructor)
         if local is not None:
             return local
-        if _external(package):
+        if external(package):
             return _named_tool(module, args, hint or attr)
         return None
     if value.type == "identifier" and hint:  # imported from a package or otherwise opaque
@@ -685,21 +629,18 @@ def _headless(module: JsModule, value) -> bool:
         return False
     args = arguments(value)
     return (
-        _api(module, value.child_by_field_name("function")) == ("langchain", "tool")
+        api(module, value.child_by_field_name("function")) == ("langchain", "tool")
         and len(args) == 1
-        and _object(module, args[0]) is not None
+        and object_value(module, args[0]) is not None
     )
 
 
-def _external(package: str) -> bool:
-    """Imported from a package (not defined in the scanned code, not a global)."""
-    return bool(package) and package.split(".")[0] not in ("local", "this")
 
 
 def _named_tool(module: JsModule, args: list, fallback: str | None):
     """A tool from a library: named by a `name` option if it has one, else by its class/factory."""
     for arg in args:
-        config = _object(module, arg)
+        config = object_value(module, arg)
         if config is not None:
             name = _string(config[0], object_entries(config[1])[0].get("name"))
             if name:

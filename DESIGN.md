@@ -128,7 +128,11 @@ is one of:
    approved only if every agent in the file that uses it approves it. LangGraph.js
    `compile({interruptBefore|interruptAfter})` (`"*"` included), `createReactAgent({interruptBefore:
    ["tools"]})` and an `interrupt()` imported from `@langchain/langgraph` count like their Python
-   counterparts. Framework-injected context
+   counterparts. In the Vercel AI SDK, approval is resolved per agent call the way the SDK
+   resolves it at run time (`resolveToolApproval`, ai 7.1.1): a call's `toolApproval` function
+   decides for every tool; otherwise the call's entry for the tool (`"user-approval"` or `{type:
+   "user-approval"}` count; `"approved"`, `"denied"`, `"not-applicable"` do not); otherwise the
+   tool's own `needsApproval: true`. A function at any level is `conditional_approval`. Framework-injected context
    parameters (`RunContext`, `RunContextWrapper`, ADK `ToolContext`/`tool_context`, AutoGen
    `CancellationToken`) are not treated as model input.
 4. **User-registered override** — an explicit, opt-in entry in a checked-in config file
@@ -156,7 +160,11 @@ is one of:
      not a match-anything body such as `^.*$`); numbers and booleans are *scalar*: untainted but not
      an allowlist; anything else, including every schema the scanner cannot read, is *free text*;
    - the same holds for agent-framework tools whose framework validates arguments before the tool
-     runs (D20; verified for LangChain JS `tool()`, which throws `ToolInputParsingException`);
+     runs (D20; verified for LangChain JS `tool()`, which throws `ToolInputParsingException`, and
+     AI SDK `inputSchema` / v4 `parameters`, checked in `doParseToolCall`, which throws
+     `InvalidToolInputError`). A tool named in a call's `experimental_refineToolInput` gets no
+     credit, because the refinement rewrites the input after it was validated; a provider tool's
+     schema is the provider's and is not read;
    - constrained and scalar parameters are not tainted (`args.mode` is clean, `args.command` is
      not); a constrained parameter acts as a guard on that parameter. With no free-text parameter and
      at least one constrained, the schema alone makes the tool a trust boundary. With free-text
@@ -260,7 +268,12 @@ flowchart LR
   scanned with import-canonicalized calls and input taint) and LangGraph.js / LangChain JS
   (`langgraph.py`: `StateGraph` builders chained or on a variable, `ToolNode`, `createReactAgent`,
   `createAgent`, `tool()` and its class forms, `Command` / `Send` / `ends` routing, approvals;
-  verified against @langchain/langgraph 1.7.7, @langchain/core 1.5.2 and langchain 1.6.10), and
+  verified against @langchain/langgraph 1.7.7, @langchain/core 1.5.2 and langchain 1.6.10), the
+  Vercel AI SDK (`ai_sdk.py`: `generateText` / `streamText` calls and `ToolLoopAgent` /
+  `Experimental_Agent` objects with a `tools` object, tool definitions in every v4-v7 spelling,
+  provider tools with an `execute`, `toolApproval` / `needsApproval`, a tool that runs a sub-agent;
+  verified against ai 7.1.1, 5.0.296 and 4.3.19; the helpers both agent parsers share are in
+  `agents.py`), and
   LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
@@ -435,12 +448,32 @@ internal id (JSON/SARIF keep the stable id).
   body (the client implements it) and is reported as `client_implemented_tool`. Not modeled: the
   `@langchain/langgraph-swarm` and `-supervisor` packages and the functional API (`entrypoint` /
   `task`).
+- **Vercel AI SDK (1.4, roadmap Phase 4b).** An agent is a call site (`generateText` /
+  `streamText`) or an agent object, with no code of its own: its node is named after the function
+  around the call (D21, e.g. a route's `POST`), and that name only locates it (`name_is_locator`),
+  so it is not read for capability keywords; an agent object's variable name still is. A call
+  without `tools` is a plain completion and is not modeled. Not followed, reported: tool lists
+  computed at run time (`await mcpClient.tools()`), agent options passed as an unreadable
+  variable, tools returned by a local function. A tool without `execute` is handled by the
+  application (client-side or by the caller) and is reported as `client_implemented_tool`.
+  Not modeled: `ai/rsc` `streamUI`, the UI hooks, schemas wrapped in `jsonSchema()` / `zodSchema()`
+  (no schema credit). The user's own prompt is not modeled as an untrusted source, as for the
+  other agent frameworks: sources come from what the tools read. Tools built by a local factory
+  (`createDocument({session})` returning `tool({...})`, the pattern of `vercel/ai-chatbot`) are
+  reported as `dynamic_tool_ref`, not followed.
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
   and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
-  LangChain JS and hand-rolled loops are roadmap Phases 4b, 4c and 5. Imports resolve between scanned
-  files by relative path only (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
-  and default imports, `require`); tsconfig path aliases, workspace packages and CommonJS
-  `module.exports` are not resolved. A handler that cannot be found is `unresolved_handler`; an
+  LangChain JS and the AI SDK, and hand-rolled loops, are roadmap Phases 4c and 5. Imports resolve between scanned
+  files by relative path (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
+  and default imports, `require`) and, since Phase 4b.1, through tsconfig / jsconfig path aliases
+  (`extraction/typescript/tsconfig.py`: the nearest config up to the project's `package.json` /
+  `.git`, JSON with comments, relative `extends`, `paths` by longest prefix, `baseUrl`). An alias
+  still resolves only to a scanned file (D2). A specifier that matches a `paths` pattern pointing
+  outside `node_modules`, or starts with `@/`, `~/` or `#` (never npm package names), but reaches
+  no scanned file is reported as `unresolved_import` in a file a parser claimed (assets such as
+  `.css` excepted) and its names are unknown local code, not a package. Not read: an `extends`
+  naming a package, configs generated at build time (Nuxt's `.nuxt/tsconfig.json`), Node
+  `imports` maps. Workspace packages and CommonJS `module.exports` are not resolved. A handler that cannot be found is `unresolved_handler`; an
   unresolvable helper call is silent, as in Python. Not followed: methods on objects other than
   `this` and a variable constructed from a scanned class, functions passed by reference, and
   third-party code. Reads of `process.env` count as credential access only for secret-looking names
@@ -593,7 +626,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (672 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (765 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -605,7 +638,7 @@ author did not write: a real-repo robustness/precision run and an InjecAgent lab
 ## 10. Future work (not implemented)
 
 Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK, Pydantic AI,
-AutoGen AgentChat, Google ADK, FastMCP source and (1.4, optional extra) TypeScript/JavaScript MCP server and LangGraph.js / LangChain JS extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
+AutoGen AgentChat, Google ADK, FastMCP source and (1.4, optional extra) TypeScript/JavaScript MCP server, LangGraph.js / LangChain JS and Vercel AI SDK extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
 scan's files; `Command`/`Send` handoffs and
 `interrupt_before/after`; the `tool-injection` rule; the `EXTERNAL_ACTION` capability; GitHub Action,
 pre-commit hook and PyPI publish workflow.
@@ -613,8 +646,8 @@ pre-commit hook and PyPI publish workflow.
 Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
-- TypeScript agent frameworks still to come (Vercel AI SDK, OpenAI Agents JS) and hand-rolled agent
-  loops (roadmap Phases 4b, 4c and 5); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
+- TypeScript agent frameworks still to come (OpenAI Agents JS) and hand-rolled agent loops
+  (roadmap Phases 4c and 5); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).

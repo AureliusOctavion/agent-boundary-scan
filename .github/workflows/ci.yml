@@ -98,6 +98,20 @@ jobs:
           path: fixtures/safe/langgraph_js_approved_agent
           output: safe-lgjs.sarif
 
+      - name: Vulnerable AI SDK route must fail the gate
+        id: vulnerable_aisdk
+        continue-on-error: true
+        uses: ./
+        with:
+          path: fixtures/vulnerable/ai_sdk_chat_route
+          output: vulnerable-aisdk.sarif
+
+      - name: Approved AI SDK route must pass the gate
+        uses: ./
+        with:
+          path: fixtures/safe/ai_sdk_approved_route
+          output: safe-aisdk.sarif
+
       - name: Prepare a graph whose tool list cannot be resolved statically
         shell: bash
         run: |
@@ -133,4 +147,7 @@ jobs:
           test "${{ steps.vulnerable_lgjs.outcome }}" = "failure" || { echo "LangGraph.js fixture did not fail"; exit 1; }
           python -c "import json; r=json.load(open('vulnerable-lgjs.sarif'))['runs'][0]['results']; assert r, 'no LangGraph.js SARIF results'"
           python -c "import json; r=json.load(open('safe-lgjs.sarif'))['runs'][0]['results']; assert r == [], r"
+          test "${{ steps.vulnerable_aisdk.outcome }}" = "failure" || { echo "AI SDK fixture did not fail"; exit 1; }
+          python -c "import json; r=json.load(open('vulnerable-aisdk.sarif'))['runs'][0]['results']; assert r, 'no AI SDK SARIF results'"
+          python -c "import json; r=json.load(open('safe-aisdk.sarif'))['runs'][0]['results']; assert r == [], r"
           test "${{ steps.strict.outcome }}" = "failure" || { echo "strict did not fail on a gap"; exit 1; }

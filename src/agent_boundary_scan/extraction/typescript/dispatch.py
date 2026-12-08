@@ -4,14 +4,18 @@ parser registry, `PYTHON_PARSERS`).
 The file is read once. A parser runs only when the file mentions one of its byte markers, and the
 file is parsed with tree-sitter only when some parser will run. Each parser decides from the file's
 imports whether it applies (a call named `tool` means something different in every framework) and
-says so, so a syntax error is reported once for any file a parser claimed.
+says so, so a syntax error is reported once for any file a parser claimed. So is an import through
+a path alias (`@/lib/tools`, a tsconfig `paths` pattern) that reaches no scanned file: the code
+behind it is not analyzed, and without the report it would pass for a third-party package.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from agent_boundary_scan.extraction.typescript.ai_sdk import MARKERS as AI_SDK_MARKERS
+from agent_boundary_scan.extraction.typescript.ai_sdk import parse_ai_sdk
 from agent_boundary_scan.extraction.typescript.langgraph import MARKERS as LANGGRAPH_MARKERS
 from agent_boundary_scan.extraction.typescript.langgraph import parse_langgraph
 from agent_boundary_scan.extraction.typescript.mcp_server import MARKERS as MCP_MARKERS
@@ -23,6 +27,7 @@ Parser = Callable[[JsModule, ExtractionResult], bool]
 PARSERS: tuple[tuple[tuple[bytes, ...], Parser], ...] = (
     (MCP_MARKERS, parse_mcp_server),
     (LANGGRAPH_MARKERS, parse_langgraph),
+    (AI_SDK_MARKERS, parse_ai_sdk),
 )
 
 
@@ -44,6 +49,8 @@ def parse_javascript_source(path: str | Path, project: JsProject | None = None) 
     for parse in parsers:
         claimed = parse(module, result) or claimed
 
+    if claimed:
+        result.unresolved.extend(_unresolved_aliases(module, project))
     if claimed and module.root.has_error:
         broken = next(
             (n for n in walk(module.root, frozenset()) if n.type == "ERROR" or n.is_missing),
@@ -58,3 +65,28 @@ def parse_javascript_source(path: str | Path, project: JsProject | None = None) 
             )
         )
     return result
+
+
+# Assets imported through an alias (a stylesheet, an image, JSON data) hold no code to analyze.
+_ASSET_SUFFIXES = frozenset({
+    ".css", ".scss", ".sass", ".less", ".styl", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".avif", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav",
+    ".webm", ".json", ".txt", ".md", ".html",
+})
+
+
+def _unresolved_aliases(module: JsModule, project: JsProject) -> list[Unresolved]:
+    return [
+        Unresolved(
+            kind="unresolved_import",
+            detail=f"{spec}: path alias that reaches no scanned file; the code behind it is not "
+                   "analyzed",
+            file=str(module.path),
+            line=module.source_lines.get(spec),
+        )
+        for spec in sorted(module.sources)
+        if not spec.startswith(".")
+        and PurePosixPath(spec).suffix.lower() not in _ASSET_SUFFIXES
+        and project.is_alias(module.path, spec)
+        and project.resolve(module.path, spec) is None
+    ]

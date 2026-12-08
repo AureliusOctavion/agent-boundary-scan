@@ -81,6 +81,32 @@ gzip tool, and lookups used for filtering and search cleared the memory server's
 not followed, which hid all of the memory server's writes behind keyword guesses. Scan time: servers
 0.8s -> 1.7s default; the other repos are unchanged within noise.
 
+**Phase 4b (Vercel AI SDK, 2026-12-07): three new pins**, `vercel/ai` (the SDK monorepo and its
+examples), `vercel/ai-chatbot` (the Next.js chat template) and
+`vercel-labs/ai-sdk-preview-roundtrips` (a small v4 app). Every existing repo is identical, findings
+and unresolved items alike, and scans no slower. `vercel/ai`: 54 findings (with or without
+tests), no crashes, about 50 s for 6,714 files (most of the monorepo imports `ai`, so the parser
+reads 4,745 files; an app reads only its route files). True positives by the rules: 19 CRITICAL
+tool-injection (example `shell` provider tools whose `execute` runs model-written commands, and
+`calculator` tools that `eval` model text), `submit` fetching a model-chosen URL, and
+`google_search` -> `url_context` (MEDIUM). 27 LOW keyword findings: mock `search_files` ->
+`send_email` pairs in the tool-search examples, and agent objects named `...WebFetchAgent`. The
+MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
+`client_implemented_tool` (example tools with no `execute`), 31 `dynamic_tool_ref` / 23
+`dynamic_tool_list` (tools from functions or `await mcp.tools()`), 14 `conditional_approval`
+(approval examples). `ai-sdk-preview-roundtrips`: 0 findings (read-only tools on mock data,
+plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
+names only, because every tool is imported through the `@/` alias.
+
+**Phase 4b.1 (tsconfig path aliases, 2026-12-07), same pins.** Every repo is identical except:
+`vercel/ai-chatbot` 3 LOW name-only findings -> 1 HIGH/HIGH: `getWeather`'s body is now read
+and the model's values reach `fetch` (true by the rule; the host is fixed and the values only go
+in the query string, so low real risk). Its other 4 tools are built by local factories
+(`createDocument({session})`) and are reported as `dynamic_tool_ref`. `vercel/ai`: one finding
+now anchors at the tool's own file, one tool now reaches a local factory (`dynamic_tool_ref`),
+and 1 `unresolved_import` (`~/shared/...` in a Nuxt example, whose alias is defined in a
+generated `.nuxt/tsconfig.json`). Scan times unchanged.
+
 **Phase 4a (LangGraph.js / LangChain JS, 2026-12-07): three new pins**, `langchain-ai/langgraphjs`,
 `langchain-ai/open-canvas` (a LangGraph.js app) and `langchain-ai/agents-from-scratch-ts` (a
 human-in-the-loop email agent). Every existing repo is identical except `langgraph`, +2 unresolved
@@ -88,8 +114,8 @@ human-in-the-loop email agent). Every existing repo is identical except `langgra
 `langgraphjs`: 15 findings default / 23 with tests, no crashes, about 4-5 s. Real by the rules: the
 `calculator` / `calculate` example tools evaluate model text with `Function(...)` (CRITICAL
 tool-injection, and a LOW confused-deputy from `search_web`); 4 lines repeat because two agent files
-share one tool file (each file is its own graph; the same duplication exists for Python, pending
-review). LOW keyword findings: the swarm example's mock `book_flight` / `book_hotel` and the
+share one tool file (each file is its own graph; fixed after review: exact duplicates are
+dropped, so `langgraphjs` reports 10 findings default / 19 with tests). LOW keyword findings: the swarm example's mock `book_flight` / `book_hotel` and the
 `transfer*` handoff tools; one from a `*.test-d.ts` type test, now skipped as test code. Unresolved:
 34 `malformed_tool` from a recorded-messages JSON read as an MCP manifest (pre-existing), 12
 `duplicate_node_name` (two graphs in one file reusing names, the known Phase 6 item), and factory

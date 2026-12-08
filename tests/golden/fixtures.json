@@ -1,4 +1,23 @@
 {
+  "safe/ai_sdk_approved_route/app/api/chat/route.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": [
+      {
+        "detail": "tools",
+        "file": "safe/ai_sdk_approved_route/app/api/chat/route.ts",
+        "kind": "dynamic_tool_list",
+        "line": 12
+      }
+    ]
+  },
+  "safe/ai_sdk_approved_route/lib/tools.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/autogen_approval.py": {
     "findings": [],
     "notes": [],
@@ -84,6 +103,31 @@
     "unresolved": []
   },
   "safe/validated_langgraph.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/ai_sdk_chat_route/app/api/chat/route.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": [
+      {
+        "detail": "tools",
+        "file": "vulnerable/ai_sdk_chat_route/app/api/chat/route.ts",
+        "kind": "dynamic_tool_list",
+        "line": 12
+      },
+      {
+        "detail": "@/lib/tools: path alias that reaches no scanned file; the code behind it is not analyzed",
+        "file": "vulnerable/ai_sdk_chat_route/app/api/chat/route.ts",
+        "kind": "unresolved_import",
+        "line": 8
+      }
+    ]
+  },
+  "vulnerable/ai_sdk_chat_route/lib/tools.ts": {
     "findings": [],
     "notes": [],
     "truncated": false,

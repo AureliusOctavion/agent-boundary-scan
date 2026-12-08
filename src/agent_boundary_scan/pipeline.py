@@ -270,6 +270,9 @@ def _kind_of(p: Path) -> str | None:
     if p.suffix == ".py":
         return "python"  # LangGraph and/or FastMCP, resolved by parse_python_source
     if p.suffix == ".json":
+        # TypeScript project config, read for path aliases (extraction/typescript/tsconfig.py)
+        if p.name.startswith(("tsconfig", "jsconfig")):
+            return None
         return "mcp"
     if p.suffix in _JS_SUFFIXES and not p.name.endswith(_JS_IGNORED):
         return "javascript"
