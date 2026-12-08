@@ -229,14 +229,14 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   function (`getTools()`, `makeNode(1)`).
 - LangGraph.js (chained `addNode` / `addEdge`, `createReactAgent`, `tool()`, interrupts).
 - Vercel AI SDK (`generateText` / `streamText` with `tools: {name: tool({execute})}`).
-- **4b Vercel AI SDK** *(implemented 2026-12-07, awaiting review and push)*. Notes: agents named
+- **4b Vercel AI SDK** *(done 2026-12-07; CI green on all 9 jobs, commit f86a7e1)*. Notes: agents named
   after their enclosing function are display-only names (`name_is_locator`, approved 2026-12-07: a
   route's `POST` was read as network egress). Two agents with one name in a file get `@<line>`
   rather than being merged. Approval follows the SDK's precedence (`toolApproval` before
   `needsApproval`), checked in `resolveToolApproval`. Found while triaging: Next.js apps import
   through the `@/` tsconfig alias, which was not resolved and not reported.
 - **4b.1 tsconfig path aliases** *(approved 2026-12-07: resolve `paths` / `baseUrl` and report
-  what stays unresolved; implemented, awaiting review and push)*. Shared resolver, so MCP servers
+  what stays unresolved; done 2026-12-07, same commit f86a7e1)*. Shared resolver, so MCP servers
   gain it too. Corpus: `vercel/ai-chatbot` tool bodies now read; 2 `unresolved_import` in `vercel/ai`
   examples (a Nuxt alias defined in a generated config; one factory now reached). Candidate
   improvement for both languages, still open: follow a tool (list) or node function returned by
