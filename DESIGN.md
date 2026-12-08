@@ -442,8 +442,11 @@ internal id (JSON/SARIF keep the stable id).
   team formed a "cycle").
 - **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
   parser: one graph per file; conditional edges without a literal path map, computed node names
-  and edges, node functions returned by a factory (`makeNode(1)`), and tool lists returned by a
-  function (`getTools()`) are reported, not guessed; tools invoked by dynamic lookup inside a node
+  and edges are reported, not guessed. Node functions, tools and tool lists returned by a function
+  of the scanned code (`makeNode(1)`, `getTools()`) are read through what it returns (D23: an
+  arrow's body or each direct `return`; arguments are not substituted; a node or tool with several
+  possible returns is reported; a tool list takes the union of its returns, with computed parts
+  still reported); `Object.values(obj)` lists an object's values. Tools invoked by dynamic lookup inside a node
   (`toolsByName[name].invoke(...)`) are not seen. A headless `tool({name, schema})` has no server
   body (the client implements it) and is reported as `client_implemented_tool`. Not modeled: the
   `@langchain/langgraph-swarm` and `-supervisor` packages and the functional API (`entrypoint` /
@@ -454,13 +457,15 @@ internal id (JSON/SARIF keep the stable id).
   so it is not read for capability keywords; an agent object's variable name still is. A call
   without `tools` is a plain completion and is not modeled. Not followed, reported: tool lists
   computed at run time (`await mcpClient.tools()`), agent options passed as an unreadable
-  variable, tools returned by a local function. A tool without `execute` is handled by the
+  variable, a tool factory with several possible returns. Tools and `tools` objects returned by a
+  function of the scanned code (`createDocument({session})`, the pattern of `vercel/ai-chatbot`)
+  are read through what it returns (D23). A provider made in code (`const anthropic =
+  createAnthropic(...)`) is still that package's provider (D24). A tool without `execute` is handled by the
   application (client-side or by the caller) and is reported as `client_implemented_tool`.
   Not modeled: `ai/rsc` `streamUI`, the UI hooks, schemas wrapped in `jsonSchema()` / `zodSchema()`
   (no schema credit). The user's own prompt is not modeled as an untrusted source, as for the
-  other agent frameworks: sources come from what the tools read. Tools built by a local factory
-  (`createDocument({session})` returning `tool({...})`, the pattern of `vercel/ai-chatbot`) are
-  reported as `dynamic_tool_ref`, not followed.
+  other agent frameworks: sources come from what the tools read. Python parsers do not follow
+  local factories yet (logged on the roadmap; no case in the benchmark corpus).
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
   and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
   LangChain JS and the AI SDK, and hand-rolled loops, are roadmap Phases 4c and 5. Imports resolve between scanned

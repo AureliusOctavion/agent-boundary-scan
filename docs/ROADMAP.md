@@ -31,6 +31,8 @@ once they ship; this file tracks the plan and its status.
 | D20 | Schema checks in agent tools (approved 2026-12-07) | LangChain JS `tool()`, AI SDK `tool()` and OpenAI Agents JS `tool()` validate arguments before the tool runs (verified in @langchain/core 1.5.2, ai 7.1.1, @openai/agents-core 0.23.1), so D13 as relaxed applies. A tool with AI SDK `experimental_refineToolInput` gets no schema credit (it rewrites input after validation). |
 | D21 | Names of agents without a variable (approved 2026-12-07) | `Agent` / `ToolLoopAgent` / `createAgent` / `createReactAgent` take their variable's name, as in Python. A `generateText` / `streamText` call takes its enclosing function's name (e.g. `POST`); with none, `generateText@<line>`. |
 | D22 | Python parity for approvals (approved 2026-12-07) | LangChain `HumanInTheLoopMiddleware(interrupt_on=...)` (4a) and OpenAI Agents `needs_approval=True` (4c) count under D19. Python `interrupt_on` has no `when`; `True` or a config counts, `False` does not. |
+| D23 | Following local factories (approved 2026-12-08) | A tool, tool list or graph node given as a call to a function of the scanned code (`createDocument({session})`, `getTools()`, `makeNode(1)`) is read through what the function returns: an arrow's expression body or each direct `return`, nested factories followed up to 8 levels. One tool / node needs exactly one returned definition (else reported); a tool list is the union of every return (`[...]`, an object's values, `Object.values(obj)`), computed parts still reported. Arguments are not substituted. Applies only where nothing was found before, so a wrapper call keeps scanning the function passed to it. AI SDK and LangGraph.js; Python parity logged for later (no corpus evidence). |
+| D24 | Providers created in code (approved 2026-12-08) | `const anthropic = createAnthropic(...)` makes `anthropic.tools.x(...)` that package's provider tool: its `execute` is scanned, with no schema credit. Fixes a 4b gap (reported as `dynamic_tool_ref`). |
 
 ## Gates every phase must pass before it is "done"
 
@@ -238,9 +240,12 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
 - **4b.1 tsconfig path aliases** *(approved 2026-12-07: resolve `paths` / `baseUrl` and report
   what stays unresolved; done 2026-12-07, same commit f86a7e1)*. Shared resolver, so MCP servers
   gain it too. Corpus: `vercel/ai-chatbot` tool bodies now read; 2 `unresolved_import` in `vercel/ai`
-  examples (a Nuxt alias defined in a generated config; one factory now reached). Candidate
-  improvement for both languages, still open: follow a tool (list) or node function returned by
-  a local function (`createDocument({session})`, `getTools()`, `makeNode(1)`).
+  examples (a Nuxt alias defined in a generated config; one factory now reached).
+- **4b.2 local factories and providers made in code** *(D23/D24 approved 2026-12-08; done
+  2026-12-08)*. AI SDK and LangGraph.js. Corpus: 33 gaps gone in `vercel/ai`, all 4 in
+  `vercel/ai-chatbot`, 6 node factories in langgraphjs; 8 new findings, 6 of them LOW from tool-name keywords alone.
+  Open, logged for later: **Python parity** (no corpus case today), and the keyword heuristic
+  firing on tool names such as `requestSuggestions` (`request` -> network egress).
 - OpenAI Agents JS (tools, handoffs, guardrails).
 
 ### Phase 5 — Hand-rolled agent loops

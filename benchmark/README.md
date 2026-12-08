@@ -98,6 +98,18 @@ MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
 plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
 names only, because every tool is imported through the `@/` alias.
 
+**D23/D24 (local factories, providers made in code, 2026-12-08), same pins.** Python repos and
+`servers` identical. `vercel/ai-chatbot`: its 4 factory tools are read (4 `dynamic_tool_ref` ->
+0 unresolved); 1 -> 4 findings, the 3 new ones HIGH/LOW confused-deputy from tool-name keywords
+only (`createDocument`, `updateDocument`, `requestSuggestions`: the keyword heuristic, not the
+bodies). `agents-from-scratch-ts`: `getTools()` read, 0 -> 2 HIGH/LOW keyword-only findings
+(`write_email`, `question` -> `triage_email`); its filtered branch stays `dynamic_tool_list`.
+`langgraphjs`: 6 `unresolved_node_action` (`makeNarratorNode(n)`) gone, findings unchanged.
+`vercel/ai`: 179 -> 146 unresolved (30 `dynamic_tool_ref`, 3 `dynamic_tool_list`), 54 -> 57
+findings: a local-filesystem memory tool built by a factory (HIGH/HIGH tool-injection, model
+paths reach `fs.writeFile`; true), and two web-search -> URL-fetch provider-tool paths now named
+(D24). Scan times unchanged.
+
 **Phase 4b.1 (tsconfig path aliases, 2026-12-07), same pins.** Every repo is identical except:
 `vercel/ai-chatbot` 3 LOW name-only findings -> 1 HIGH/HIGH: `getWeather`'s body is now read
 and the model's values reach `fetch` (true by the rule; the host is fixed and the values only go

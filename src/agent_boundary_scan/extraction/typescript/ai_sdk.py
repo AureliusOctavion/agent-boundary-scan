@@ -30,10 +30,15 @@ Resolved, in a file importing `ai` (or `@ai-sdk/*`; names are matched through th
     reported as `conditional_approval`. A tool shared by several agents in the file counts as
     approved only if every one of them approves it;
   - an agent call inside a tool's `execute` (a tool that runs a sub-agent) -> DELEGATION from the
-    tool to that agent.
+    tool to that agent;
+  - D23: a tool or `tools` object given as a call to a function of the scanned code
+    (`createDocument({session})`, `buildTools(ctx)`) is read through what the function returns;
+    a tool needs exactly one returned definition. D24: a provider made in code
+    (`const anthropic = createAnthropic(...)`) is still that package's provider.
 
 Not followed, reported as Unresolved: tool lists computed at run time (`await mcp.tools()`), agent
-options passed as a variable that cannot be read, tools returned by a local function. Not modeled:
+options passed as a variable that cannot be read, a factory with several possible returns. Not
+modeled:
 `ai/rsc` `streamUI`, `useChat` client tools, schemas wrapped in `jsonSchema(...)` / `zodSchema(...)`
 (no schema credit).
 """
@@ -48,6 +53,7 @@ from agent_boundary_scan.extraction.typescript.agents import (
     external,
     first,
     object_value,
+    returned_values,
     scan_tool,
     variable_name,
 )
@@ -235,6 +241,12 @@ class _Parser:
         """(tool name, module, value expression) of a `tools` object: literal keys, spreads and
         constants, across files."""
         owner, value = _value(module, expr)
+        returned = returned_values(owner, value) if value is not None else None
+        if returned and depth <= _MAX_DEPTH:  # D23: `tools: buildTools(ctx)`
+            out = []
+            for m, e in returned:
+                out.extend(self._entries(m, e, at, depth + 1))
+            return out
         if value is None or value.type != "object" or depth > _MAX_DEPTH:
             self.result.unresolved.append(_gap(
                 "dynamic_tool_list", at, self.path, " ".join(text(expr).split())[:120]
@@ -251,6 +263,16 @@ class _Parser:
         owner, value = _value(module, element)
         if value is None:
             value = unwrap(element)
+        returned = returned_values(owner, value)
+        if returned is not None and len(returned) != 1:  # D23: one tool needs one definition
+            detail = f"{key}: {len(returned)} possible return values"
+            self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+            return None
+        if returned:  # `createDocument({session})` returning `tool({...})`
+            ret_owner, ret = returned[0]
+            owner, value = _value(ret_owner, ret)
+            if value is None:
+                owner, value = ret_owner, ret
         spec = _tool_spec(owner, value)
         if spec is None:
             detail = f"{key}: {' '.join(text(element).split())}"[:120]
@@ -304,6 +326,7 @@ def _tool_spec(module: JsModule, value):
         return (module, value), "tool"
     if value.type == "call_expression":
         package, attr = api(module, callee(value))
+        package = _created_by_package(module, callee(value)) or package  # D24
         options = object_value(module, first(value))
         if package in _PACKAGES and attr in _TOOL_FACTORIES:
             return (options, "tool") if options is not None else None
@@ -320,6 +343,24 @@ def _tool_spec(module: JsModule, value):
         if binding is None or binding.kind in ("import", "param"):
             return None, "opaque"
     return None
+
+
+def _created_by_package(module: JsModule, function) -> str | None:
+    """D24: the package that made the object a method is called on, when it was made in code:
+    `const anthropic = createAnthropic(...)` -> `anthropic.tools.x()` is "@ai-sdk/anthropic"."""
+    root = unwrap(function)
+    while root is not None and root.type == "member_expression":
+        root = root.child_by_field_name("object")
+    if root is None or root is unwrap(function) or root.type != "identifier":
+        return None
+    binding = module.lookup(text(root), root)
+    if binding is None or binding.kind != "value" or binding.node is None:
+        return None
+    made = unwrap(binding.node)
+    if made.type not in ("call_expression", "new_expression"):
+        return None
+    package = api(binding.module, callee(made))[0]
+    return package if external(package) else None
 
 
 def _status(module: JsModule, setting, tool_level: bool = False) -> bool | None:

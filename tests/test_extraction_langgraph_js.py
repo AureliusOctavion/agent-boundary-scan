@@ -394,3 +394,85 @@ def test_confused_deputy_across_tool_files(tmp_path):
     rules = {(f.rule_id, f.source_id, f.sink_id) for f in report.findings}
     assert ("confused-deputy", "fetch_it", "run") in rules
     assert any(f.rule_id == "tool-injection" and f.sink_id == "run" for f in report.findings)
+
+
+# --------------------------------------------------------------------------- local factories (D23)
+
+_GRAPH = 'const g = new StateGraph(S).addNode("n", {action}).addEdge(START, "n").compile();\n'
+
+
+def _exec_in(node):
+    return any(c.qualified_name == "child_process.execSync" for c in node.detected_calls)
+
+
+@pytest.mark.parametrize("factory,action", [
+    # the ui-multimodal pattern: a curried arrow returning the node function
+    ("const makeNode = (i) => async (state) => execSync(state.c[i]);\n", "makeNode(1)"),
+    ("function makeNode(i) { return async function (state) { return execSync(state.c); }; }\n",
+     "makeNode(2)"),
+    ("async function run(state) { return execSync(state.c); }\n"
+     "const makeNode = () => run;\n", "makeNode()"),
+])
+def test_a_node_built_by_a_local_factory_is_read(tmp_path, factory, action):
+    result = _extract(tmp_path, _HEAD + factory + _GRAPH.replace("{action}", action))
+    assert _exec_in(_nodes(result)["n"])
+    assert "unresolved_node_action" not in _kinds(result)
+
+
+def test_a_wrapper_still_scans_the_function_passed_to_it(tmp_path):
+    # D23 applies only where nothing was found: the wrapped function is the node's behavior
+    source = _HEAD + ("const withRetry = (fn) => async (s) => { return fn(s); };\n"
+                      + _GRAPH.replace("{action}", "withRetry(async (s) => execSync(s.c))"))
+    assert _exec_in(_nodes(_extract(tmp_path, source))["n"])
+
+
+def test_a_node_factory_with_several_returns_is_reported(tmp_path):
+    source = _HEAD + ("function makeNode(i) { if (i) return async (s) => execSync(s.c); "
+                      "return async (s) => s; }\n" + _GRAPH.replace("{action}", "makeNode(1)"))
+    result = _extract(tmp_path, source)
+    assert any(u.kind == "unresolved_node_action" and "2 possible return values" in u.detail
+               for u in result.unresolved)
+
+
+@pytest.mark.parametrize("factory,tools", [
+    ("function getTools() { return [run, fetchIt]; }\n", "getTools()"),
+    ("async function getTools() { return [run, fetchIt]; }\nconst tools = await getTools();\n",
+     "tools"),
+    ("const ALL = { run, fetch_it: fetchIt };\n", "Object.values(ALL)"),
+    ("const getTools = () => Object.values({ run, ...{ fetch_it: fetchIt } });\n", "getTools()"),
+])
+def test_a_tool_list_built_by_a_local_factory_is_read(tmp_path, factory, tools):
+    source = _HEAD + _RUN + _FETCH + factory + f"createReactAgent({{ llm, tools: {tools} }});\n"
+    result = _extract(tmp_path, source)
+    assert {t for _, t in _edges(result, EdgeKind.DELEGATION)} == {"run", "fetch_it"}
+    assert "dynamic_tool_list" not in _kinds(result)
+
+
+def test_a_computed_branch_of_a_tool_list_factory_is_still_reported(tmp_path):
+    # the agents-from-scratch-ts getTools(): a filtered subset, or every value of a table
+    source = _HEAD + _RUN + _FETCH + (
+        "function getTools(names) {\n"
+        "  const all = { run, fetch_it: fetchIt };\n"
+        "  if (names) return names.filter((n) => n in all).map((n) => all[n]);\n"
+        "  return Object.values(all);\n}\n"
+        "createReactAgent({ llm, tools: getTools() });\n")
+    result = _extract(tmp_path, source)
+    assert {t for _, t in _edges(result, EdgeKind.DELEGATION)} == {"run", "fetch_it"}
+    assert "dynamic_tool_list" in _kinds(result)
+
+
+def test_a_tool_built_by_a_local_factory_is_read(tmp_path):
+    source = _HEAD + ("const makeRun = () => tool(async ({ c }) => execSync(c), "
+                      '{ name: "run", schema: z.object({ c: z.string() }) });\n'
+                      "createReactAgent({ llm, tools: [makeRun()] });\n")
+    result = _extract(tmp_path, source)
+    assert _exec_in(_nodes(result)["run"]) and "dynamic_tool_ref" not in _kinds(result)
+
+
+def test_a_tool_factory_with_several_returns_is_reported(tmp_path):
+    source = _HEAD + _RUN + _FETCH + (
+        "function pick(safe) { if (safe) return fetchIt; return run; }\n"
+        "createReactAgent({ llm, tools: [pick(true)] });\n")
+    result = _extract(tmp_path, source)
+    assert _edges(result, EdgeKind.DELEGATION) == []  # neither guessed
+    assert "dynamic_tool_ref" in _kinds(result)

@@ -290,7 +290,10 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   (OpenAI Agents JS is next on the roadmap). Imports are followed by relative path and through
   tsconfig / jsconfig path aliases (`paths`, `baseUrl`, `extends`; `@/lib/tools`, the Next.js
   default). An alias that reaches no scanned file (`@/`, `~/` and `#` imports always count as
-  aliases) is reported as `unresolved_import` rather than taken for a package. It needs the `[ts]` extra: without it those files are
+  aliases) is reported as `unresolved_import` rather than taken for a package. A tool, tool list
+  or graph node built by a function of your own code (`createDocument({session})`, `getTools()`,
+  `makeNode(1)`) is read through what that function returns; one with several possible returns
+  is reported. It needs the `[ts]` extra: without it those files are
   reported as "not analyzed" (and fail `--strict`). A zod parameter restricted to fixed values
   (`z.enum`, `z.literal`, an anchored `.regex(/^...$/)`) is checked by the framework before the
   tool runs, so it counts as an allowlist on that parameter; a tool with free `z.string()`

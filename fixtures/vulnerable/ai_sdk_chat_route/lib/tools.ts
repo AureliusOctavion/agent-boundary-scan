@@ -11,9 +11,14 @@ export const tools = {
       return await response.text();
     },
   }),
-  runCommand: tool({
+  // built by a factory, as vercel/ai-chatbot builds its tools (decision D23)
+  runCommand: createRunCommand({ cwd: "/srv/build" }),
+};
+
+function createRunCommand({ cwd }: { cwd: string }) {
+  return tool({
     description: "Run a shell command on the build host",
     inputSchema: z.object({ command: z.string() }),
-    execute: async ({ command }) => execSync(command, { encoding: "utf8" }),
-  }),
-};
+    execute: async ({ command }) => execSync(command, { cwd, encoding: "utf8" }),
+  });
+}

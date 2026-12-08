@@ -366,3 +366,90 @@ def test_shares_a_file_with_langgraph_without_clashing(tmp_path):
     result = _extract(tmp_path, source)
     ids = [n.id for n in result.nodes]
     assert len(ids) == len(set(ids)) and "run" in ids and "run@5" in ids
+
+
+# --------------------------------------------------------------------------- local factories (D23)
+
+_SHELL_TOOL = ("tool({ inputSchema: z.object({ c: z.string() }), "
+               "execute: async ({ c }) => execSync(c) })")
+
+
+@pytest.mark.parametrize("factory,use", [
+    (f"const makeShell = (opts) => {_SHELL_TOOL};\n", "makeShell({ session })"),
+    (f"function makeShell(opts) {{ const t = {_SHELL_TOOL}; return t; }}\n", "makeShell({})"),
+    # a factory returning another factory's tool
+    (f"const inner = () => {_SHELL_TOOL};\nconst makeShell = () => inner();\n", "makeShell()"),
+    # a return inside a nested callback is not the factory's
+    (f"function makeShell() {{ const f = () => {{ return 1; }}; return {_SHELL_TOOL}; }}\n",
+     "makeShell()"),
+])
+def test_a_tool_built_by_a_local_factory_is_read(tmp_path, factory, use):
+    source = _HEAD + factory + f"await generateText({{ model, tools: {{ shell: {use} }} }});\n"
+    result = _extract(tmp_path, source)
+    assert _tainted_exec(_nodes(result)["shell"])
+    assert "dynamic_tool_ref" not in _kinds(result)
+
+
+def test_a_factory_in_another_file_is_followed(tmp_path):
+    factory = _HEAD + (
+        f"export function createShell({{ session }}) {{ return {_SHELL_TOOL}; }}\n")
+    source = _HEAD + ('import { createShell } from "./tools/shell";\n'
+                      "await generateText({ model, tools: "
+                      "{ shell: createShell({ session }) } });\n")
+    node = _nodes(_extract(tmp_path, source, **{"tools__shell.ts": factory}))["shell"]
+    assert _tainted_exec(node) and node.provenance.file.endswith("shell.ts")
+
+
+def test_a_factory_with_several_returns_is_reported(tmp_path):
+    source = _HEAD + (f"function makeShell(x) {{ if (x) return {_SHELL_TOOL}; return other; }}\n"
+                      "await generateText({ model, tools: { shell: makeShell(1) } });\n")
+    result = _extract(tmp_path, source)
+    assert "shell" not in _nodes(result)
+    assert any(u.kind == "dynamic_tool_ref" and "2 possible return values" in u.detail
+               for u in result.unresolved)
+
+
+def test_factory_arguments_are_not_model_input(tmp_path):
+    source = _HEAD + ("const makeRunner = (cmd) => tool({ inputSchema: z.object({}), "
+                      "execute: async () => execSync(cmd) });\n"
+                      "await generateText({ model, tools: { runner: makeRunner('ls') } });\n")
+    node = _nodes(_extract(tmp_path, source))["runner"]
+    calls = [c for c in node.detected_calls if c.qualified_name == "child_process.execSync"]
+    assert calls and not any(c.tainted for c in calls)
+
+
+@pytest.mark.parametrize("factory,use", [
+    ("const buildTools = (ctx) => ({ run, fetchIt });\n", "buildTools(ctx)"),
+    ("async function getTools() { return { run, fetchIt }; }\n", "await getTools()"),
+    ("function getTools(all) { if (all) return { run, fetchIt }; return { run }; }\n",
+     "getTools(true)"),
+])
+def test_a_tools_object_built_by_a_local_factory_is_read(tmp_path, factory, use):
+    source = _HEAD + _RUN + _FETCH + factory + f"await generateText({{ model, tools: {use} }});\n"
+    result = _extract(tmp_path, source)
+    assert {t for _, t in _delegations(result)} == {"run", "fetchIt"}
+    assert "dynamic_tool_list" not in _kinds(result)
+
+
+# ---------------------------------------------------------------------- providers in code (D24)
+
+
+def test_a_provider_created_in_code_is_still_a_provider(tmp_path):
+    source = _HEAD + ('import { createAnthropic } from "@ai-sdk/anthropic";\n'
+                      "const anthropic = createAnthropic({ apiKey });\n"
+                      "await generateText({ model, tools: {\n"
+                      "  bash: anthropic.tools.bash_20250124({\n"
+                      "    execute: async ({ command }) => execSync(command) }),\n"
+                      "  web: anthropic.tools.webSearch_20250305({ maxUses: 3 }) } });\n")
+    result = _extract(tmp_path, source)
+    nodes = _nodes(result)
+    assert _tainted_exec(nodes["bash"]) and not nodes["bash"].has_allowlist_check
+    assert nodes["web"].detected_calls == []
+    assert "dynamic_tool_ref" not in _kinds(result)
+
+
+def test_an_object_made_by_local_code_is_not_a_provider(tmp_path):
+    source = _HEAD + ("function makeKit() { return { tools: {} }; }\n"
+                      "const kit = makeKit();\n"
+                      "await generateText({ model, tools: { web: kit.tools.search({}) } });\n")
+    assert "dynamic_tool_ref" in _kinds(_extract(tmp_path, source))

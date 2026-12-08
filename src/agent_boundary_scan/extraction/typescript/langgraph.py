@@ -23,6 +23,10 @@ imports, so `tool` from another package is never taken for LangChain's):
     `client_implemented_tool`. Tool bodies are scanned like MCP handlers, and a zod
     schema counts as for MCP tools (D13 relaxed, D20): LangChain validates input before the tool
     runs (`ToolInputParsingException`);
+  - D23: a tool, tool list or node function given as a call to a function of the scanned code
+    (`getTools()`, `makeNode(1)`) is read through what it returns, where nothing was found
+    otherwise (a wrapper call still scans the function passed to it); `Object.values(obj)` lists
+    an object's values;
   - human approval (D19): `compile({interruptBefore|interruptAfter})`, `interrupt()`,
     `createReactAgent({interruptBefore: ["tools"]})`, and `humanInTheLoopMiddleware({interruptOn:
     {name: true | {allowedDecisions}}})`. A `when:` predicate decides at run time, so it does not
@@ -45,6 +49,7 @@ from agent_boundary_scan.extraction.typescript.agents import (
     external,
     first,
     object_value,
+    returned_values,
     scan_tool,
     variable_name,
 )
@@ -228,6 +233,18 @@ class _Parser:
                 self._ends(name, owner, options)
                 return
         fn_owner, function = _handler(self.module, action)
+        if function is None and value is not None:  # D23: `makeNode(1)` returning the function
+            returned = returned_values(owner, value)
+            if returned is not None and len(returned) == 1:
+                fn_owner, function = _handler(*returned[0])
+            elif returned is not None:
+                self._agent_node(name, call)
+                self.result.unresolved.append(_gap(
+                    "unresolved_node_action", call, self.path,
+                    f"{name}: {len(returned)} possible return values",
+                ))
+                self._ends(name, owner, options)
+                return
         if function is None:
             self._agent_node(name, call)
             if not _is_compiled_graph(value):
@@ -378,7 +395,18 @@ class _Parser:
                 )
 
     def _elements(self, module: JsModule, value, expr, at, depth: int = 0) -> list:
-        """The tool expressions of a list: literal arrays, spreads and constants, across files."""
+        """The tool expressions of a list: literal arrays, spreads and constants, across files;
+        D23: what a function of the scanned code returns (`getTools()`); `Object.values(obj)`."""
+        if value is not None and value.type == "call_expression" and depth <= _MAX_DEPTH:
+            if api(module, callee(value)) == ("Object", "values"):
+                return self._object_values(module, first(value), expr, at, depth + 1)
+            returned = returned_values(module, value)
+            if returned:
+                out = []
+                for m, e in returned:
+                    owner, inner = _value(m, e)
+                    out += self._elements(owner, inner, e, at, depth + 1)
+                return out
         if value is None or value.type != "array" or depth > _MAX_DEPTH:
             self.result.unresolved.append(_gap("dynamic_tool_list", at, self.path,
                                                " ".join(text(expr).split())[:120]))
@@ -395,6 +423,19 @@ class _Parser:
                 out.append((module, element))
         return out
 
+    def _object_values(self, module: JsModule, expr, whole, at, depth: int) -> list:
+        """`Object.values(obj)`: the values of an object literal (spreads followed)."""
+        table = object_value(module, expr) if expr is not None else None
+        if table is None or depth > _MAX_DEPTH:
+            self.result.unresolved.append(_gap("dynamic_tool_list", at, self.path,
+                                               " ".join(text(whole).split())[:120]))
+            return []
+        entries, spreads = object_entries(table[1])
+        out = []
+        for spread in spreads:
+            out += self._object_values(table[0], spread, whole, at, depth + 1)
+        return out + [(table[0], v) for v in entries.values()]
+
     def _tool(self, module: JsModule, element, at) -> str | None:
         """Create the TOOL node a tool expression defines (once) and return its id."""
         owner, value = _value(module, element)
@@ -402,6 +443,13 @@ class _Parser:
         if value is None:
             value = unwrap(element)
         spec = _tool_spec(owner, value, hint)
+        if spec is None:  # D23: a function of the scanned code returning the tool
+            returned = returned_values(owner, value)
+            if returned is not None and len(returned) == 1:
+                owner, value = _value(*returned[0])
+                if value is None:
+                    owner, value = returned[0]
+                spec = _tool_spec(owner, value, hint)
         if spec is None:
             self.result.unresolved.append(
                 _gap("dynamic_tool_ref", element, self.path, " ".join(text(element).split())[:120])

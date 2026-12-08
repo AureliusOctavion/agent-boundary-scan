@@ -44,6 +44,17 @@ APIs verified against ai 7.1.1 (and 5.0.296 / 4.3.19 for older spellings).
 - `tsconfig*.json` / `jsconfig*.json` are no longer read as MCP manifests (which only added a
   "skipped" note per project).
 
+### Added: local factories and providers made in code (D23, D24)
+- A tool, `tools` object, tool list or LangGraph.js node given as a call to a function of the
+  scanned code (`createDocument({session})`, `getTools()`, `makeNode(1)`), in this file or
+  imported, is read through what the function returns: an arrow's expression body or each direct
+  `return`, nested factories followed. A tool or node with several possible returns stays reported;
+  a tool list is the union of its returns. `Object.values(obj)` lists an object's values. Arguments
+  are not substituted. Not yet for the Python parsers.
+- `const anthropic = createAnthropic(...)` makes `anthropic.tools.x(...)` that package's provider
+  tool (its `execute` scanned, no schema credit), as for the shared `anthropic` export. Before, it
+  was reported as `dynamic_tool_ref`.
+
 ### Added: Python approvals in prebuilt agents (D22, Phase 4a)
 - `create_agent(middleware=[HumanInTheLoopMiddleware(interrupt_on={...})])` and
   `create_react_agent(..., interrupt_before=["tools"])` make the approved tools human-in-the-loop
