@@ -278,5 +278,6 @@ def _is_test_path(relative: Path) -> bool:
         return True
     name = relative.name
     if relative.suffix in _JS_SUFFIXES:
-        return relative.stem.endswith((".test", ".spec"))
+        # `.test-d.ts` / `.spec-d.ts`: type tests (tsd, Vitest typecheck)
+        return relative.stem.endswith((".test", ".spec", ".test-d", ".spec-d"))
     return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")

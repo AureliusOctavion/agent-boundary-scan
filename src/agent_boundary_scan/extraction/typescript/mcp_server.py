@@ -27,7 +27,6 @@ from agent_boundary_scan.extraction.typescript.server_trace import server_keys
 from agent_boundary_scan.extraction.typescript.source import (
     FUNCTION_TYPES,
     JsModule,
-    JsProject,
     arguments,
     line_of,
     member_chain,
@@ -37,11 +36,7 @@ from agent_boundary_scan.extraction.typescript.source import (
     unwrap,
     walk,
 )
-from agent_boundary_scan.extraction.typescript.zod import (
-    constrains_every_input,
-    constrains_some_input,
-    schema_params,
-)
+from agent_boundary_scan.extraction.typescript.zod import schema_clears, schema_params
 from agent_boundary_scan.ir import (
     ExtractionResult,
     Language,
@@ -53,25 +48,15 @@ from agent_boundary_scan.ir import (
 
 _SDK_PREFIX = "@modelcontextprotocol/"
 # A file mentioning none of these cannot register a tool, so it is not even parsed.
-_MARKERS = (b"registerTool", b".tool(", b"setRequestHandler")
+MARKERS = (b"registerTool", b".tool(", b"setRequestHandler")
 _ANNOTATION_KEYS = frozenset({"title", "readOnlyHint", "destructiveHint", "idempotentHint",
                               "openWorldHint"})
 _MAX_DEPTH = 8
 
 
-def parse_javascript_source(path: str | Path, project: JsProject | None = None) -> ExtractionResult:
-    """Parse one TS/JS file. Raises ValueError if it cannot be loaded."""
-    p = Path(path)
-    try:
-        data = p.read_bytes()
-    except OSError as exc:
-        raise ValueError(f"{p}: cannot read: {exc.strerror or exc}") from exc
-    result = ExtractionResult()
-    if not any(marker in data for marker in _MARKERS):
-        return result
-    project = project or JsProject(sorted(f for f in p.parent.rglob("*") if f.is_file()))
-    module = project.module(p)
-
+def parse_mcp_server(module: JsModule, result: ExtractionResult) -> bool:
+    """Add the MCP tools one file registers. Returns whether the file imports the MCP SDK."""
+    p = module.path
     gated = any(source.startswith(_SDK_PREFIX) for source in module.sources)
     seen: set[tuple[str | None, str]] = set()  # (server, name): one name per server
     for node in walk(module.root):
@@ -94,20 +79,7 @@ def parse_javascript_source(path: str | Path, project: JsProject | None = None) 
         elif method == "setRequestHandler" and _handles_tool_calls(arguments(node)):
             result.unresolved.append(_gap("low_level_handler", node, p))
 
-    if gated and module.root.has_error:
-        broken = next(
-            (n for n in walk(module.root, frozenset()) if n.type == "ERROR" or n.is_missing),
-            module.root,
-        )
-        result.unresolved.append(
-            Unresolved(
-                kind="parse_error",
-                detail="syntax the parser could not read; tools near it may be missing",
-                file=str(p),
-                line=line_of(broken),
-            )
-        )
-    return result
+    return gated
 
 
 def _gap(kind: str, node, path: Path, detail: str | None = None) -> Unresolved:
@@ -266,14 +238,7 @@ def _register(
         complete = not any(g.kind == "analysis_limit" for g in result.unresolved[before:])
         if owner.path.resolve() != p.resolve():
             file, line = str(owner.path), line_of(handler)
-    # D13: the SDK validates arguments against the schema and rejects before the handler runs, so a
-    # constrained parameter is a guard on that parameter. A schema with no free text makes the tool
-    # a boundary by itself. With free parameters too, it is one only if the handler was scanned in
-    # full and none of them reaches a dangerous call (relaxed under D18; the boundary rule checks
-    # `injectable`).
-    if takes_input and (
-        constrains_every_input(params) or (complete and constrains_some_input(params))
-    ):
+    if schema_clears(takes_input, params, complete):  # D13: the SDK validates before the handler
         has_allowlist = has_rejection = True
 
     result.nodes.append(

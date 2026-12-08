@@ -41,6 +41,10 @@ DEFAULT_REPOS = [
     "pydantic/pydantic-ai@e2a2da21618b51f292955c0e2e4d4014f0b78177",  # Pydantic AI
     "microsoft/autogen@8390985108cb1e3881f5f7297765758d8ad2540c",  # AutoGen AgentChat
     "google/adk-samples@14e4d8e3f5c1a1a11de3348204e1682cd84645b0",  # Google ADK samples
+    # added in roadmap Phase 4a (TypeScript agent frameworks)
+    "langchain-ai/langgraphjs@8169e17b2b598ff0de7820fefc0ff379c067e49e",  # LangGraph.js
+    "langchain-ai/open-canvas@0310cecd51f31b3d37a52d6d1060137da3405280",  # a LangGraph.js app
+    "langchain-ai/agents-from-scratch-ts@21202b5f47fb05fc1997f69e32c9074e12a6e05d",  # HITL agent
 ]
 
 

@@ -36,6 +36,8 @@ VULNERABLE = {
     # Directories: one server, tools registered in different files (D17).
     "fastmcp_split_server": "lethal-trifecta",
     "mcp_typescript_split_server": "lethal-trifecta",
+    # LangGraph.js agent, tools in other files (Phase 4a).
+    "langgraph_js_agent": "confused-deputy",
 }
 
 SAFE = [
@@ -49,6 +51,7 @@ SAFE = [
     "autogen_approval.py",
     "google_adk_confirmation.py",
     "mcp_typescript_validated_app",
+    "langgraph_js_approved_agent",  # middleware approval, enum schema, host allowlist (D18-D20)
 ]
 
 

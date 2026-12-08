@@ -134,6 +134,19 @@ def constrains_some_input(params: dict[str, Param] | None) -> bool:
     return bool(params) and Param.CONSTRAINED in params.values()
 
 
+def schema_clears(takes_input: bool, params: dict[str, Param] | None, complete: bool) -> bool:
+    """D13 (relaxed under D18), D20: does the input schema make the tool a boundary candidate?
+
+    The framework validates arguments and rejects before the tool runs, so a constrained parameter
+    is a guard on that parameter. With no free text the schema alone suffices. With free text as
+    well, it counts only if the body was scanned in full (`complete`); the boundary rule then
+    checks that no free parameter reaches a dangerous call (`injectable`).
+    """
+    return takes_input and (
+        constrains_every_input(params) or (complete and constrains_some_input(params))
+    )
+
+
 def _combine(members: list[Param]) -> Param:
     if not members or Param.FREE in members:
         return Param.FREE

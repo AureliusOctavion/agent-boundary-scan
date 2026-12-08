@@ -120,7 +120,15 @@ is one of:
    the other frameworks' declared approval gates (decision D10): Pydantic AI
    `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen
    `CodeExecutorAgent(approval_func=...)`, ADK `FunctionTool(require_confirmation=True)` (literal
-   `True` only; a callable decides per call and is not trusted). Framework-injected context
+   `True` only; a callable decides per call and is not trusted). LangChain's human-in-the-loop
+   middleware (`humanInTheLoopMiddleware({interruptOn})` in TypeScript,
+   `HumanInTheLoopMiddleware(interrupt_on=...)` in Python) counts for the tools it names with `true`
+   or a settings object; a `when:` predicate decides at run time, so it does not count and is
+   reported as `conditional_approval` (D19, D22). Middleware is configured per agent, so a tool is
+   approved only if every agent in the file that uses it approves it. LangGraph.js
+   `compile({interruptBefore|interruptAfter})` (`"*"` included), `createReactAgent({interruptBefore:
+   ["tools"]})` and an `interrupt()` imported from `@langchain/langgraph` count like their Python
+   counterparts. Framework-injected context
    parameters (`RunContext`, `RunContextWrapper`, ADK `ToolContext`/`tool_context`, AutoGen
    `CancellationToken`) are not treated as model input.
 4. **User-registered override** — an explicit, opt-in entry in a checked-in config file
@@ -147,6 +155,8 @@ is one of:
      string with a literal `.regex(/^...$/)` anchored at both ends (no `m` flag, no top-level `|`,
      not a match-anything body such as `^.*$`); numbers and booleans are *scalar*: untainted but not
      an allowlist; anything else, including every schema the scanner cannot read, is *free text*;
+   - the same holds for agent-framework tools whose framework validates arguments before the tool
+     runs (D20; verified for LangChain JS `tool()`, which throws `ToolInputParsingException`);
    - constrained and scalar parameters are not tainted (`args.mode` is clean, `args.command` is
      not); a constrained parameter acts as a guard on that parameter. With no free-text parameter and
      at least one constrained, the schema alone makes the tool a trust boundary. With free-text
@@ -244,9 +254,13 @@ flowchart LR
   AutoGen AgentChat source (`AssistantAgent(tools=, handoffs=)`, `FunctionTool`, `CodeExecutorAgent`,
   teams as shared-conversation DATA_FLOW, `DiGraphBuilder` edges), Google ADK source (`Agent` /
   `LlmAgent` and workflow agents, `tools=`, `sub_agents=`, `AgentTool`, `code_executor=`), and
-  TypeScript/JavaScript MCP servers (`extraction/typescript/`, tree-sitter, optional `ts` extra:
-  `server.tool` / `server.registerTool`, SDK 1.x and 2.x; zod input schemas; handler bodies
-  scanned with import-canonicalized calls and input taint) and
+  TypeScript/JavaScript (`extraction/typescript/`, tree-sitter, optional `ts` extra; `dispatch.py`
+  reads each file once and runs every framework parser whose import it finds): MCP servers
+  (`server.tool` / `server.registerTool`, SDK 1.x and 2.x; zod input schemas; handler bodies
+  scanned with import-canonicalized calls and input taint) and LangGraph.js / LangChain JS
+  (`langgraph.py`: `StateGraph` builders chained or on a variable, `ToolNode`, `createReactAgent`,
+  `createAgent`, `tool()` and its class forms, `Command` / `Send` / `ends` routing, approvals;
+  verified against @langchain/langgraph 1.7.7, @langchain/core 1.5.2 and langchain 1.6.10), and
   LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
@@ -413,9 +427,17 @@ internal id (JSON/SARIF keep the stable id).
   DATA_FLOW edges: a result returning to its caller, a team's shared conversation and the MCP hub's
   return path are not delegation (without this, every ADK parent/sub-agent pair and every AutoGen
   team formed a "cycle").
+- **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
+  parser: one graph per file; conditional edges without a literal path map, computed node names
+  and edges, node functions returned by a factory (`makeNode(1)`), and tool lists returned by a
+  function (`getTools()`) are reported, not guessed; tools invoked by dynamic lookup inside a node
+  (`toolsByName[name].invoke(...)`) are not seen. A headless `tool({name, schema})` has no server
+  body (the client implements it) and is reported as `client_implemented_tool`. Not modeled: the
+  `@langchain/langgraph-swarm` and `-supervisor` packages and the functional API (`entrypoint` /
+  `task`).
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
-  and `@modelcontextprotocol/server` 2.4.0).** Only MCP tool registration is parsed; TS agent
-  frameworks and hand-rolled loops are roadmap Phases 4 and 5. Imports resolve between scanned
+  and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
+  LangChain JS and hand-rolled loops are roadmap Phases 4b, 4c and 5. Imports resolve between scanned
   files by relative path only (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
   and default imports, `require`); tsconfig path aliases, workspace packages and CommonJS
   `module.exports` are not resolved. A handler that cannot be found is `unresolved_handler`; an
@@ -571,7 +593,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (608 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (672 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -583,7 +605,7 @@ author did not write: a real-repo robustness/precision run and an InjecAgent lab
 ## 10. Future work (not implemented)
 
 Shipped since the original v1 plan (no longer future work): CrewAI, OpenAI Agents SDK, Pydantic AI,
-AutoGen AgentChat, Google ADK, FastMCP source and (1.4, optional extra) TypeScript/JavaScript MCP server extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
+AutoGen AgentChat, Google ADK, FastMCP source and (1.4, optional extra) TypeScript/JavaScript MCP server and LangGraph.js / LangChain JS extraction; interprocedural analysis, including `self.` methods and (1.3) imports across the
 scan's files; `Command`/`Send` handoffs and
 `interrupt_before/after`; the `tool-injection` rule; the `EXTERNAL_ACTION` capability; GitHub Action,
 pre-commit hook and PyPI publish workflow.
@@ -591,8 +613,8 @@ pre-commit hook and PyPI publish workflow.
 Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
-- TypeScript agent frameworks (LangGraph.js, Vercel AI SDK, OpenAI Agents JS) and hand-rolled agent
-  loops (roadmap Phases 4 and 5); MCP servers using the `fastmcp` npm package (`addTool`).
+- TypeScript agent frameworks still to come (Vercel AI SDK, OpenAI Agents JS) and hand-rolled agent
+  loops (roadmap Phases 4b, 4c and 5); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).

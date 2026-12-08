@@ -27,6 +27,10 @@ once they ship; this file tracks the plan and its status.
 | D16 | Shape of a TS allowlist guard (refines D15, from corpus testing) | The lookup must be in the condition of an `if` with a branch that throws. Data filtering and searches no longer clear a tool. |
 | D17 | MCP tools are grouped by server (approved 2026-12-05) | Tools registered on the same server object share one graph and one client hub, across files and in both languages. The server is traced from where it is created through calls and imports; a tool whose server cannot be traced stays in its file's graph and is reported (`server_not_traced`). No package-level guessing. Lands before 1.4.0. |
 | D18 | A guard clears only the value it checks (approved 2026-12-05; Python parity with D15/D16 approved 2026-12-06) | A top-level `if <input not in allowlist>: reject` before any other use marks that value clean, in the function where it appears (the tool, or a helper checking its own parameter first). A tool is a boundary through an allowlist only if it has such a guard and no tainted input still reaches a dangerous call. Same rule for Python and TypeScript; Python allowlist checks follow D15/D16 first. Lands before 1.4.0. |
+| D19 | Which approvals count as a human checkpoint (approved 2026-12-07) | Only an unconditional approval visible in code: `needsApproval: true`, `toolApproval: {x: "user-approval"}`, `interruptOn: {x: true}` or a settings object without `when`, `interruptBefore` / `interruptAfter`, `interrupt()`. An approval decided by a function (`needsApproval: fn`, `when:`) does not count; the evidence notes it. Approval configured per agent (middleware) clears a tool only if every agent in the file that uses the tool approves it. |
+| D20 | Schema checks in agent tools (approved 2026-12-07) | LangChain JS `tool()`, AI SDK `tool()` and OpenAI Agents JS `tool()` validate arguments before the tool runs (verified in @langchain/core 1.5.2, ai 7.1.1, @openai/agents-core 0.23.1), so D13 as relaxed applies. A tool with AI SDK `experimental_refineToolInput` gets no schema credit (it rewrites input after validation). |
+| D21 | Names of agents without a variable (approved 2026-12-07) | `Agent` / `ToolLoopAgent` / `createAgent` / `createReactAgent` take their variable's name, as in Python. A `generateText` / `streamText` call takes its enclosing function's name (e.g. `POST`); with none, `generateText@<line>`. |
+| D22 | Python parity for approvals (approved 2026-12-07) | LangChain `HumanInTheLoopMiddleware(interrupt_on=...)` (4a) and OpenAI Agents `needs_approval=True` (4c) count under D19. Python `interrupt_on` has no `when`; `True` or a config counts, `False` does not. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -212,7 +216,16 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
 - Fixed the same blind spot in D18, both languages (approved 2026-12-07): once the helper budget
   runs out, an allowlist guard no longer makes the tool a boundary. Corpus unchanged.
 
-### Phase 4 — TypeScript agent frameworks
+### Phase 4 — TypeScript agent frameworks  *(design approved 2026-12-07: D19-D22; split into 4a/4b/4c with a review stop after each, then 1.4.0)*
+- **4a LangGraph.js / LangChain JS + Python D22 middleware** *(implemented 2026-12-07, awaiting review and push)*.
+  Notes: D19 refined during build: approval set per agent (middleware) clears a shared tool only
+  if every agent in the file using it approves it. A `when:` approval is reported as the unresolved
+  kind `conditional_approval` (whether a human is asked cannot be known statically). LangChain's
+  headless `tool({name, schema})` is reported as `client_implemented_tool`. Found while triaging:
+  identical findings are reported twice when two agent files share a tool file, in both languages
+  (pre-existing; candidate fix: drop exact duplicate findings in the pipeline). Candidate
+  improvement for both languages: follow a tool list or node function returned by a local
+  function (`getTools()`, `makeNode(1)`).
 - LangGraph.js (chained `addNode` / `addEdge`, `createReactAgent`, `tool()`, interrupts).
 - Vercel AI SDK (`generateText` / `streamText` with `tools: {name: tool({execute})}`).
 - OpenAI Agents JS (tools, handoffs, guardrails).

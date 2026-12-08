@@ -638,10 +638,11 @@ def test_discovery_skips_declarations_builds_and_tests(tmp_path):
         "src/a.ts": tool, "src/types.d.ts": tool, "src/lib.min.js": tool, "dist/a.js": tool,
         ".next/a.js": tool, "node_modules/p/a.js": tool, "src/a.test.ts": tool,
         "src/a.spec.js": tool, "__tests__/b.ts": tool, "src/test_data.ts": tool,
+        "src/hook.test-d.ts": tool,  # a type test (tsd / Vitest typecheck)
     })
     scanned = sorted(Path(f).name for f in scan_path(tmp_path).files_scanned)
     assert scanned == ["a.ts", "test_data.ts"]
-    assert len(scan_path(tmp_path, Config(include_tests=True)).files_scanned) == 5
+    assert len(scan_path(tmp_path, Config(include_tests=True)).files_scanned) == 6
 
 
 def test_findings_end_to_end_with_javascript_advice(tmp_path):

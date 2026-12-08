@@ -8,8 +8,10 @@ tool flags SQL injection before the query ever runs.
 
 Supports **LangGraph**, the **OpenAI Agents SDK**, **CrewAI**, **Pydantic AI**, **AutoGen**
 (AgentChat), **Google ADK**, and **MCP** (both server manifests and **FastMCP** `@mcp.tool` server
-source, the latter giving HIGH-confidence analysis of the real tool bodies) and **TypeScript/JavaScript
-MCP servers** (`server.tool` / `server.registerTool`, the optional `[ts]` extra). Imports between
+source, the latter giving HIGH-confidence analysis of the real tool bodies), and, with the optional
+`[ts]` extra, **TypeScript/JavaScript MCP servers** (`server.tool` / `server.registerTool`) and
+**LangGraph.js / LangChain JS** agents (`StateGraph`, `ToolNode`, `createReactAgent`, `createAgent`,
+`tool()`). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
@@ -37,7 +39,7 @@ before deployment) is the gap this fills.
 ```mermaid
 flowchart LR
     subgraph Extraction
-        A1[LangGraph parser]
+        A1[LangGraph parser<br/>Python and JS]
         A2[OpenAI Agents / CrewAI /<br/>Pydantic AI / AutoGen / ADK parsers]
         A3[FastMCP / TypeScript MCP /<br/>MCP manifest parser]
     end
@@ -121,7 +123,7 @@ Requires Python 3.11+.
 
 ```bash
 pip install agent-boundary-scan
-pip install "agent-boundary-scan[ts]"   # also analyze TypeScript/JavaScript MCP servers
+pip install "agent-boundary-scan[ts]"   # also analyze TypeScript/JavaScript (MCP servers, LangGraph.js)
 ```
 
 Or from source:
@@ -283,12 +285,19 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   resolves imports within that file's directory; scan the project directory for full coverage.
   Each file is still its own graph (a graph split across files is not merged), except MCP tools:
   every tool registered on one server is analyzed together, whichever file registers it.
-- **TypeScript/JavaScript is MCP servers only** (`server.tool`, `server.registerTool`, SDK 1.x and
-  2.x); TS agent frameworks and hand-rolled loops are not parsed yet. It needs the `[ts]` extra:
-  without it those files are reported as "not analyzed" (and fail `--strict`). Zod schemas count as
-  a trust boundary only when **every** parameter is constrained (`z.enum`, `z.literal`, an anchored
-  `.regex(/^...$/)`, numbers, booleans); one free `z.string()` keeps the tool open, and a tool that
-  validates its input with its own helper is flagged until you list it under `trusted_boundaries`.
+- **TypeScript/JavaScript covers MCP servers and LangGraph.js / LangChain JS** (Vercel AI SDK and
+  OpenAI Agents JS are next on the roadmap). It needs the `[ts]` extra: without it those files are
+  reported as "not analyzed" (and fail `--strict`). A zod parameter restricted to fixed values
+  (`z.enum`, `z.literal`, an anchored `.regex(/^...$/)`) is checked by the framework before the
+  tool runs, so it counts as an allowlist on that parameter; a tool with free `z.string()`
+  parameters as well is cleared only if none of them reaches a dangerous call (and its body was
+  read in full). A tool that validates its input in a separate function is flagged until you list
+  it under `trusted_boundaries`.
+- **Human approval counts only when it is unconditional** (`interruptOn: {tool: true}`,
+  `interruptBefore`, `interrupt()`, Python `HumanInTheLoopMiddleware(interrupt_on=...)`). An
+  approval decided by a function (`when:`) is reported as `conditional_approval`, not trusted. Agent
+  middleware approves per agent: a tool shared by two agents counts as approved only if both
+  approve it.
 - **An allowlist guard clears only the value it checks** (`if (!ALLOWED.has(c)) throw` /
   `if cmd not in ALLOWED: raise`, before any other use of `c`), so a tool with a second, unchecked
   parameter that reaches a shell is still reported. Blocklists (`";" in cmd`) and `assert` are not
@@ -341,8 +350,8 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
-- **AG2** (the AutoGen fork's 1.x API), TypeScript agent frameworks and hand-rolled agent loops, and
-  cross-framework tracing (see the roadmap).
+- **AG2** (the AutoGen fork's 1.x API), the Vercel AI SDK and OpenAI Agents JS, LangGraph.js swarm /
+  supervisor packages, hand-rolled agent loops, and cross-framework tracing (see the roadmap).
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
@@ -352,7 +361,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 608 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 672 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased (roadmap Phases 3 and 3.5; version 1.4.0 follows Phase 4, decision D6)
+## Unreleased (roadmap Phases 3, 3.5 and 4; version 1.4.0 follows Phase 4, decision D6)
+
+### Added: LangGraph.js and LangChain JS (Phase 4a)
+APIs verified against @langchain/langgraph 1.7.7, @langchain/core 1.5.2 and langchain 1.6.10.
+- `new StateGraph(...)` graphs, on a variable or chained: `addNode` (all three forms, `ends`),
+  `addSequence`, `addEdge` (joins, `START` / `END`), `addConditionalEdges` (object or array path
+  map, or `{source, path, pathMap}`), `Command({goto})` and `Send` routing.
+- Tools wired with `new ToolNode([...])`, `createReactAgent({tools})`, `createAgent({tools})` and
+  `.bindTools([...])` in a node; tool lists followed through constants, spreads and imports. Tools
+  defined with `tool(fn, {name, schema})`, `DynamicStructuredTool` / `DynamicTool`, a class with
+  `_call`, or a library (named, no body). Bodies are scanned like MCP handlers; zod schemas count as
+  for MCP tools (D20). A headless `tool({name, schema})` is reported as `client_implemented_tool`.
+- Human approval (D19): `compile({interruptBefore|interruptAfter})`, `interrupt()`,
+  `createReactAgent({interruptBefore: ["tools"]})` and `humanInTheLoopMiddleware({interruptOn})`.
+  A `when:` predicate does not count and is reported as `conditional_approval`. A tool shared by
+  several agents in a file is approved only if every one of them approves it.
+- `parse_javascript_source` now runs every TypeScript parser on a file (`extraction/typescript/
+  dispatch.py`), reading it once.
+
+### Added: Python approvals in prebuilt agents (D22, Phase 4a)
+- `create_agent(middleware=[HumanInTheLoopMiddleware(interrupt_on={...})])` and
+  `create_react_agent(..., interrupt_before=["tools"])` make the approved tools human-in-the-loop
+  boundaries, under the same rules. Before, these approved tools were flagged.
+
+### Fixed
+- `*.test-d.ts` / `*.spec-d.ts` type-test files are test code and skipped by default.
 
 ### Changed: MCP tools are grouped by server (D17, Phase 3.5a)
 - Tools registered on one server object are analyzed as one graph, whichever file registers them.

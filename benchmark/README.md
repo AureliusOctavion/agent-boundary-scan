@@ -81,6 +81,24 @@ gzip tool, and lookups used for filtering and search cleared the memory server's
 not followed, which hid all of the memory server's writes behind keyword guesses. Scan time: servers
 0.8s -> 1.7s default; the other repos are unchanged within noise.
 
+**Phase 4a (LangGraph.js / LangChain JS, 2026-12-07): three new pins**, `langchain-ai/langgraphjs`,
+`langchain-ai/open-canvas` (a LangGraph.js app) and `langchain-ai/agents-from-scratch-ts` (a
+human-in-the-loop email agent). Every existing repo is identical except `langgraph`, +2 unresolved
+`dynamic_conditional_edges` from two TypeScript example graphs in that repo, now read.
+`langgraphjs`: 15 findings default / 23 with tests, no crashes, about 4-5 s. Real by the rules: the
+`calculator` / `calculate` example tools evaluate model text with `Function(...)` (CRITICAL
+tool-injection, and a LOW confused-deputy from `search_web`); 4 lines repeat because two agent files
+share one tool file (each file is its own graph; the same duplication exists for Python, pending
+review). LOW keyword findings: the swarm example's mock `book_flight` / `book_hotel` and the
+`transfer*` handoff tools; one from a `*.test-d.ts` type test, now skipped as test code. Unresolved:
+34 `malformed_tool` from a recorded-messages JSON read as an MCP manifest (pre-existing), 12
+`duplicate_node_name` (two graphs in one file reusing names, the known Phase 6 item), and factory
+node functions, computed supervisor/swarm graphs and headless tools, each reported.
+`open-canvas`: 2 LOW findings on graph nodes that read API-key env vars to build a client and do a
+web search (the known configuration-env-as-credential family). `agents-from-scratch-ts`: 0
+findings; both interrupt handlers are recognized as human-in-the-loop nodes, and its tools come from
+`getTools()`, reported as `dynamic_tool_list`.
+
 **Phase 3.5 (MCP tools grouped by server, D17; per-value guards, D18; 2026-12-06), same pins.**
 Against Phase 3, every repo is identical except three. `modelcontextprotocol/servers`: all 51 tools
 are traced to their 4 server objects (`everything` 25 across 25 files, `filesystem` 16, `memory` 9,

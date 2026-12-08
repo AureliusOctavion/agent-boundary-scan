@@ -20,6 +20,12 @@ Modern multi-agent control flow:
   - `Command(goto="agent")` / `Send("worker", ...)` -> CALL edge to the target (via common)
   - `compile(interrupt_before=[...], interrupt_after=[...])` -> marks those nodes as HITL boundaries
 
+Human approval of a prebuilt agent's tools (D19, D22): `create_agent(middleware=[
+HumanInTheLoopMiddleware(interrupt_on={"tool": True | {...}})])` and `create_react_agent(...,
+interrupt_before=["tools"])`. Approval is per agent, so a tool counts as approved only if every
+agent in the file that uses it approves it. An `interrupt_on` entry that is not a literal (decided
+elsewhere) does not count and is reported (`conditional_approval`).
+
 Node/tool bodies are scanned interprocedurally (local helpers included) — see common._scan_body.
 """
 
@@ -38,6 +44,7 @@ from agent_boundary_scan.extraction.common import (
     _definition,
     _edge_endpoint,
     _index_list_vars,
+    _kwarg,
     _last_name,
     _link_control_handoffs,
     _link_tools,
@@ -52,6 +59,7 @@ from agent_boundary_scan.ir import (
     Node,
     NodeKind,
     Provenance,
+    Unresolved,
 )
 
 _BUILDER_CTORS = frozenset({"StateGraph", "MessageGraph"})
@@ -77,15 +85,18 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     node_ids: set[str] = set()
     consumed_factory_vars: set[str] = set()
     interrupt_points: set[str] = set()
+    agent_factories: dict[str, ast.Call] = {}  # agent node id -> the create_*agent call behind it
 
     for call in ast.walk(tree):
         if not _is_builder_call(call, builder_vars):
             continue
         method = call.func.attr  # type: ignore[union-attr]
         if method == "add_node":
-            _handle_add_node(
+            factory = _handle_add_node(
                 call, funcdefs, lists, factory_vars, consumed_factory_vars, result, node_ids, p
             )
+            if factory is not None:
+                agent_factories.setdefault(_const_str(call.args[0]), factory)
         elif method == "add_edge":
             _handle_add_edge(call, result, p)
         elif method == "add_conditional_edges":
@@ -99,11 +110,13 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
         if var in consumed_factory_vars or var in node_ids:
             continue
         _handle_factory_agent(var, factory_call, funcdefs, lists, result, node_ids, p)
+        agent_factories.setdefault(var, factory_call)
 
     # Nodes named in compile(interrupt_before/after=[...]) are human-in-the-loop pause points.
     for node in result.nodes:
         if node.id in interrupt_points:
             node.is_interrupt_point = True
+    _apply_tool_approvals(agent_factories, result, p)
 
     return result
 
@@ -162,7 +175,8 @@ def _handle_add_node(
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
-) -> None:
+) -> ast.Call | None:
+    """Add one graph node. Returns the create_*agent call when the node is a prebuilt agent."""
     args = call.args
     if len(args) >= 2:
         # add_node(name, action): the name must be a string literal. A non-literal first arg is an
@@ -178,13 +192,13 @@ def _handle_add_node(
 
     if name is None:
         result.unresolved.append(_unresolved("dynamic_node_name", call, p))
-        return
+        return None
 
     # ToolNode([...]) registered directly as the action.
     if isinstance(action, ast.Call) and _last_name(action.func) == "ToolNode":
         _add_agent_node(result, node_ids, name, p, call.lineno)
         _link_tools(name, action, funcdefs, result, node_ids, p, call.lineno, lists)
-        return
+        return None
 
     # create_react_agent(...)/create_agent(...) as the action.
     if isinstance(action, ast.Call) and _last_name(action.func) in _AGENT_FACTORIES:
@@ -192,7 +206,7 @@ def _handle_add_node(
         _link_tools(
             name, _factory_tools_expr(action), funcdefs, result, node_ids, p, call.lineno, lists
         )
-        return
+        return action
 
     # add_node("x", agent) where `agent = create_react_agent(...)` was assigned earlier.
     if isinstance(action, ast.Name) and action.id in factory_vars:
@@ -200,7 +214,7 @@ def _handle_add_node(
         _add_agent_node(result, node_ids, name, p, call.lineno)
         tools_expr = _factory_tools_expr(factory_vars[action.id])
         _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno, lists)
-        return
+        return factory_vars[action.id]
 
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     fn_name = _action_funcname(action)
@@ -224,6 +238,7 @@ def _handle_add_node(
     if funcdef is not None:
         _link_bound_tools(funcdef, name, funcdefs, lists, result, node_ids, p)
         _link_control_handoffs(funcdef, name, result, p)
+    return None
 
 
 def _handle_factory_agent(
@@ -362,3 +377,76 @@ def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path)
             result.unresolved.append(_unresolved("dynamic_conditional_target", call, p))
             continue
         result.edges.append(Edge(source=source, target=target, kind=EdgeKind.CALL))
+
+
+# --------------------------------------------------------------------------- tool approvals
+
+
+def _apply_tool_approvals(
+    agent_factories: dict[str, ast.Call], result: ExtractionResult, p: Path
+) -> None:
+    """D19/D22: a tool is a human-in-the-loop point if every agent in the file that uses it is a
+    prebuilt agent that approves it (`interrupt_on`, or `interrupt_before=["tools"]`)."""
+    approvals = {
+        agent: _factory_approvals(call, result, p) for agent, call in agent_factories.items()
+    }
+    delegating: dict[str, set[str]] = {}
+    for edge in result.edges:
+        if edge.kind is EdgeKind.DELEGATION:
+            delegating.setdefault(edge.target, set()).add(edge.source)
+    for node in result.nodes:
+        agents = delegating.get(node.id)
+        if node.kind is NodeKind.TOOL and agents and all(
+            agent in approvals and (_ALL in approvals[agent] or node.id in approvals[agent])
+            for agent in agents
+        ):
+            node.is_interrupt_point = True
+
+
+_ALL = "*"
+
+
+def _factory_approvals(call: ast.Call, result: ExtractionResult, p: Path) -> set[str]:
+    approved: set[str] = set()
+    for key in ("interrupt_before", "interrupt_after"):
+        value = _kwarg(call, key)
+        names = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+        if value is not None and any(_const_str(n) in ("tools", _ALL) for n in names):
+            approved.add(_ALL)
+    middleware = _kwarg(call, "middleware")
+    if not isinstance(middleware, (ast.List, ast.Tuple)):
+        return approved
+    for element in middleware.elts:
+        if not (isinstance(element, ast.Call)
+                and _last_name(element.func) == "HumanInTheLoopMiddleware"):
+            continue
+        table = _kwarg(element, "interrupt_on") or (element.args[0] if element.args else None)
+        if not isinstance(table, ast.Dict) or None in table.keys:
+            detail = "interrupt_on is not a literal"
+            result.unresolved.append(_unresolved_detail("conditional_approval", element, p, detail))
+            continue
+        for key, setting in zip(table.keys, table.values, strict=True):
+            tool_name = _const_str(key)
+            verdict = _approval(setting)
+            if tool_name is not None and verdict is True:
+                approved.add(tool_name)
+            elif verdict is None:
+                result.unresolved.append(_unresolved_detail(
+                    "conditional_approval", setting, p, f"{tool_name}: approval not a literal"
+                ))
+    return approved
+
+
+def _approval(setting: ast.expr) -> bool | None:
+    """True (always asks), False (never), None (not statically known)."""
+    if isinstance(setting, ast.Constant) and isinstance(setting.value, bool):
+        return setting.value
+    if isinstance(setting, ast.Dict):
+        return None if None in setting.keys else True  # `**spread` hides what it sets
+    if isinstance(setting, ast.Call) and _last_name(setting.func) in ("InterruptOnConfig", "dict"):
+        return None if any(k.arg is None for k in setting.keywords) else True
+    return None
+
+
+def _unresolved_detail(kind: str, node: ast.AST, p: Path, detail: str) -> Unresolved:
+    return Unresolved(kind=kind, detail=detail, file=str(p), line=getattr(node, "lineno", None))

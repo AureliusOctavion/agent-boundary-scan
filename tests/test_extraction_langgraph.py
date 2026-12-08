@@ -5,6 +5,8 @@ construction patterns are resolved, that raw calls are recorded as evidence (not
 and that dynamic constructs surface as `Unresolved` rather than being dropped.
 """
 
+import pytest
+
 from agent_boundary_scan.extraction import parse_langgraph_source
 from agent_boundary_scan.ir import END_ID, START_ID, EdgeKind, NodeKind
 
@@ -528,3 +530,76 @@ def test_syntax_error_raises_valueerror(tmp_path):
 
     with pytest.raises(ValueError, match="could not parse"):
         parse_langgraph_source(p)
+
+
+# --------------------------------------------------------------------------- approvals (D19, D22)
+
+_APPROVAL_HEAD = '''
+import subprocess
+from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langgraph.prebuilt import create_react_agent
+
+def run(cmd: str) -> str:
+    return subprocess.run(cmd, shell=True).stdout
+'''
+
+
+def _run_tool(tmp_path, src):
+    result = parse_langgraph_source(_write(tmp_path, _APPROVAL_HEAD + src))
+    return next(n for n in result.nodes if n.id == "run"), sorted(u.kind for u in result.unresolved)
+
+
+
+@pytest.mark.parametrize("setting,approved,reported", [
+    ("True", True, False),
+    ('{"allowed_decisions": ["approve", "reject"]}', True, False),
+    ('InterruptOnConfig(allowed_decisions=["approve"])', True, False),
+    ("False", False, False),
+    ("SETTINGS", False, True),
+    ("{**base}", False, True),
+])
+def test_human_in_the_loop_middleware(tmp_path, setting, approved, reported):
+    node, kinds = _run_tool(tmp_path, (
+        "agent = create_agent(model, tools=[run], middleware=["
+        f'HumanInTheLoopMiddleware(interrupt_on={{"run": {setting}}})])\n'
+    ))
+    assert node.is_interrupt_point is approved
+    assert ("conditional_approval" in kinds) is reported
+
+
+def test_react_agent_interrupt_before_tools_approves_its_tools(tmp_path):
+    node, _ = _run_tool(tmp_path, 'agent = create_react_agent(model, [run], '
+                                  'interrupt_before=["tools"])\n')
+    assert node.is_interrupt_point
+
+
+def test_an_approving_agent_used_as_a_graph_node(tmp_path):
+    node, _ = _run_tool(tmp_path, (
+        "from langgraph.graph import StateGraph\n"
+        "worker = create_agent(model, tools=[run], middleware=["
+        'HumanInTheLoopMiddleware(interrupt_on={"run": True})])\n'
+        'g = StateGraph(dict)\ng.add_node("worker", worker)\n'
+    ))
+    assert node.is_interrupt_point
+
+
+@pytest.mark.parametrize("second,approved", [
+    ("b = create_agent(model, tools=[run])\n", False),
+    ('b = create_agent(model, tools=[run], middleware=[HumanInTheLoopMiddleware('
+     'interrupt_on={"run": True})])\n', True),
+])
+def test_a_shared_tool_is_approved_only_if_every_agent_approves_it(tmp_path, second, approved):
+    node, _ = _run_tool(tmp_path, (
+        'a = create_agent(model, tools=[run], middleware=[HumanInTheLoopMiddleware('
+        'interrupt_on={"run": True})])\n' + second
+    ))
+    assert node.is_interrupt_point is approved
+
+
+def test_an_unapproved_tool_is_not_an_interrupt_point(tmp_path):
+    node, _ = _run_tool(tmp_path, (
+        'agent = create_agent(model, tools=[run], middleware=[HumanInTheLoopMiddleware('
+        'interrupt_on={"other": True})])\n'
+    ))
+    assert not node.is_interrupt_point
