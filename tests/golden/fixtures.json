@@ -18,6 +18,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/anthropic_tool_runner_allowlist.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/autogen_approval.py": {
     "findings": [],
     "notes": [],
@@ -108,6 +114,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/sdk_runner_ts_validated/agent.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/validated_langgraph.py": {
     "findings": [],
     "notes": [],
@@ -135,6 +147,70 @@
   },
   "vulnerable/ai_sdk_chat_route/lib/tools.ts": {
     "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/anthropic_tool_runner.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-22",
+        "evidence": [
+          "write_note: call:open(mode=w) -> FILE_WRITE; keyword:'write' -> FILE_WRITE"
+        ],
+        "file": "vulnerable/anthropic_tool_runner.py",
+        "line": 28,
+        "message": "Tool 'write_note' passes its own input to a dangerous sink (FILE_WRITE) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "write_note"
+        ],
+        "path": [],
+        "remediation": "In the tool body, resolve the path and verify it is inside an allowed root before writing; reject anything else (blocks ../ traversal and absolute paths).",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "write_note",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "FILE_WRITE",
+            "confidence": "MEDIUM",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "api:web_search_20250305: tool-type:web_search_20250305 -> UNTRUSTED_EXTERNAL",
+          "write_note: call:open(mode=w) -> FILE_WRITE; keyword:'write' -> FILE_WRITE"
+        ],
+        "file": "vulnerable/anthropic_tool_runner.py",
+        "line": 28,
+        "message": "Untrusted data (from: api:web_search_20250305) can reach privileged sink 'write_note' (FILE_WRITE) with no trust boundary in between. Example path: api:web_search_20250305 -> research -> write_note.",
+        "nodes_involved": [],
+        "path": [
+          "api:web_search_20250305",
+          "research",
+          "write_note"
+        ],
+        "remediation": "Put a trust boundary in front of 'write_note': confine writes to an allowlisted directory with a deterministic path check that rejects on failure (resolve the path, then verify it is inside the allowed root); as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "write_note",
+        "source_id": "api:web_search_20250305",
+        "sources": [
+          "api:web_search_20250305"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
     "notes": [],
     "truncated": false,
     "unresolved": []
@@ -1877,6 +1953,76 @@
         "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/sdk_runner_ts/agent.ts": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_command: call:child_process.execSync -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/sdk_runner_ts/agent.ts",
+        "line": 14,
+        "message": "Tool 'run_command' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_command"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: use execFile or spawn with an argument array and no shell, restrict to an allowlist (z.enum) and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "BetaAbstractBrowserToolset20260801: tool-class:BetaAbstractBrowserToolset20260801 -> NETWORK_EGRESS; tool-class:BetaAbstractBrowserToolset20260801 -> UNTRUSTED_EXTERNAL",
+          "run_command: call:child_process.execSync -> CODE_EXEC; keyword:'command' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/sdk_runner_ts/agent.ts",
+        "line": 14,
+        "message": "Untrusted data (from: BetaAbstractBrowserToolset20260801) can reach privileged sink 'run_command' (CODE_EXEC) with no trust boundary in between. Example path: BetaAbstractBrowserToolset20260801 -> automate -> run_command.",
+        "nodes_involved": [],
+        "path": [
+          "HeadlessBrowser",
+          "automate",
+          "run_command"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_command': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands (z.enum in the input schema, or ALLOWED.includes(command) with a throw). If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": "HeadlessBrowser",
+        "sources": [
+          "HeadlessBrowser"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/sdk_runner_ts/browser.ts": {
+    "findings": [],
     "notes": [],
     "truncated": false,
     "unresolved": []

@@ -52,6 +52,12 @@ DEFAULT_REPOS = [
     # added in roadmap Phase 4c (OpenAI Agents JS)
     "openai/openai-agents-js@97669fdb9d7e6319256a5424977f76853ce8c408",  # the SDK and its examples
     "openai/openai-realtime-agents@94c9e9116b581052655cff7b756cc5e02771cda1",  # Next.js voice app
+    # added in roadmap Phase 5a (SDK tool runners); the SDK repos for their examples
+    "anthropics/anthropic-quickstarts@4a4224bdf0e9cfb3332167b69c90457403813625",
+    "anthropics/anthropic-sdk-python@c7000d81a2ebb2c449b4b46d4aa70718e1ee5df5",
+    "anthropics/anthropic-sdk-typescript@e7377450c8096f3e2783419bc7e186348ac20adb",
+    "openai/openai-node@92a854a0f444b09f376afdfa7b3fff3963ce1ab7",
+    "openai/openai-python@2441cae4ec82c44782dfb392c57818489028784a",
 ]
 
 

@@ -22,6 +22,8 @@ from agent_boundary_scan.extraction.typescript.mcp_server import MARKERS as MCP_
 from agent_boundary_scan.extraction.typescript.mcp_server import parse_mcp_server
 from agent_boundary_scan.extraction.typescript.openai_agents import MARKERS as OPENAI_MARKERS
 from agent_boundary_scan.extraction.typescript.openai_agents import parse_openai_agents
+from agent_boundary_scan.extraction.typescript.sdk_runners import MARKERS as RUNNER_MARKERS
+from agent_boundary_scan.extraction.typescript.sdk_runners import parse_sdk_runners
 from agent_boundary_scan.extraction.typescript.source import JsModule, JsProject, line_of, walk
 from agent_boundary_scan.ir import ExtractionResult, Unresolved
 
@@ -31,6 +33,7 @@ PARSERS: tuple[tuple[tuple[bytes, ...], Parser], ...] = (
     (LANGGRAPH_MARKERS, parse_langgraph),
     (AI_SDK_MARKERS, parse_ai_sdk),
     (OPENAI_MARKERS, parse_openai_agents),
+    (RUNNER_MARKERS, parse_sdk_runners),
 )
 
 

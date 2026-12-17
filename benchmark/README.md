@@ -98,6 +98,27 @@ MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
 plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
 names only, because every tool is imported through the `@/` alias.
 
+**Phase 5a (SDK tool runners, D28, D29, 2026-12-16): five new pins**,
+`anthropics/anthropic-quickstarts`, `anthropic-sdk-python`, `anthropic-sdk-typescript`,
+`openai-node`, `openai-python`. Before 5a all five had 0 findings.
+- `anthropic-quickstarts` (318 files): 2 findings, CRITICAL/MEDIUM confused-deputy on
+  `VncComputer` (the computer-toolset demo, Python and TS): the screen the toolset reads can steer
+  its own clicks and typing, as for D25. Both are also reported as `conditional_approval`: the demo
+  passes `confirm=ask`, decided at run time, so the path is not cleared (D19). True by the rule.
+- `openai-node` (644 files): 1 finding, HIGH/LOW confused-deputy `searchBooks -> getBook` in the
+  `zodFunction` example, from tool-name keywords only ("search", "book"); a keyword-heuristic false
+  positive the LOW confidence marks. No new gaps outside tests.
+- `anthropic-sdk-python`: 0 findings, 3 gaps (an MCP example, a tool searcher built at run time).
+  With tests: 2 findings (`FakeDesktop` computer toolsets in the SDK's own tests, same pattern as
+  quickstarts), 33 gaps, mostly tool lists passed in by the test helpers.
+- `anthropic-sdk-typescript`: 0 findings, 10 gaps (8 `unresolved_handler` where the SDK's own
+  helper source builds a tool from parameters; 2 runner options not a literal). With tests 49.
+- `openai-python`: no runner API (Python `runTools` does not exist); 0 findings, 0 gaps.
+- Found during triage and fixed before these numbers: a TS file importing an SDK without calling a
+  runner was claimed by the parser (39 alias gaps in the SDK's own source); `BetaRunnableToolset`
+  subclasses, `new ParsingToolFunction`, and tool objects built from a spread were not read.
+- Every other repo identical; scan times 0.88-1.08x; InjecAgent unchanged (44% / 76%).
+
 **Phase 4c (OpenAI Agents JS, D25-D27, 2026-12-08): two new pins**, `openai/openai-agents-js`
 (the SDK and its examples) and `openai/openai-realtime-agents` (a Next.js voice-agent app).
 - `openai-agents-js`: 810 files, 7 findings. Five are computer-use agents (the screen the tool

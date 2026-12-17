@@ -36,6 +36,9 @@ once they ship; this file tracks the plan and its status.
 | D25 | OpenAI built-in tools (approved 2026-12-08) | Classified by tool class in both languages: web search and file search are untrusted sources only (the query goes to OpenAI; file search returns retrieved documents); code interpreter, a local or hosted shell and the sandbox `shell()` are code execution (D11: sandboxes count); apply-patch and the sandbox `filesystem()` are file writes; computer use is code execution and an untrusted source (it reads the screen); image generation is neither. Hosted MCP tools and `mcpServers` / `mcp_servers` are `external_toolset`. |
 | D26 | Agent-level SDK guardrails are not boundaries (approved 2026-12-08) | OpenAI Agents input guardrails run only on the first agent's user input and output guardrails only on the final answer (`agent.ts`, `run.ts` in @openai/agents-core 0.23.1; same in Python): neither sees a tool result before the next tool call. So `input_guardrails` / `output_guardrails` on an agent no longer clear paths (Python changed; findings can only increase). Tool-level guardrails still count: they run on that tool's arguments / result. |
 | D27 | OpenAI Agents parity fixes (approved 2026-12-08) | `agent.as_tool(...)` / `agent.asTool(...)` is a tool node (its `tool_name` / `toolName`, else the agent's) that delegates to the agent, so the sub-agent's tools are reachable; before, Python made one node literally named `as_tool`. Python `mcp_servers=[...]` is reported as `external_toolset` instead of ignored. |
+| D28 | SDK tool runners (approved 2026-12-16) | Anthropic `tool_runner(tools=[...])` (Python: `@beta_tool` / `@beta_async_tool` functions) and `toolRunner({tools})` (TS: `betaZodTool`, `betaTool`, `betaStandardSchemaTool`), and OpenAI Node `runTools({tools})` (`zodFunction`, `{type: "function", function: {function}}`) declare which function runs for each tool, so they are modeled like an agent framework, without the D3 cap. Schema credit (D20) only where the runner validates arguments before the function runs: `betaZodTool`, `betaStandardSchemaTool` (when the schema is zod), `zodFunction`. None for `betaTool` (its `parse` is a type cast), a raw `runTools` function (`JSON.parse` checks syntax only) or `@beta_tool` (pydantic `validate_call` checks type hints; the scanner has no Python type-hint credit). SDK tools are classified by factory or class, as D25: bash -> code execution; write / edit and memory -> file write; read / glob / grep -> file read; the agent toolset is its six tools; the browser toolset fetches pages (egress and untrusted source); the computer toolset is code execution and an untrusted source; MCP helpers are `external_toolset`. A toolset's `confirm` callback is `conditional_approval` (D19). |
+| D29 | API tool types (approved 2026-12-16) | A tool given as an object with a literal built-in `type` (Anthropic `web_search_*`, `web_fetch_*`, `code_execution_*`, `bash_*`, `text_editor_*`, `computer_*`, `memory_*`; OpenAI `web_search[_preview]`, `file_search`, `code_interpreter`, `computer[_use_preview]`, `local_shell`, `shell`, `apply_patch`, `mcp`) is a TOOL node named `api:<type>`, classified by type family as D25 (`mcp` is `external_toolset`). The `api:` prefix keeps the table from matching a user's own function of the same name. |
+| D30 | Hand-rolled loops (approved 2026-12-16; Phase 5b) | An OpenAI `chat.completions.create` / `responses.create` or Anthropic `messages.create` call whose `tools` can be read is an agent named per D21. Its tools are matched to functions through a dispatch in the same file (literal dict, comprehension registry over a readable list, `if` / `match` on the tool name, a class's `execute` / `run`); every finding through these nodes is capped at MEDIUM confidence (D3). `getattr` / `globals()` dispatch is reported as a gap. `tools=` that is a parameter of the enclosing function is a pass-through (a framework's model adapter): reported as `dynamic_tool_list` only when the same function also dispatches tool calls, otherwise not modeled. An `input()` confirmation in the loop that skips or aborts the dispatch on refusal counts as human approval (a new signal for the existing human-in-the-loop boundary); only that literal shape counts. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -260,7 +263,19 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   only its first binding, the rest are silently not analyzed (pre-existing, all Python parsers;
   seen in pydantic-ai tests). New pins: `openai/openai-agents-js`, `openai/openai-realtime-agents`.
 
-### Phase 5 — Hand-rolled agent loops
+### Phase 5 — Hand-rolled agent loops  *(design approved 2026-12-16: D28-D30; split into 5a/5b with a review stop after each)*
+- Reconnaissance (2026-12-16): the existing corpus has almost no hand-rolled loops; 9 of its 10
+  raw SDK calls passing `tools` are framework model adapters forwarding a caller's tools. Real loops
+  (anthropic-quickstarts, swarm) build the tool table at run time (`{t.name: t for t in tools}`)
+  and call class tools through `.execute(**input)`; both SDKs also ship declared tool runners.
+- **5a SDK tool runners (D28, D29)**: Anthropic `tool_runner` / `toolRunner`, OpenAI Node
+  `runTools`, SDK tool helpers and API tool types. New pins: anthropic-quickstarts and the four
+  SDK repos (their examples). *Done 2026-12-16 (in review)*: 931 tests; 85 mutants, 84 killed, the
+  survivor equivalent (factory tools get the same id either way); corpus: 5 new findings, all
+  triaged (benchmark/README.md), other repos identical; scan time 0.88-1.08x; InjecAgent unchanged;
+  output identical across hash seeds.
+- **5b hand-rolled loops (D30)**: raw calls, dispatch matching, the D3 cap, pass-through
+  adapters, `input()` approval. New pin: swarm.
 - Raw `chat.completions.create` / `responses.create` / `messages.create` calls with `tools=`.
 - Tool schema names matched to functions via a dispatch dict or `if name == ...` branches;
   `getattr` / `globals()` dispatch is reported as Unresolved. Confidence capped per D3.

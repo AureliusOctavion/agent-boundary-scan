@@ -278,7 +278,8 @@ flowchart LR
   verified against ai 7.1.1, 5.0.296 and 4.3.19), OpenAI Agents JS (`openai_agents.py`: `Agent`
   / `RealtimeAgent` / `SandboxAgent`, `tool()`, `asTool`, handoffs, built-in tools, approvals and
   tool guardrails; verified against @openai/agents 0.23.1; the helpers the agent parsers share
-  are in `agents.py`), and
+  are in `agents.py`), the SDKs' own tool runners (`sdk_runners.py`: Anthropic `toolRunner`,
+  OpenAI `runTools`; verified against @anthropic-ai/sdk e737745 and openai-node 92a854a), and
   LangGraph Python source (AST-walked
   for `StateGraph`/`add_node`/`add_edge`/`add_conditional_edges` graph construction, plus the four
   tool-wiring idioms — `ToolNode`, `create_react_agent`, `create_agent`, and in-body
@@ -298,7 +299,8 @@ flowchart LR
   (else `_arun`) body exactly like a `@tool` function; `self`/`cls` are not treated as input. Other
   methods and helper calls through `self.` are not followed. A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
   the ambiguous `Agent(...)` constructor is import-gated (`agents` vs `crewai`) so the OpenAI and
-  CrewAI parsers never mis-parse each other's files. Shared AST helpers live in `extraction/common.py`.
+  CrewAI parsers never mis-parse each other's files. The Anthropic SDK's tool runner
+  (`client.beta.messages.tool_runner(tools=[...])`) is read by `extraction/sdk_runners.py`. Shared AST helpers live in `extraction/common.py`.
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
   category, and confidence. Call signatures live in one table per language
   (`graph/call_tables.py`), selected by `Node.language`, so a language's table can never change how
@@ -482,6 +484,32 @@ internal id (JSON/SARIF keep the stable id).
   writes, computer use is both code execution and a source. `mcpServers` and `hostedMcpTool` are
   `external_toolset`. A SandboxAgent without `capabilities` gets the SDK's default set (shell and
   filesystem included). Not modeled: `agent.clone()`, run-level guardrails, tools added at run time.
+- **SDK tool runners (roadmap Phase 5a, D28, D29; verified against anthropic-sdk-python c7000d8,
+  @anthropic-ai/sdk e737745 and openai-node 92a854a).** The SDKs' own agent loops: Anthropic
+  `tool_runner` (Python) / `toolRunner` (TS) and OpenAI Node `runTools`. The code declares which
+  function runs for each tool, so these are modeled like an agent framework, without the D3 cap
+  that 5b's hand-rolled loops get. Each runner call is an agent named after the function around it
+  (D21, a locator only). Schema credit (D20) only where the SDK validates arguments before the
+  function runs: `betaZodTool`, `betaStandardSchemaTool` with a zod schema, `zodFunction`. None for
+  `betaTool` (its `parse` is a type cast), a raw `runTools` function (`JSON.parse` checks syntax
+  only), or `@beta_tool` (pydantic checks type hints, and there is no Python type-hint credit).
+  SDK tools are classified by factory or class name (D28; bash, read / write / edit / glob / grep,
+  memory, and the agent toolset as its six tools). A class of the scanned code deriving from the
+  SDK's browser or computer toolset is named by that SDK class, so findings show e.g.
+  `BetaAbstractBrowserToolset20260801` with the user's class as the node id and location; a
+  toolset's `confirm` callback is `conditional_approval` (D19). A tool given by API type (`{"type":
+  "web_search_20250305"}`, `{type: "code_interpreter"}`) is a node `api:<type>`, classified by type
+  family (D29); the prefix keeps the table from matching a user's own `web_search` function. MCP
+  helpers are `external_toolset`; a schema with no function is `client_implemented_tool`. A
+  Python class deriving from `BetaBuiltinFunctionTool` or `BetaRunnableToolset` (or the async
+  forms) has its `call` method scanned, also when inherited from a class of the scanned code; a TS
+  `new ParsingToolFunction({function})` is scanned without credit (its `parse` is the
+  application's). A TS file is claimed by this parser only if it calls a runner: importing the SDK
+  alone is what every app calling a model does. Not followed, reported: tool lists that cannot be
+  read, a tool object built from a spread (`{...make(), name}`), a variable assigned several values in the
+  runner's scope (the parser does not take the first one), a Python tool returned by a local
+  function (no Python D23 yet), a class of the scanned code that is not an SDK tool. Not modeled:
+  a memory tool's stored notes as an untrusted source for a later run.
 - **OpenAI Agents parity fixes (Python, 1.4).** `agent.as_tool(...)` is now a tool delegating to
   the agent (it was a node literally named `as_tool`); `mcp_servers` and `HostedMCPTool` are
   `external_toolset` (they were ignored); `@function_tool(needs_approval=True)` counts as approval
@@ -491,7 +519,7 @@ internal id (JSON/SARIF keep the stable id).
   binding; the others are not analyzed (roadmap).
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
   and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
-  LangChain JS, the AI SDK and OpenAI Agents JS, and hand-rolled loops, are roadmap Phase 5. Imports resolve between scanned
+  LangChain JS, the AI SDK and OpenAI Agents JS, and hand-rolled loops, are roadmap Phase 5b. Imports resolve between scanned
   files by relative path (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
   and default imports, `require`) and, since Phase 4b.1, through tsconfig / jsconfig path aliases
   (`extraction/typescript/tsconfig.py`: the nearest config up to the project's `package.json` /
@@ -676,7 +704,7 @@ pre-commit hook and PyPI publish workflow.
 Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
-- Hand-rolled agent loops (roadmap Phase 5); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
+- Hand-rolled agent loops (roadmap Phase 5b; the SDKs' tool runners are read since 5a); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).

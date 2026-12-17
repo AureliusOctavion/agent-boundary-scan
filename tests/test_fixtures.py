@@ -41,6 +41,10 @@ VULNERABLE = {
     "ai_sdk_chat_route": "confused-deputy",
     # OpenAI Agents JS: web search -> agent.asTool -> shell (Phase 4c, D25-D27).
     "openai_agents_js_research": "confused-deputy",
+    # SDK tool runners (Phase 5a, D28, D29): server web search -> a file-writing @beta_tool; a
+    # browser toolset subclass in another file -> a shell betaZodTool.
+    "anthropic_tool_runner.py": "confused-deputy",
+    "sdk_runner_ts": "confused-deputy",
 }
 
 SAFE = [
@@ -57,6 +61,8 @@ SAFE = [
     "langgraph_js_approved_agent",  # middleware approval, enum schema, host allowlist (D18-D20)
     "ai_sdk_approved_route",  # toolApproval, enum schema, host allowlist (D18-D20)
     "openai_agents_js_approved",  # needsApproval: true, enum schema (D19, D20)
+    "anthropic_tool_runner_allowlist.py",  # allowlist guard in a @beta_tool (D15, D28)
+    "sdk_runner_ts_validated",  # runTools: host allowlist, zodFunction enum (D18, D20, D28)
 ]
 
 

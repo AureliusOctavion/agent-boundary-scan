@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased (roadmap Phase 5)
+
+### Added: SDK tool runners (Phase 5a; D28, D29)
+APIs verified against anthropic-sdk-python c7000d8, @anthropic-ai/sdk e737745 and openai-node
+92a854a (source read, not executed).
+- Anthropic `client.beta.messages.tool_runner(tools=[...])` / `sessions.events.tool_runner`
+  (Python) and `toolRunner({tools})` (TypeScript), and OpenAI Node `runTools({tools})`, are agents
+  named after the function around the call (D21). Their tools: `@beta_tool` / `@beta_async_tool`
+  functions (named by `name=`, else the function), `beta_tool(fn)`, `betaZodTool`, `betaTool`,
+  `betaStandardSchemaTool`, `zodFunction`, `new ParsingToolFunction(...)`, `{type: "function",
+  function: {function}}`, hand-written runnable tools with `run`, and Python classes deriving from
+  `BetaBuiltinFunctionTool` / `BetaRunnableToolset` (their `call`, own or inherited); their bodies
+  are scanned. A tool object built from a spread is reported as `dynamic_tool_ref`.
+- Schema credit (D20) only where the SDK validates before the function runs: `betaZodTool`,
+  `betaStandardSchemaTool` with a zod schema, `zodFunction`. `betaTool`, raw `runTools` functions and
+  `@beta_tool` get none.
+- SDK tools classified by name (D28): `beta_bash_tool` / `betaBashTool` (code execution), write /
+  edit and the memory tool (file write), read / glob / grep (file read), the agent toolset as its
+  six tools; classes deriving from the SDK's browser toolset (egress and untrusted source) or
+  computer toolset (code execution and untrusted source), also across files; a `confirm` callback is
+  reported as `conditional_approval`; MCP helpers as `external_toolset`.
+- Tools given by API type (D29), in any parser that reads them: `{"type": "web_search_20250305"}`,
+  `web_fetch_*`, `code_execution_*`, `bash_*`, `text_editor_*`, `computer_*`, `memory_*`, and OpenAI's
+  `web_search`, `file_search`, `code_interpreter`, `computer_use_preview`, `local_shell`, `shell`,
+  `apply_patch` become nodes `api:<type>` classified by type family; `mcp_toolset` / `mcp` are
+  `external_toolset`; a schema without a function is `client_implemented_tool`.
+- Fixtures: `vulnerable/anthropic_tool_runner.py`, `vulnerable/sdk_runner_ts`,
+  `safe/anthropic_tool_runner_allowlist.py`, `safe/sdk_runner_ts_validated`.
+
 ## 1.4.0 (roadmap Phases 3, 3.5 and 4)
 
 ### Added: LangGraph.js and LangChain JS (Phase 4a)

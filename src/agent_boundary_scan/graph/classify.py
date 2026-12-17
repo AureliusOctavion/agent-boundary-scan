@@ -162,6 +162,27 @@ _KNOWN_TOOL_CLASS_CAPABILITY: dict[str, Capability] = {
     "ApplyPatchTool": Capability.FILE_WRITE,
     "applyPatchTool": Capability.FILE_WRITE,
     "sandboxFilesystem": Capability.FILE_WRITE,  # SandboxAgent `filesystem()` capability
+    # Anthropic SDK tools (D28), Python factory / class and JS helper names. The memory tool writes
+    # files the model names; the computer toolset acts on a machine and reads its screen.
+    "beta_bash_tool": Capability.CODE_EXEC,
+    "betaBashTool": Capability.CODE_EXEC,
+    "beta_write_tool": Capability.FILE_WRITE,
+    "betaWriteTool": Capability.FILE_WRITE,
+    "beta_edit_tool": Capability.FILE_WRITE,
+    "betaEditTool": Capability.FILE_WRITE,
+    "beta_read_tool": Capability.FILE_READ,
+    "betaReadTool": Capability.FILE_READ,
+    "beta_glob_tool": Capability.FILE_READ,
+    "betaGlobTool": Capability.FILE_READ,
+    "beta_grep_tool": Capability.FILE_READ,
+    "betaGrepTool": Capability.FILE_READ,
+    "BetaLocalFilesystemMemoryTool": Capability.FILE_WRITE,
+    "BetaAsyncLocalFilesystemMemoryTool": Capability.FILE_WRITE,
+    "BetaAbstractMemoryTool": Capability.FILE_WRITE,
+    "BetaAsyncAbstractMemoryTool": Capability.FILE_WRITE,
+    "betaMemoryTool": Capability.FILE_WRITE,
+    "BetaAbstractComputerToolset20260801": Capability.CODE_EXEC,
+    "BetaAsyncAbstractComputerToolset20260801": Capability.CODE_EXEC,
 }
 # Tool classes that fetch external content: both a network egress AND an untrusted source.
 _KNOWN_UNTRUSTED_TOOL_CLASSES: frozenset[str] = frozenset({
@@ -170,6 +191,8 @@ _KNOWN_UNTRUSTED_TOOL_CLASSES: frozenset[str] = frozenset({
     "YoutubeSearchTool",
     # Google ADK built-ins that fetch an arbitrary (model-chosen) URL
     "url_context", "load_web_page",
+    # Anthropic SDK browser toolsets (D28): navigate to model-chosen URLs and read the pages
+    "BetaAbstractBrowserToolset20260801", "BetaAsyncAbstractBrowserToolset20260801",
 })
 # Tools that bring in untrusted content but only send a query to a fixed, trusted endpoint: a
 # source, not an egress sink (Google ADK's hosted search grounding, OpenAI's hosted search).
@@ -178,7 +201,37 @@ _KNOWN_SOURCE_ONLY_TOOLS: frozenset[str] = frozenset({
     # OpenAI Agents (D25): hosted web search and vector-store retrieval; computer use reads a screen
     "WebSearchTool", "webSearchTool", "FileSearchTool", "fileSearchTool",
     "ComputerTool", "computerTool",
+    # Anthropic SDK computer toolsets (D28) read the screen
+    "BetaAbstractComputerToolset20260801", "BetaAsyncAbstractComputerToolset20260801",
 })
+
+# D29: built-in API tools given by type, as nodes named `api:<type>` (the prefix keeps these from
+# matching a user's own function of the same name). Keyed by type family: the date suffix of an
+# Anthropic type (`web_search_20250305`) is dropped. Server-run code execution counts (D11).
+_API_TOOL_TYPE = re.compile(r"api:(?P<family>[a-z_]+?)(?:_\d{8})?")
+_API_TOOL_CAPABILITY: dict[str, Capability] = {
+    "code_execution": Capability.CODE_EXEC,  # Anthropic
+    "bash": Capability.CODE_EXEC,
+    "computer": Capability.CODE_EXEC,  # Anthropic and OpenAI
+    "text_editor": Capability.FILE_WRITE,
+    "memory": Capability.FILE_WRITE,
+    "code_interpreter": Capability.CODE_EXEC,  # OpenAI
+    "computer_use_preview": Capability.CODE_EXEC,
+    "local_shell": Capability.CODE_EXEC,
+    "shell": Capability.CODE_EXEC,
+    "apply_patch": Capability.FILE_WRITE,
+}
+# Fetches a model-chosen URL: egress and an untrusted source.
+_API_UNTRUSTED_TOOLS: frozenset[str] = frozenset({"web_fetch"})
+# Bring in untrusted content (search results, retrieved documents, a screen); no egress of its own.
+_API_SOURCE_ONLY_TOOLS: frozenset[str] = frozenset({
+    "web_search", "web_search_preview", "file_search", "computer", "computer_use_preview",
+})
+
+
+def _api_family(name: str) -> str | None:
+    match = _API_TOOL_TYPE.fullmatch(name)
+    return match["family"] if match else None
 
 
 def _capabilities_from_tool_class(name: str) -> list[tuple[Capability, str]]:
@@ -188,12 +241,21 @@ def _capabilities_from_tool_class(name: str) -> list[tuple[Capability, str]]:
         out.append((cap, f"tool-class:{name} -> {cap.value}"))
     if name in _KNOWN_UNTRUSTED_TOOL_CLASSES:
         out.append((Capability.NETWORK_EGRESS, f"tool-class:{name} -> NETWORK_EGRESS"))
+    family = _api_family(name)
+    if family in _API_TOOL_CAPABILITY:
+        cap = _API_TOOL_CAPABILITY[family]
+        out.append((cap, f"tool-type:{name[4:]} -> {cap.value}"))
+    if family in _API_UNTRUSTED_TOOLS:
+        out.append((Capability.NETWORK_EGRESS, f"tool-type:{name[4:]} -> NETWORK_EGRESS"))
     return out
 
 
 def _source_from_tool_class(name: str) -> tuple[SourceCategory, str] | None:
     if name in _KNOWN_UNTRUSTED_TOOL_CLASSES or name in _KNOWN_SOURCE_ONLY_TOOLS:
         return SourceCategory.UNTRUSTED_EXTERNAL, f"tool-class:{name} -> UNTRUSTED_EXTERNAL"
+    family = _api_family(name)
+    if family in _API_UNTRUSTED_TOOLS or family in _API_SOURCE_ONLY_TOOLS:
+        return SourceCategory.UNTRUSTED_EXTERNAL, f"tool-type:{name[4:]} -> UNTRUSTED_EXTERNAL"
     return None
 
 

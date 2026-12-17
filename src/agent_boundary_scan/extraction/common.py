@@ -13,6 +13,7 @@ sibling parser modules but not part of the public API.
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -299,28 +300,39 @@ def _index_list_vars(tree: ast.AST) -> ListIndex:
 
 
 def _flatten_tool_exprs(
-    expr: ast.expr, lists: ListIndex | None, _seen: frozenset[str] = frozenset()
+    expr: ast.expr,
+    lists: ListIndex | None,
+    _seen: frozenset[str] = frozenset(),
+    keep: Callable[[ast.expr], bool] | None = None,
 ) -> tuple[list[ast.expr], list[str]]:
-    """Flatten a tools expression to (element exprs, descriptions of unresolvable parts)."""
+    """Flatten a tools expression to (element exprs, descriptions of unresolvable parts).
+
+    `keep` marks a part the caller reads whole as one element (e.g. a call returning a known set
+    of tools), where it would otherwise be an unresolvable part.
+    """
+    if keep is not None and keep(expr):
+        return [expr], []
     if isinstance(expr, (ast.List, ast.Tuple)):
         elements: list[ast.expr] = []
         dynamic: list[str] = []
         for elt in expr.elts:
             if isinstance(elt, ast.Starred):
-                sub_e, sub_d = _flatten_tool_exprs(elt.value, lists, _seen)
+                sub_e, sub_d = _flatten_tool_exprs(elt.value, lists, _seen, keep)
                 elements += sub_e
                 dynamic += sub_d
             else:
                 elements.append(elt)
         return elements, dynamic
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        left_e, left_d = _flatten_tool_exprs(expr.left, lists, _seen)
-        right_e, right_d = _flatten_tool_exprs(expr.right, lists, _seen)
+        left_e, left_d = _flatten_tool_exprs(expr.left, lists, _seen, keep)
+        right_e, right_d = _flatten_tool_exprs(expr.right, lists, _seen, keep)
         return left_e + right_e, left_d + right_d
     if isinstance(expr, ast.Name) and lists is not None and expr.id in lists.values:
         if expr.id in _seen:  # `tools = tools + [x]` style self-reference
             return [], [expr.id]
-        elements, dynamic = _flatten_tool_exprs(lists.values[expr.id], lists, _seen | {expr.id})
+        elements, dynamic = _flatten_tool_exprs(
+            lists.values[expr.id], lists, _seen | {expr.id}, keep
+        )
         if expr.id in lists.mutated:
             dynamic.append(f"{expr.id} (modified after assignment)")
         return elements, dynamic

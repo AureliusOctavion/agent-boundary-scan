@@ -13,7 +13,9 @@ source, the latter giving HIGH-confidence analysis of the real tool bodies), and
 **LangGraph.js / LangChain JS** agents (`StateGraph`, `ToolNode`, `createReactAgent`, `createAgent`,
 `tool()`), the **Vercel AI SDK** (`generateText` / `streamText` / `ToolLoopAgent` with
 `tools: {name: tool({execute})}`) and **OpenAI Agents JS** (`Agent`, `RealtimeAgent`,
-`SandboxAgent`, `tool()`, `asTool`, handoffs). Imports between
+`SandboxAgent`, `tool()`, `asTool`, handoffs), and the SDKs' own **tool runners** (Anthropic
+`tool_runner` / `toolRunner` with `@beta_tool` / `betaZodTool`, OpenAI `runTools` with
+`zodFunction`; Python and TypeScript). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
@@ -291,7 +293,9 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
 - **TypeScript/JavaScript covers MCP servers, LangGraph.js / LangChain JS, the Vercel AI SDK and
   OpenAI Agents JS** (including realtime and sandbox agents). OpenAI's built-in tools (web and file
   search, code interpreter, shell, apply-patch, computer use) are classified by class; MCP servers
-  attached to an agent are listed as `external_toolset`. Imports are followed by relative path and through
+  attached to an agent are listed as `external_toolset`. Anthropic's SDK tools (bash, file tools,
+  memory, browser and computer toolsets) and tools given by API type (`{"type":
+  "web_search_20250305"}`) are classified the same way. Imports are followed by relative path and through
   tsconfig / jsconfig path aliases (`paths`, `baseUrl`, `extends`; `@/lib/tools`, the Next.js
   default). An alias that reaches no scanned file (`@/`, `~/` and `#` imports always count as
   aliases) is reported as `unresolved_import` rather than taken for a package. A tool, tool list
@@ -364,7 +368,9 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
 - **AG2** (the AutoGen fork's 1.x API), LangGraph.js swarm / supervisor
-  packages, AI SDK `ai/rsc` `streamUI`, hand-rolled agent loops, and cross-framework tracing (see the roadmap).
+  packages, AI SDK `ai/rsc` `streamUI`, hand-rolled agent loops (raw `messages.create` /
+  `chat.completions.create` with your own dispatch; the SDKs' tool runners are covered), and
+  cross-framework tracing (see the roadmap).
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades

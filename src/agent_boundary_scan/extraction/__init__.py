@@ -2,9 +2,9 @@
 
 Supported inputs: MCP server manifests (mcp.py), FastMCP server source (fastmcp.py), and
 LangGraph (langgraph.py), OpenAI Agents SDK (openai_agents.py), CrewAI (crewai.py), Pydantic AI
-(pydantic_ai.py), AutoGen AgentChat (autogen.py) and Google ADK (google_adk.py) Python
-source. Shared AST helpers live in common.py; cross-file import resolution in project.py. AG2
-and other frameworks are future work (DESIGN.md §10).
+(pydantic_ai.py), AutoGen AgentChat (autogen.py), Google ADK (google_adk.py) and Anthropic
+tool runners (sdk_runners.py) Python source. Shared AST helpers live in common.py; cross-file
+import resolution in project.py. AG2 and other frameworks are future work (DESIGN.md §10).
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from agent_boundary_scan.extraction.pydantic_ai import (
     imports_pydantic_ai,
     parse_pydantic_ai_source,
 )
+from agent_boundary_scan.extraction.sdk_runners import imports_anthropic, parse_sdk_runners_source
 from agent_boundary_scan.ir import ExtractionResult
 
 __all__ = [
@@ -40,6 +41,7 @@ __all__ = [
     "parse_pydantic_ai_source",
     "parse_autogen_source",
     "parse_google_adk_source",
+    "parse_sdk_runners_source",
     "parse_python_source",
     "PYTHON_PARSERS",
 ]
@@ -68,6 +70,7 @@ PYTHON_PARSERS: tuple[PythonParser, ...] = (
     PythonParser("pydantic_ai", parse_pydantic_ai_source, imports_pydantic_ai),
     PythonParser("autogen", parse_autogen_source, imports_autogen),
     PythonParser("google_adk", parse_google_adk_source, imports_google_adk),
+    PythonParser("sdk_runners", parse_sdk_runners_source, imports_anthropic),
 )
 
 

@@ -1,4 +1,5 @@
-"""Helpers shared by the TypeScript agent-framework parsers (langgraph.py, ai_sdk.py).
+"""Helpers shared by the TypeScript agent-framework parsers (langgraph.py, ai_sdk.py,
+openai_agents.py, sdk_runners.py).
 
 Each framework spells agents and tools differently; what they share is how a tool's body is
 scanned (with D13/D20 schema credit), how a callee is matched to a package export through the

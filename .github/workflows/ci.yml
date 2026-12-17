@@ -126,6 +126,20 @@ jobs:
           path: fixtures/safe/openai_agents_js_approved
           output: safe-oajs.sarif
 
+      - name: Vulnerable SDK tool runner must fail the gate
+        id: vulnerable_runner
+        continue-on-error: true
+        uses: ./
+        with:
+          path: fixtures/vulnerable/sdk_runner_ts
+          output: vulnerable-runner.sarif
+
+      - name: Validated SDK tool runner must pass the gate
+        uses: ./
+        with:
+          path: fixtures/safe/sdk_runner_ts_validated
+          output: safe-runner.sarif
+
       - name: Prepare a graph whose tool list cannot be resolved statically
         shell: bash
         run: |
@@ -165,6 +179,9 @@ jobs:
           test "${{ steps.vulnerable_oajs.outcome }}" = "failure" || { echo "OpenAI Agents JS fixture did not fail"; exit 1; }
           python -c "import json; r=json.load(open('vulnerable-oajs.sarif'))['runs'][0]['results']; assert r, 'no OpenAI Agents JS SARIF results'"
           python -c "import json; r=json.load(open('safe-oajs.sarif'))['runs'][0]['results']; assert r == [], r"
+          test "${{ steps.vulnerable_runner.outcome }}" = "failure" || { echo "SDK tool runner fixture did not fail"; exit 1; }
+          python -c "import json; r=json.load(open('vulnerable-runner.sarif'))['runs'][0]['results']; assert r, 'no SDK tool runner SARIF results'"
+          python -c "import json; r=json.load(open('safe-runner.sarif'))['runs'][0]['results']; assert r == [], r"
           python -c "import json; r=json.load(open('vulnerable-aisdk.sarif'))['runs'][0]['results']; assert r, 'no AI SDK SARIF results'"
           python -c "import json; r=json.load(open('safe-aisdk.sarif'))['runs'][0]['results']; assert r == [], r"
           test "${{ steps.strict.outcome }}" = "failure" || { echo "strict did not fail on a gap"; exit 1; }
