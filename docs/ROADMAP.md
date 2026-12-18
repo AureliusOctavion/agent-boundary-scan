@@ -309,3 +309,7 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
 ### Phase 6 — Cross-file graph merge (design only)
 - Measure how often real repos split one graph across files, or connect an agent to an in-repo MCP
   server. Write a design and bring it for review. No code until approved.
+- Measured and designed 2026-12-18: [`PHASE6_DESIGN.md`](PHASE6_DESIGN.md) (proposed D32-D37,
+  awaiting sign-off). Headline: unresolvable references become silent empty nodes in 1.4, in one
+  file as well as across files (whole app graphs scan clean with no gaps); several builders in
+  one file share START/END, so lethal-trifecta can combine unrelated graphs (a false positive).
