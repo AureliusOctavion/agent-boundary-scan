@@ -3474,7 +3474,7 @@ _Fill in as the codebase takes shape:_
   (or `python -m agent_boundary_scan.cli scan <path>`). Exit codes: 0 clean, 1 finding at/above
   `--fail-on` (default HIGH) and `--min-confidence` (default LOW), 2 usage/scan error. Directory scans skip test code unless
   `--include-tests`.
-- **Test:** `pytest -q` (931 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
+- **Test:** `pytest -q` (1001 tests; fixtures in `fixtures/vulnerable|safe`, guard test fails on an
   unreferenced fixture). `tests/test_golden.py` snapshots every fixture's full output; after an
   intended change run `UPDATE_GOLDEN=1 pytest tests/test_golden.py` and review the JSON diff. Benchmarks (network, not part of CI): `python benchmark/benchmark.py`,
   `python benchmark/injecagent_bench.py`.
@@ -3488,7 +3488,7 @@ _Fill in as the codebase takes shape:_
   per file, except MCP tools, grouped by the server they are registered on (D17,
   `extraction/server_trace.py`, `extraction/typescript/server_trace.py`, `pipeline._graph_units`);
   imports resolve across the scan's files via `extraction/project.py`). Extraction
-  (`extraction/`: langgraph, fastmcp, openai_agents, crewai, pydantic_ai, autogen, google_adk, sdk_runners (Anthropic `tool_runner`), mcp, and `typescript/` (tree-sitter, optional `[ts]` extra; `dispatch.py` runs `mcp_server.py`, `langgraph.py` (LangGraph.js / LangChain JS), `ai_sdk.py` (Vercel AI SDK), `openai_agents.py` (OpenAI Agents JS) and `sdk_runners.py` (Anthropic `toolRunner`, OpenAI `runTools`) per file, sharing `agents.py`; imports follow tsconfig path aliases via `tsconfig.py`; JS call tables in `graph/call_tables.py`);
+  (`extraction/`: langgraph, fastmcp, openai_agents, crewai, pydantic_ai, autogen, google_adk, sdk_runners (Anthropic `tool_runner`), raw_loops (hand-rolled loops around raw OpenAI / Anthropic `create` calls; nodes marked `wiring_inferred`, findings through them capped at MEDIUM per D3; shares `sdk_base.py` with sdk_runners), mcp, and `typescript/` (tree-sitter, optional `[ts]` extra; `dispatch.py` runs `mcp_server.py`, `langgraph.py` (LangGraph.js / LangChain JS), `ai_sdk.py` (Vercel AI SDK), `openai_agents.py` (OpenAI Agents JS) and `sdk_runners.py` (Anthropic `toolRunner`, OpenAI `runTools`) per file, sharing `agents.py`; imports follow tsconfig path aliases via `tsconfig.py`; JS call tables in `graph/call_tables.py`);
   Python parsers registered with their import gates in `PYTHON_PARSERS`;
   each file parsed once; shared helpers and the `Symbols` table in `common.py`) records evidence only; `graph/classify.py` assigns capabilities/sources.
   Five rules in `rules/engine.py`: confused-deputy, lethal-trifecta, cyclic-delegation,

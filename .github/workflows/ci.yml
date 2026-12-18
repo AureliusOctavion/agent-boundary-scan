@@ -140,6 +140,22 @@ jobs:
           path: fixtures/safe/sdk_runner_ts_validated
           output: safe-runner.sarif
 
+      # A hand-rolled loop's findings are capped at MEDIUM confidence (D3); the default gate
+      # (--min-confidence LOW) must still fail on them.
+      - name: Vulnerable hand-rolled loop must fail the gate
+        id: vulnerable_raw
+        continue-on-error: true
+        uses: ./
+        with:
+          path: fixtures/vulnerable/openai_raw_loop.py
+          output: vulnerable-raw.sarif
+
+      - name: Hand-rolled loop with an input() check must pass the gate
+        uses: ./
+        with:
+          path: fixtures/safe/raw_loop_input_approval.py
+          output: safe-raw.sarif
+
       - name: Prepare a graph whose tool list cannot be resolved statically
         shell: bash
         run: |
@@ -182,6 +198,9 @@ jobs:
           test "${{ steps.vulnerable_runner.outcome }}" = "failure" || { echo "SDK tool runner fixture did not fail"; exit 1; }
           python -c "import json; r=json.load(open('vulnerable-runner.sarif'))['runs'][0]['results']; assert r, 'no SDK tool runner SARIF results'"
           python -c "import json; r=json.load(open('safe-runner.sarif'))['runs'][0]['results']; assert r == [], r"
+          test "${{ steps.vulnerable_raw.outcome }}" = "failure" || { echo "hand-rolled loop fixture did not fail"; exit 1; }
+          python -c "import json; r=json.load(open('vulnerable-raw.sarif'))['runs'][0]['results']; assert r, 'no hand-rolled loop SARIF results'"
+          python -c "import json; r=json.load(open('safe-raw.sarif'))['runs'][0]['results']; assert r == [], r"
           python -c "import json; r=json.load(open('vulnerable-aisdk.sarif'))['runs'][0]['results']; assert r, 'no AI SDK SARIF results'"
           python -c "import json; r=json.load(open('safe-aisdk.sarif'))['runs'][0]['results']; assert r == [], r"
           test "${{ steps.strict.outcome }}" = "failure" || { echo "strict did not fail on a gap"; exit 1; }

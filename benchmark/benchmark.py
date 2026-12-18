@@ -58,6 +58,8 @@ DEFAULT_REPOS = [
     "anthropics/anthropic-sdk-typescript@e7377450c8096f3e2783419bc7e186348ac20adb",
     "openai/openai-node@92a854a0f444b09f376afdfa7b3fff3963ce1ab7",
     "openai/openai-python@2441cae4ec82c44782dfb392c57818489028784a",
+    # added in roadmap Phase 5b (hand-rolled loops): a loop built on raw chat-completions calls
+    "openai/swarm@6af0b4caf37dca4526dfd98e9fbd8ce36e7eeb22",
 ]
 
 

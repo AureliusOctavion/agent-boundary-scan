@@ -135,7 +135,15 @@ is one of:
    resolves it at run time (`resolveToolApproval`, ai 7.1.1): a call's `toolApproval` function
    decides for every tool; otherwise the call's entry for the tool (`"user-approval"` or `{type:
    "user-approval"}` count; `"approved"`, `"denied"`, `"not-applicable"` do not); otherwise the
-   tool's own `needsApproval: true`. A function at any level is `conditional_approval`. Framework-injected context
+   tool's own `needsApproval: true`. A function at any level is `conditional_approval`. In a
+   hand-rolled loop (D30) a tool is approved when every place the loop dispatches it sits behind an
+   `input()` confirmation that skips or aborts the dispatch on refusal; only the literal shape
+   counts: the reply (`input(...)` directly or through a variable, `.strip()` / `.lower()` allowed)
+   compared with a string literal or a literal collection of strings, as `if reply != "y":
+   continue / break / return / raise` before the dispatch (same or an enclosing statement list of
+   the same function) or the dispatch inside `if reply == "y":`. A check in another function
+   (`if not confirm(name)`), a bare `if input(...)`, or a refusal branch that does not leave is not
+   approval. Framework-injected context
    parameters (`RunContext`, `RunContextWrapper`, ADK `ToolContext`/`tool_context`, AutoGen
    `CancellationToken`) are not treated as model input.
 4. **User-registered override** — an explicit, opt-in entry in a checked-in config file
@@ -300,7 +308,10 @@ flowchart LR
   methods and helper calls through `self.` are not followed. A `.py` file is run through every Python parser and the results merged (`parse_python_source`);
   the ambiguous `Agent(...)` constructor is import-gated (`agents` vs `crewai`) so the OpenAI and
   CrewAI parsers never mis-parse each other's files. The Anthropic SDK's tool runner
-  (`client.beta.messages.tool_runner(tools=[...])`) is read by `extraction/sdk_runners.py`. Shared AST helpers live in `extraction/common.py`.
+  (`client.beta.messages.tool_runner(tools=[...])`) is read by `extraction/sdk_runners.py`, and
+  hand-rolled loops around raw `create` calls by `extraction/raw_loops.py` (registered last, so a
+  tool a framework or runner declares keeps its unmarked node); the two share `sdk_base.py`. Shared
+  AST helpers live in `extraction/common.py`.
 - **Classification**: applies the taxonomy in §2 to every node, recording capability, source
   category, and confidence. Call signatures live in one table per language
   (`graph/call_tables.py`), selected by `Node.language`, so a language's table can never change how
@@ -383,7 +394,8 @@ risk §7 requires surfacing.
 | Cyclic delegation with no immediately reachable dangerous sink, or trifecta-adjacent path touching only `READ_ONLY_QUERY`/`FILE_READ` | LOW |
 
 The `tool-injection` rule (§5, rule 5) uses the same sink-severity table applied to the injectable
-capability, always at HIGH confidence (the value-level flow is observed in the tool body).
+capability, at HIGH confidence (the value-level flow is observed in the tool body), unless the D3
+cap below applies.
 
 **Confidence** describes the evidence behind the severity it accompanies. Classification records a
 tier per capability and for the source category (§2c). For one sink capability, confidence is the
@@ -401,6 +413,16 @@ tool named `shell_status_report` that only POSTs over HTTP was reported CRITICAL
 NETWORK_EGRESS HIGH/HIGH listed alongside. The lethal trifecta takes the weakest of its three legs,
 each judged by the evidence for its own role. `tool-injection` stays HIGH (value-level flow is
 observed in the tool body).
+
+**Inferred wiring (D3).** In a hand-rolled loop (D30) nothing declares which function runs for
+which tool; the scanner infers it from a dispatch keyed by the declared tool names. Every node
+such a loop produces is marked `wiring_inferred`, and a finding that exists only through marked
+nodes has its confidence (and each `capability_scores` entry) capped at MEDIUM, with a note in its
+evidence. "Only through" is checked per rule: confused-deputy / guardrail-only when no source
+reaches the sink on a route avoiding boundaries, fake guards (rule 1) and marked nodes; the lethal
+trifecta when its three legs no longer meet in one connected part once marked nodes are removed;
+a cycle with a marked member; a tool-injection on a marked tool. Severity is never changed, and the
+default gate (`--min-confidence LOW`) still fails on a capped CRITICAL or HIGH finding.
 
 **How the two axes surface in the integration targets** (so the tool is usable in a pipeline on day
 one, not just as a report generator):
@@ -510,6 +532,29 @@ internal id (JSON/SARIF keep the stable id).
   runner's scope (the parser does not take the first one), a Python tool returned by a local
   function (no Python D23 yet), a class of the scanned code that is not an SDK tool. Not modeled:
   a memory tool's stored notes as an untrusted source for a later run.
+- **Hand-rolled loops (roadmap Phase 5b, D30, D3; Python only).** A raw OpenAI
+  `chat.completions` / `responses` or Anthropic `messages` call (`create`, `stream`, `parse`, also
+  through `beta.` / `with_raw_response.`) with a readable `tools=` list is an agent named per D21.
+  Its tools are the declared schemas (OpenAI chat, OpenAI responses, Anthropic, and
+  `openai.pydantic_function_tool` / `pydantic_responses_function_tool`); built-in types are `api:<type>` nodes as in 5a. Which code runs
+  for a tool is inferred from a dispatch anywhere in the file, matched only through a declared tool
+  name, so an unrelated dict or comparison is never read as one: a dict literal, a
+  `{f.__name__: f ...}` / `{t.name: t ...}` registry over a readable list, `if` / `elif` / `match`
+  on the name (the branch is the body; a single function of the scanned code it calls lends its
+  parameters as the tool input), a class instance's `execute` / `run` / `__call__`, a bound method,
+  a lambda, or a package function (recorded as that call, with the tool input flowing into it).
+  No schema credit, `strict` included: arguments arrive through `json.loads`. Every finding
+  resting only on this wiring is capped at MEDIUM confidence (§6). Reported: a declared tool with
+  no dispatch (`client_implemented_tool`), a name dispatched to several functions
+  (`ambiguous_dispatch`, all linked), `getattr(x, name)(...)` / `globals()[name](...)`
+  (`dynamic_dispatch`), unreadable parts of a list, non-literal names. A tool list that cannot be
+  read at all (a parameter, `**params`, a computed value) is a pass-through, usually a framework's
+  model adapter forwarding its caller's tools (38 such calls in the corpus): reported as
+  `dynamic_tool_list` only when the same file dispatches by a computed name (swarm's `core.py`),
+  otherwise not modeled. **Known false negatives:** a loop whose tool table is built at run time
+  and dispatched in another module (anthropic-quickstarts' `agents/agent.py`) produces nothing;
+  swarm's `Agent(functions=[...])` is not read as a framework; TypeScript loops, and other
+  providers' clients (LiteLLM, Ollama, Groq's own SDK), are not read.
 - **OpenAI Agents parity fixes (Python, 1.4).** `agent.as_tool(...)` is now a tool delegating to
   the agent (it was a node literally named `as_tool`); `mcp_servers` and `HostedMCPTool` are
   `external_toolset` (they were ignored); `@function_tool(needs_approval=True)` counts as approval
@@ -519,7 +564,7 @@ internal id (JSON/SARIF keep the stable id).
   binding; the others are not analyzed (roadmap).
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
   and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
-  LangChain JS, the AI SDK and OpenAI Agents JS, and hand-rolled loops, are roadmap Phase 5b. Imports resolve between scanned
+  LangChain JS, the AI SDK and OpenAI Agents JS, and TypeScript hand-rolled loops, are future work. Imports resolve between scanned
   files by relative path (`.js` specifiers map to `.ts`; `index` files; re-exports, namespace
   and default imports, `require`) and, since Phase 4b.1, through tsconfig / jsconfig path aliases
   (`extraction/typescript/tsconfig.py`: the nearest config up to the project's `package.json` /
@@ -704,7 +749,7 @@ pre-commit hook and PyPI publish workflow.
 Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
-- Hand-rolled agent loops (roadmap Phase 5b; the SDKs' tool runners are read since 5a); LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
+- Hand-rolled agent loops in TypeScript (Python ones are read since 5b, the SDKs' tool runners since 5a), loops dispatching in another module, swarm's `Agent(functions=[...])`; LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).

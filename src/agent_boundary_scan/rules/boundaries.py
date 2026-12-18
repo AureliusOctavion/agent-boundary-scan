@@ -4,7 +4,9 @@ A node is a trust boundary if a source->sink path crossing it can be considered 
 kinds are recognized, in priority order:
 
   1. user_override        - node id/name listed in .agent-boundary-scan.yml (the user asserts it)
-  2. human_in_the_loop    - body calls interrupt() (LangGraph's explicit human-pause primitive)
+  2. human_in_the_loop    - body calls interrupt() (LangGraph's explicit human-pause primitive), a
+                            declared approval point, or (D30) every dispatch of a hand-rolled
+                            loop's tool sits behind an `input()` confirmation
   3. deterministic_validator - a structural check with a rejection path
 
 For (3), validation operations split by whether they reject on their own:
@@ -86,6 +88,13 @@ def classify_boundary(node: Node, overrides: set[str]) -> BoundaryInfo | None:
             node_id=node.id,
             kind="human_in_the_loop",
             reason="human-in-the-loop: compile(interrupt_before/after=[...])",
+        )
+
+    if node.confirmed_by_input:
+        return BoundaryInfo(
+            node_id=node.id,
+            kind="human_in_the_loop",
+            reason="human-in-the-loop: input() confirmation before the tool is dispatched",
         )
 
     if node.has_sdk_guardrail:

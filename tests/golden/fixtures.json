@@ -102,6 +102,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/raw_loop_input_approval.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/react_agent_langgraph.py": {
     "findings": [],
     "notes": [],
@@ -147,6 +153,48 @@
   },
   "vulnerable/ai_sdk_chat_route/lib/tools.ts": {
     "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/anthropic_raw_loop.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "FILE_WRITE",
+            "confidence": "MEDIUM",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "api:web_search_20250305: tool-type:web_search_20250305 -> UNTRUSTED_EXTERNAL",
+          "save_file: call:open(mode=w) -> FILE_WRITE; keyword:'save' -> FILE_WRITE",
+          "confidence capped at MEDIUM (D3): this finding rests on tool wiring inferred from a hand-rolled loop, not declared by a framework"
+        ],
+        "file": "vulnerable/anthropic_raw_loop.py",
+        "line": 35,
+        "message": "Untrusted data (from: api:web_search_20250305) can reach privileged sink 'save_file' (FILE_WRITE) with no trust boundary in between. Example path: api:web_search_20250305 -> research -> save_file.",
+        "nodes_involved": [],
+        "path": [
+          "api:web_search_20250305",
+          "research",
+          "save_file"
+        ],
+        "remediation": "Put a trust boundary in front of 'save_file': confine writes to an allowlisted directory with a deterministic path check that rejects on failure (resolve the path, then verify it is inside the allowed root); as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "save_file",
+        "source_id": "api:web_search_20250305",
+        "sources": [
+          "api:web_search_20250305"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
     "notes": [],
     "truncated": false,
     "unresolved": []
@@ -1864,6 +1912,96 @@
         ],
         "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/openai_raw_loop.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_url: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_command: call:subprocess.run -> CODE_EXEC; keyword:'command' -> CODE_EXEC",
+          "confidence capped at MEDIUM (D3): this finding rests on tool wiring inferred from a hand-rolled loop, not declared by a framework"
+        ],
+        "file": "vulnerable/openai_raw_loop.py",
+        "line": 41,
+        "message": "Untrusted data (from: fetch_url) can reach privileged sink 'run_command' (CODE_EXEC) with no trust boundary in between. Example path: fetch_url -> assistant -> run_command.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_url",
+          "assistant",
+          "run_command"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_command': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": "fetch_url",
+        "sources": [
+          "fetch_url"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_command: call:subprocess.run -> CODE_EXEC; keyword:'command' -> CODE_EXEC",
+          "confidence capped at MEDIUM (D3): this finding rests on tool wiring inferred from a hand-rolled loop, not declared by a framework"
+        ],
+        "file": "vulnerable/openai_raw_loop.py",
+        "line": 41,
+        "message": "Tool 'run_command' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_command"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_command",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_url: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "confidence capped at MEDIUM (D3): this finding rests on tool wiring inferred from a hand-rolled loop, not declared by a framework"
+        ],
+        "file": "vulnerable/openai_raw_loop.py",
+        "line": 41,
+        "message": "Tool 'fetch_url' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_url"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_url",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
     "notes": [],

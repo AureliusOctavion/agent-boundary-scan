@@ -155,6 +155,12 @@ class Node(BaseModel):
     # An OpenAI Agents SDK guardrail is attached to this node (input/output/tool guardrail) — a
     # declared, code-level reject control. Consumed by trust-boundary detection (DESIGN.md §3).
     has_sdk_guardrail: bool = False
+    # Every dispatch of this tool in a hand-rolled loop is behind an `input()` confirmation that
+    # skips or aborts it on refusal (D30): a human-in-the-loop boundary (DESIGN.md §3).
+    confirmed_by_input: bool = False
+    # The node's wiring was inferred (a hand-rolled loop, D30), not declared by a framework or SDK:
+    # every finding all of whose open routes pass such a node is capped at MEDIUM confidence (D3).
+    wiring_inferred: bool = False
 
     # --- classification result (Phase 3; left unset by extraction) ---
     # `capabilities` is a set (a single function can do several dangerous things, e.g. read a secret

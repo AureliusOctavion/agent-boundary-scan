@@ -14,6 +14,11 @@ Turns the taint analysis and graph structure into scored Finding objects for the
 
 Rules 1 and 4 are mutually exclusive per (source, sink) pair: if any path is completely open it is
 confused-deputy; only if every path is gated by a bypassable fake-guard is it guardrail-only.
+
+Inferred wiring (D3): a finding that exists only through nodes whose wiring was inferred (a
+hand-rolled loop, D30; `Node.wiring_inferred`) has its confidence capped at MEDIUM, with a note in
+its evidence. It is capped only when no route (rules 1, 4), connected trio (rule 2), cycle (rule 3)
+or tool (rule 5) avoids such nodes; severity is never changed.
 """
 
 from __future__ import annotations
@@ -117,6 +122,46 @@ def run_rules(
     return findings
 
 
+# --------------------------------------------------------------------------- D3: inferred wiring
+
+_INFERRED_NOTE = (
+    "confidence capped at MEDIUM (D3): this finding rests on tool wiring inferred from a "
+    "hand-rolled loop, not declared by a framework"
+)
+
+
+def _inferred(graph: nx.DiGraph) -> set[str]:
+    return {n for n in graph.nodes if get_node(graph, n).wiring_inferred}
+
+
+def _cap(finding: Finding) -> Finding:
+    """Lower the finding's confidence (and each capability's) to at most MEDIUM, with a note."""
+    def capped(conf: Confidence) -> Confidence:
+        return min_confidence([conf, Confidence.MEDIUM])
+
+    finding.confidence = capped(finding.confidence)
+    for score in finding.capability_scores:
+        score.confidence = capped(score.confidence)
+    finding.evidence.append(_INFERRED_NOTE)
+    return finding
+
+
+def _only_inferred_routes(
+    graph: nx.DiGraph, sources: list[str], sink: str, blocked: set[str], inferred: set[str]
+) -> bool:
+    """True if no source reaches the sink on a route avoiding `blocked` and inferred nodes."""
+    if not inferred:
+        return False
+    if sink in inferred:
+        return True
+    for src in sources:
+        if src in inferred:
+            continue
+        if shortest_open_path(graph, src, sink, blocked | inferred) is not None:
+            return False
+    return True
+
+
 def finding_sort_key(f: Finding) -> tuple:
     """Total order: worst first, then a stable tie-break that never depends on graph build order."""
     return (
@@ -149,6 +194,7 @@ def _confused_deputy_and_guardrail(
         n for n in graph.nodes if n not in boundaries and _looks_like_guard(get_node(graph, n))
     }
 
+    inferred = _inferred(graph)
     findings: list[Finding] = []
     for sink, paths in sorted(by_sink.items()):
         # Rule 1 needs a route with neither a boundary nor a fake guard. The taint example path is
@@ -191,6 +237,10 @@ def _confused_deputy_and_guardrail(
                     line=line,
                 )
             )
+            if _only_inferred_routes(
+                graph, sources, sink, set(boundaries) | fake_guards, inferred
+            ):
+                _cap(findings[-1])
         else:
             rep = min((tp.path for tp in paths), key=lambda p: (len(p), p))
             guard_node = _fake_guard_in_path(graph, rep, boundaries)
@@ -218,6 +268,8 @@ def _confused_deputy_and_guardrail(
                     line=line,
                 )
             )
+            if _only_inferred_routes(graph, sources, sink, set(boundaries), inferred):
+                _cap(findings[-1])
     return findings
 
 
@@ -291,6 +343,7 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
     # Sort components and their nodes so the chosen representative nodes (and thus the message and
     # nodes_involved) are deterministic — set iteration order varies across processes.
     components = sorted(sorted(c) for c in nx.weakly_connected_components(graph))
+    inferred = _inferred(graph)
     for component in components:
         # Each leg: (confidence of that role's own evidence, node id). The best-evidenced node is
         # chosen per leg, and the finding's confidence is the weakest of the three legs (D7).
@@ -308,6 +361,7 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
 
         if not (untrusted and private and egress):
             continue
+        capped = not _trifecta_without(graph, component, inferred)
 
         legs = [min(leg, key=lambda x: (-confidence_rank(x[0]), x[1])) for leg in
                 (untrusted, private, egress)]
@@ -337,7 +391,23 @@ def _lethal_trifecta(graph: nx.DiGraph) -> list[Finding]:
                 line=line,
             )
         )
+        if capped:
+            _cap(findings[-1])
     return findings
+
+
+def _trifecta_without(graph: nx.DiGraph, component: list[str], inferred: set[str]) -> bool:
+    """Do the three legs still meet in one connected part once inferred nodes are removed?"""
+    if not inferred.intersection(component):
+        return True
+    rest = graph.subgraph(n for n in component if n not in inferred)
+    for part in nx.weakly_connected_components(rest):
+        nodes = [get_node(graph, n) for n in part]
+        if (any(n.source_category is SourceCategory.UNTRUSTED_EXTERNAL for n in nodes)
+                and any(c in n.capabilities for n in nodes for c in _PRIVATE_DATA)
+                and any(Capability.NETWORK_EGRESS in n.capabilities for n in nodes)):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- rule 3
@@ -404,6 +474,8 @@ def _cyclic_delegation(
                 line=line,
             )
         )
+        if any(get_node(graph, n).wiring_inferred for n in members):
+            _cap(findings[-1])
     return findings
 
 
@@ -448,6 +520,8 @@ def _tool_injection(graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]) -> l
                 line=line,
             )
         )
+        if node.wiring_inferred:
+            _cap(findings[-1])
     return findings
 
 

@@ -29,6 +29,28 @@ APIs verified against anthropic-sdk-python c7000d8, @anthropic-ai/sdk e737745 an
 - Fixtures: `vulnerable/anthropic_tool_runner.py`, `vulnerable/sdk_runner_ts`,
   `safe/anthropic_tool_runner_allowlist.py`, `safe/sdk_runner_ts_validated`.
 
+### Added: hand-rolled agent loops, Python (Phase 5b; D30, D3)
+- A raw OpenAI `chat.completions` / `responses` or Anthropic `messages` call (`create`, `stream`,
+  `parse`; also through `beta.` / `with_raw_response.`) with a readable `tools=` list is an agent
+  named after the function around it (D21). Tools are the declared schemas (OpenAI chat and
+  responses, Anthropic, `openai.pydantic_function_tool` / `pydantic_responses_function_tool`) and
+  built-in API types (D29).
+- Which code runs for a tool is inferred from a dispatch in the same file, matched only through a
+  declared tool name: a dict literal, a `{f.__name__: f ...}` / `{t.name: t ...}` registry,
+  `if` / `elif` / `match` on the name, a class instance's `execute` / `run` / `__call__`, a bound
+  method, a lambda or a package function. No schema credit.
+- **D3 confidence cap**: every finding that rests only on this inferred wiring (no route, trio,
+  cycle or tool avoiding it) is capped at MEDIUM confidence, with a note in its evidence. Severity
+  is unchanged; the default gate still fails on these findings.
+- **Approval**: a tool whose every dispatch sits behind a literal `input()` confirmation that skips
+  or aborts it on refusal is a human-in-the-loop boundary (new node flag `confirmed_by_input`).
+- Reported: `client_implemented_tool` (no dispatch found), `ambiguous_dispatch`,
+  `dynamic_dispatch` (`getattr` / `globals()`), and `dynamic_tool_list` for a pass-through tool
+  list only when the same file dispatches by a computed name (framework model adapters stay quiet).
+- New corpus pin: `openai/swarm`. Fixtures: `vulnerable/openai_raw_loop.py`,
+  `vulnerable/anthropic_raw_loop.py`, `safe/raw_loop_input_approval.py`.
+- Internal: the 5a and 5b parsers share `extraction/sdk_base.py` (5a output unchanged).
+
 ## 1.4.0 (roadmap Phases 3, 3.5 and 4)
 
 ### Added: LangGraph.js and LangChain JS (Phase 4a)

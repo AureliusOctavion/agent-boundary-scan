@@ -98,6 +98,29 @@ MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
 plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
 names only, because every tool is imported through the `@/` alias.
 
+**Phase 5b (hand-rolled loops, D30, D31, D3, 2026-12-17): one new pin**, `openai/swarm`.
+False-positive measurement: across every pinned repo (default scan, no tests) the 131 findings are
+byte-identical to 5a; gaps 358 -> 365. The corpus has few hand-rolled loops (it is frameworks and
+SDKs, not apps), so recall is shown by the fixtures, not here.
+- `swarm`: 0 findings; 1 gap, `dynamic_tool_list` on `core.py`'s `chat.completions.create(**params)`:
+  the tools come from `agent.functions` at run time and are dispatched in the same file
+  (`function_map[name](**args)`), D31 (1).
+- `openai-python` (4), `anthropic-sdk-python` (1), `anthropic-quickstarts` (1): new
+  `client_implemented_tool` gaps on examples that declare a tool only for structured output
+  (`pydantic_function_tool(Query)`, `point_at`): no function runs, which is what the gap says.
+- `ai/examples/next-fastapi`: the cookbook loop is modeled (`stream_text -> get_current_weather`,
+  body read from another file); the tool only calls `random`, so no finding.
+- Framework model adapters (crewAI, openai-agents-python, pydantic-ai, autogen): no change.
+- With tests: `anthropic-sdk-python` +87 gaps (66 pass-throughs in `test_open_telemetry.py`, whose
+  helpers dispatch by name), `openai-python` +38, `pydantic-ai` +5; no new findings.
+- Found during triage and fixed before these numbers: a method call on any computed lookup
+  (`model.rsplit("/")[-1].lower()`, `d[k].append(x)`) counted as a tool dispatch, giving 22
+  pass-through gaps in crewAI's model adapters and 3 in openai-agents / pydantic-ai. A dispatch key
+  must now be a name, attribute or subscript, and a method call on a lookup counts only for
+  `execute` / `run` / `__call__`; `pydantic_responses_function_tool` was not read.
+- Not covered (known false negatives): anthropic-quickstarts' `agents/agent.py` builds its tool
+  table at run time and dispatches in another module, so nothing is reported for it.
+
 **Phase 5a (SDK tool runners, D28, D29, 2026-12-16): five new pins**,
 `anthropics/anthropic-quickstarts`, `anthropic-sdk-python`, `anthropic-sdk-typescript`,
 `openai-node`, `openai-python`. Before 5a all five had 0 findings.

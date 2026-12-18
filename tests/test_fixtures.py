@@ -45,6 +45,10 @@ VULNERABLE = {
     # browser toolset subclass in another file -> a shell betaZodTool.
     "anthropic_tool_runner.py": "confused-deputy",
     "sdk_runner_ts": "confused-deputy",
+    # Hand-rolled loops (Phase 5b, D30, D3): a fetched page -> a shell run through a dispatch dict;
+    # server web search -> a file write in an `if` branch.
+    "openai_raw_loop.py": "confused-deputy",
+    "anthropic_raw_loop.py": "confused-deputy",
 }
 
 SAFE = [
@@ -63,6 +67,7 @@ SAFE = [
     "openai_agents_js_approved",  # needsApproval: true, enum schema (D19, D20)
     "anthropic_tool_runner_allowlist.py",  # allowlist guard in a @beta_tool (D15, D28)
     "sdk_runner_ts_validated",  # runTools: host allowlist, zodFunction enum (D18, D20, D28)
+    "raw_loop_input_approval.py",  # input() confirmation before every dispatch (D30)
 ]
 
 

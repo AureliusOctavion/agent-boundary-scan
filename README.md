@@ -15,7 +15,10 @@ source, the latter giving HIGH-confidence analysis of the real tool bodies), and
 `tools: {name: tool({execute})}`) and **OpenAI Agents JS** (`Agent`, `RealtimeAgent`,
 `SandboxAgent`, `tool()`, `asTool`, handoffs), and the SDKs' own **tool runners** (Anthropic
 `tool_runner` / `toolRunner` with `@beta_tool` / `betaZodTool`, OpenAI `runTools` with
-`zodFunction`; Python and TypeScript). Imports between
+`zodFunction`; Python and TypeScript), and Python **hand-rolled loops** around raw OpenAI /
+Anthropic `create` calls (tools matched to code through a dispatch dict, a registry, or an
+`if` / `match` on the tool name; findings capped at MEDIUM confidence because that wiring is
+inferred). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
@@ -368,9 +371,9 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
 - **AG2** (the AutoGen fork's 1.x API), LangGraph.js swarm / supervisor
-  packages, AI SDK `ai/rsc` `streamUI`, hand-rolled agent loops (raw `messages.create` /
-  `chat.completions.create` with your own dispatch; the SDKs' tool runners are covered), and
-  cross-framework tracing (see the roadmap).
+  packages, AI SDK `ai/rsc` `streamUI`, hand-rolled agent loops in TypeScript or dispatching in
+  another module (Python loops dispatching in the same file are covered), and cross-framework
+  tracing (see the roadmap).
 - **CrewAI Task/context chaining** (v1 models agents, tools, and delegation, not task data-flow).
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
