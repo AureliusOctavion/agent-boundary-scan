@@ -22,7 +22,7 @@ inferred). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.4.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.5.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -263,7 +263,7 @@ Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `min-confidence` (defa
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-    rev: v1.4.0
+    rev: v1.5.0
     hooks:
       - id: agent-boundary-scan
 ```

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (roadmap Phase 5)
+## 1.5.0 (roadmap Phase 5)
 
 ### Added: SDK tool runners (Phase 5a; D28, D29)
 APIs verified against anthropic-sdk-python c7000d8, @anthropic-ai/sdk e737745 and openai-node

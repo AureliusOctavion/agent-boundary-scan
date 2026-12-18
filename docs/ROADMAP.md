@@ -14,10 +14,10 @@ once they ship; this file tracks the plan and its status.
 | D3 | Hand-rolled agent loops | Findings whose wiring is inferred (not declared by a framework) are capped at **MEDIUM** confidence. |
 | D4 | TS schema validation as a boundary | `z.enum(...)` / `z.literal(...)` / `.regex(...)` on a handler parameter counts as an allowlist check (`has_allowlist_check`). A plain `z.string()` does not. |
 | D5 | Google ADK `before_tool_callback` | Counts as a declared guardrail (`has_sdk_guardrail`), like the OpenAI Agents SDK's guardrails: trusted as declared, implementation not verified. |
-| D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4 (and Phase 3.5, D17/D18). Phase 6 is design-only. |
+| D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4 (and Phase 3.5, D17/D18), 1.5.0 after Phase 5. Phase 6 was design-only; its implementation (D32-D36, approved 2026-12-18) ships as 1.6.0. |
 | D7 | Finding confidence (review item 2) | A finding takes the confidence of the capability that sets its severity (min with the source's), not the node's best signal. Restores the documented meaning of confidence. |
 | D8 | Override audit trail (review item 3) | Findings cleared by `trusted_boundaries` are reported as suppressed: JSON `suppressed` list, SARIF `suppressions`, console count. They never affect the exit code. |
-| D9 | Node identity (review item 8) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
+| D9 | Node identity (review item 8; superseded by D36, 2026-12-18) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
 | D10 | Framework approval gates | Pydantic AI `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen `CodeExecutorAgent(approval_func=...)` and ADK `FunctionTool(require_confirmation=True)` count as human-in-the-loop boundaries (`is_interrupt_point`), like LangGraph `interrupt_before`: trusted as declared; cleared findings stay visible only via override audit if overridden, and fix advice already ranks approval last. |
 | D11 | Sandboxed code executors | Docker / container / ADK `BuiltInCodeExecutor` / Vertex / GKE executors are still CODE_EXEC (model-chosen code runs; sandboxes have escapes and network access). The evidence names the executor so a reviewer can see it is sandboxed. |
 | D12 | AG2 | AG2 1.x (the fork with a new `ag2` package) is future work, not Phase 2. Phase 2 covers Microsoft AutoGen AgentChat. |
@@ -40,6 +40,12 @@ once they ship; this file tracks the plan and its status.
 | D29 | API tool types (approved 2026-12-16) | A tool given as an object with a literal built-in `type` (Anthropic `web_search_*`, `web_fetch_*`, `code_execution_*`, `bash_*`, `text_editor_*`, `computer_*`, `memory_*`; OpenAI `web_search[_preview]`, `file_search`, `code_interpreter`, `computer[_use_preview]`, `local_shell`, `shell`, `apply_patch`, `mcp`) is a TOOL node named `api:<type>`, classified by type family as D25 (`mcp` is `external_toolset`). The `api:` prefix keeps the table from matching a user's own function of the same name. |
 | D30 | Hand-rolled loops (approved 2026-12-16; Phase 5b; refined by D31) | An OpenAI `chat.completions.create` / `responses.create` or Anthropic `messages.create` call whose `tools` can be read is an agent named per D21. Its tools are matched to functions through a dispatch in the same file (literal dict, comprehension registry over a readable list, `if` / `match` on the tool name, a class's `execute` / `run`); every finding through these nodes is capped at MEDIUM confidence (D3). `getattr` / `globals()` dispatch is reported as a gap. `tools=` that is a parameter of the enclosing function is a pass-through (a framework's model adapter): reported as `dynamic_tool_list` only when the same function also dispatches tool calls, otherwise not modeled. An `input()` confirmation in the loop that skips or aborts the dispatch on refusal counts as human approval (a new signal for the existing human-in-the-loop boundary); only that literal shape counts. |
 | D31 | D30 refinements (approved 2026-12-17, from the 5b reconnaissance) | (1) A pass-through tool list is reported as `dynamic_tool_list` when the same **file** (not function) dispatches by a computed name: 0 of 38 corpus pass-throughs had a dispatch in the same function, 1 (swarm `core.py`, a real loop) in the same file, no adapter. Any tool list that cannot be read at all (a parameter, `**params`, a computed value) follows this rule. (2) `input()` approval: the reply compared with a string literal or literal collection (directly or via a variable, `.strip()` / `.lower()` allowed), either `if reply != "y": continue/break/return/raise` before the dispatch or the dispatch inside `if reply == "y":`; a tool counts only if every dispatch site is covered. (3) The D3 cap marks every node a raw loop produces, `api:` types included; a finding is capped when no route / connected trio / cycle / tool avoids marked nodes; it applies to all five rules. (4) Python only; TypeScript loops and swarm's `Agent(functions=...)` are future work. |
+| D32 | No silent placeholder nodes (approved 2026-12-18; Phase 6a) | An edge endpoint no extraction declares is reported as `undeclared_node`; a LangGraph node action that cannot be resolved to a body is reported as `unresolved_node_action` (Python as well as TypeScript). Parity fixes in the same step: Python `SandboxAgent`, `ToolNode` held in a variable, `partial(fn, ...)` / `RunnableCallable(fn, ...)` resolve to `fn`. |
+| D33 | One graph per LangGraph builder (approved 2026-12-18; Phase 6a) | Each `StateGraph(...)` builder is its own analysis unit, keyed by where it is created (like D17's server key); START/END no longer join unrelated graphs in one file. Builders join only through subgraphs (D34). |
+| D34 | Subgraphs inlined (approved 2026-12-18; Phase 6b) | A compiled graph given as a node (same file or imported) is inlined under ids `name/inner`: edges into `name` go to its entry nodes, its exit nodes lead to `name`'s successors; the container node is dropped. A node body calling `subgraph.invoke(...)` (or `ainvoke`/`stream`) delegates to it: DELEGATION edges to its entries and DATA_FLOW back, like a tool. |
+| D35 | Python follows imported agents (approved 2026-12-18; Phase 6c) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
+| D36 | Node ids on collision (approved 2026-12-18; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
+| D37 | Agent to in-repo MCP server (2026-12-18: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -264,19 +270,19 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   only its first binding, the rest are silently not analyzed (pre-existing, all Python parsers;
   seen in pydantic-ai tests). New pins: `openai/openai-agents-js`, `openai/openai-realtime-agents`.
 
-### Phase 5 — Hand-rolled agent loops  *(design approved 2026-12-16: D28-D30; split into 5a/5b with a review stop after each)*
+### Phase 5 — Hand-rolled agent loops  *(design approved 2026-12-16: D28-D30; split into 5a/5b with a review stop after each; done 2026-12-17; version 1.5.0)*
 - Reconnaissance (2026-12-16): the existing corpus has almost no hand-rolled loops; 9 of its 10
   raw SDK calls passing `tools` are framework model adapters forwarding a caller's tools. Real loops
   (anthropic-quickstarts, swarm) build the tool table at run time (`{t.name: t for t in tools}`)
   and call class tools through `.execute(**input)`; both SDKs also ship declared tool runners.
 - **5a SDK tool runners (D28, D29)**: Anthropic `tool_runner` / `toolRunner`, OpenAI Node
   `runTools`, SDK tool helpers and API tool types. New pins: anthropic-quickstarts and the four
-  SDK repos (their examples). *Done 2026-12-16 (in review)*: 931 tests; 85 mutants, 84 killed, the
+  SDK repos (their examples). *Done 2026-12-16; CI green on all 8 jobs, commit d204670*: 931 tests; 85 mutants, 84 killed, the
   survivor equivalent (factory tools get the same id either way); corpus: 5 new findings, all
   triaged (benchmark/README.md), other repos identical; scan time 0.88-1.08x; InjecAgent unchanged;
   output identical across hash seeds.
 - **5b hand-rolled loops (D30, D31)**: raw calls, dispatch matching, the D3 cap, pass-through
-  adapters, `input()` approval. New pin: swarm. *Done 2026-12-17 (in review)*: Python only (D31);
+  adapters, `input()` approval. New pin: swarm. *Done 2026-12-17; CI green on all 8 jobs, commit 01c7123*: Python only (D31);
   1001 tests; 84 mutants, 81 killed, 2 hit dead code (removed), 1 equivalent (the explicit
   inferred-sink check); corpus: default-scan findings byte-identical (131), gaps 358 -> 365, all
   triaged (benchmark/README.md); scan time 0.91-1.05x; InjecAgent unchanged; output identical
@@ -306,10 +312,10 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   come from at least two signals that are not the same call, or veto `read` -> FILE_READ when the
   node's only calls are network calls.
 
-### Phase 6 — Cross-file graph merge (design only)
+### Phase 6 — Agent applications across files and graphs  *(design approved 2026-12-18: D32-D36, D37 deferred; split into 6a/6b/6c with a review stop after each, then 1.6.0)*
 - Measure how often real repos split one graph across files, or connect an agent to an in-repo MCP
   server. Write a design and bring it for review. No code until approved.
-- Measured and designed 2026-12-18: [`PHASE6_DESIGN.md`](PHASE6_DESIGN.md) (proposed D32-D37,
-  awaiting sign-off). Headline: unresolvable references become silent empty nodes in 1.4, in one
+- Measured and designed 2026-12-18: [`PHASE6_DESIGN.md`](PHASE6_DESIGN.md) (D32-D36 approved,
+  D37 deferred). Headline: unresolvable references become silent empty nodes in 1.4, in one
   file as well as across files (whole app graphs scan clean with no gaps); several builders in
   one file share START/END, so lethal-trifecta can combine unrelated graphs (a false positive).
