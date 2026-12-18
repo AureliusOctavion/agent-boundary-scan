@@ -52,6 +52,12 @@ VULNERABLE = {
     # Node actions 1.5 left empty (Phase 6a, D32): a ToolNode variable, partial, RunnableCallable
     # and a lambda, each reached from a fetched page.
     "langgraph_hidden_actions.py": "confused-deputy",
+    # Compiled subgraphs (Phase 6b, D34): a fetched ticket reaches a shell inside a subgraph used
+    # as a node (same file, imported, TypeScript) or run from a node body with `.invoke(...)`.
+    "langgraph_subgraph.py": "confused-deputy",
+    "langgraph_subgraph_imported": "confused-deputy",
+    "langgraph_subgraph_invoke.py": "confused-deputy",
+    "langgraph_subgraph_ts": "confused-deputy",
 }
 
 SAFE = [
@@ -72,6 +78,7 @@ SAFE = [
     "sdk_runner_ts_validated",  # runTools: host allowlist, zodFunction enum (D18, D20, D28)
     "raw_loop_input_approval.py",  # input() confirmation before every dispatch (D30)
     "langgraph_two_graphs.py",  # two unrelated graphs in one file: no lethal trifecta (D33)
+    "langgraph_subgraph_approved.py",  # interrupt_before on the subgraph's own builder (D34)
 ]
 
 

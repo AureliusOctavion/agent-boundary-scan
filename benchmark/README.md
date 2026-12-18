@@ -98,6 +98,23 @@ MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
 plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
 names only, because every tool is imported through the `@/` alias.
 
+**Phase 6b (subgraphs inlined, D34, D36, 2026-12-18), same pins.** Default scan, all pinned
+repos: findings 168 -> 194, gaps 403 -> 394; with tests 219 -> 245 and 1207 -> 1123. No subgraph
+gaps remain outside test code.
+- **open_deep_research:** 10 -> 13 findings. The new paths reach the researcher subgraph that
+  `supervisor_tools` runs with `ainvoke`; its 3 subgraph gaps are resolved.
+- **social-media-agent:** 22 -> 42 findings. Its 4 subgraph gaps are resolved, and 4 subgraphs
+  run from node bodies are now followed.
+- **A 1.5.0 bug fixed:** long chained LangGraph.js builders silently lost their later nodes and
+  edges. This is behind many of the new findings, and behind open-canvas 2 -> 4 and langgraphjs
+  10 -> 11 (a real cycle in langgraph-cua).
+- **Known false positives:**
+  - 4 social-media-agent findings use the invoke round trip (DESIGN.md §7).
+  - Some go through `humanNode<...>`, whose `interrupt()` is not read because its action has type
+    arguments.
+- **Unchanged:** output is deterministic, InjecAgent is unchanged, and scan time is 1.00-1.09x
+  of 6a.
+
 **Phase 6a (one graph per builder, no silent nodes, D32, D33, 2026-12-17): five new pins**,
 multi-file agent applications (the repos above are mostly frameworks and SDKs). Default scan; with
 `--include-tests` the findings are the same.

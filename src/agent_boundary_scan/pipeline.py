@@ -20,11 +20,18 @@ across the scan's files of the same language (a directory scan's tree, or a sing
 directory), so a tool defined in another file is analyzed from its real body. An edge naming a node
 its graph never declares is reported (`undeclared_node`, D32): the graph builder would otherwise
 fill it with an empty node and hide every path through it.
+
+A compiled LangGraph graph used as a node, or run from a node's body, is inlined into the graph
+that uses it (D34): its nodes are copied under ids `<node>/<inner>` (D36: plus `@<file>` relative to
+the scan root on a collision), the node itself staying as a pass-through into the copy, and it is no
+longer analyzed on its own unless nothing else holds it.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -33,7 +40,16 @@ from agent_boundary_scan.config import Config
 from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source, typescript
 from agent_boundary_scan.extraction.project import ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
-from agent_boundary_scan.ir import END_ID, START_ID, Edge, ExtractionResult, Node, Unresolved
+from agent_boundary_scan.ir import (
+    END_ID,
+    START_ID,
+    Edge,
+    EdgeKind,
+    ExtractionResult,
+    Node,
+    NodeKind,
+    Unresolved,
+)
 from agent_boundary_scan.rules.boundaries import detect_boundaries
 from agent_boundary_scan.rules.engine import Finding, finding_sort_key, run_rules
 from agent_boundary_scan.rules.taint import enumerate_taint_paths
@@ -89,7 +105,10 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         result.unresolved.extend(extraction.unresolved)
         extractions.append((str(file_path), extraction))
 
-    for unit in _graph_units(extractions, result.unresolved):
+    scanned = {Path(f).resolve() for f in result.files_scanned}
+    on_demand = _OnDemand(p, config, project, js_project, scanned)
+    root = p if p.is_dir() else p.parent
+    for unit in _graph_units(extractions, result.unresolved, root=root, fetch=on_demand.extract):
         graph = build_graph(unit)
         boundaries = detect_boundaries(graph, config)
         taint = enumerate_taint_paths(graph, boundaries)
@@ -121,7 +140,10 @@ _Group = tuple[str, str]  # ("file", path) or ("graph", builder key)
 
 
 def _graph_units(
-    extractions: list[tuple[str, ExtractionResult]], unresolved: list[Unresolved]
+    extractions: list[tuple[str, ExtractionResult]],
+    unresolved: list[Unresolved],
+    root: Path | None = None,
+    fetch: Callable[[str], ExtractionResult | None] | None = None,
 ) -> list[ExtractionResult]:
     """What to analyze as one graph each.
 
@@ -134,8 +156,10 @@ def _graph_units(
 
     No edge is ever cut: a graph with an edge naming a node that only another graph of the same
     file declares (a builder passed to a helper that adds its edges, a node routing to its parent
-    graph) is joined with that graph. Then every edge endpoint still undeclared is reported as
-    `undeclared_node` (D32).
+    graph) is joined with that graph. Then compiled subgraphs are inlined into the graphs that use
+    them (D34, `_inline_subgraphs`), and every edge endpoint still undeclared is reported as
+    `undeclared_node` (D32). `root` is the scan root, for the D36 id suffix and for keys in gap
+    details; `fetch` extracts a file the scan did not, for a subgraph only (see `_OnDemand`).
     """
     servers: dict[str, list[Node]] = defaultdict(list)
     groups: dict[_Group, tuple[dict[str, Node], list[tuple[str, Edge]]]] = {}
@@ -172,7 +196,9 @@ def _graph_units(
                         parent[max(a, b)] = min(a, b)
 
     joined: dict[_Group, tuple[dict[str, Node], list[tuple[str, Edge]]]] = {}
+    members: dict[_Group, list[_Group]] = defaultdict(list)
     for key, (nodes, edges) in groups.items():
+        members[find(key)].append(key)
         into_nodes, into_edges = joined.setdefault(find(key), ({}, []))
         for node_id, node in nodes.items():
             if node_id in into_nodes:  # two joined builders reuse a name: first one kept
@@ -183,10 +209,7 @@ def _graph_units(
                 continue
             into_nodes[node_id] = node
         into_edges.extend(edges)
-    units = [
-        (ExtractionResult(nodes=list(nodes.values()), edges=[e for _, e in edges]), edges)
-        for nodes, edges in joined.values()
-    ]
+    units = _inline_subgraphs(joined, members, extractions, unresolved, root, fetch)
     for key in sorted(servers):
         tools: dict[str, Node] = {}
         for node in sorted(servers[key], key=lambda n: (n.provenance.file, n.provenance.line or 0)):
@@ -205,6 +228,311 @@ def _graph_units(
 
 
 _CONTROL_IDS = frozenset({START_ID, END_ID})
+_Unit = tuple[ExtractionResult, list[tuple[str, Edge]]]
+
+
+# --------------------------------------------------------------------------- D34: subgraphs
+
+_MAX_SUBGRAPH_DEPTH = 8
+
+
+@dataclass
+class _Subgraph:
+    """What inlining builder K copies: its nodes and edges, the nodes reached from them by
+    non-CALL edges of the same file (the tools its agents use), and where control enters and
+    leaves it."""
+
+    file: str
+    nodes: list[Node]
+    edges: list[tuple[str, Edge]]
+    entries: list[str]
+    exits: list[str]
+
+
+def _subgraph_contents(extractions: list[tuple[str, ExtractionResult]]) -> dict[str, _Subgraph]:
+    contents: dict[str, _Subgraph] = {}
+    for path, extraction in extractions:
+        keys = {n.graph for n in extraction.nodes} | {e.graph for e in extraction.edges}
+        ungrouped: dict[str, Node] = {}
+        for n in extraction.nodes:
+            if n.graph is None:
+                ungrouped.setdefault(n.id, n)
+        for key in sorted(k for k in keys if k is not None and k not in contents):
+            own: dict[str, Node] = {}
+            for n in extraction.nodes:
+                if n.graph == key:
+                    own.setdefault(n.id, n)
+            nodes = dict(own)
+            edges = [e for e in extraction.edges if e.graph == key]
+            # The tools (and anything else) its nodes reach by delegation or data flow.
+            extra = [e for e in extraction.edges
+                     if e.kind is not EdgeKind.CALL and e.graph is None]
+            changed = True
+            while changed:
+                changed = False
+                for e in [*edges, *extra]:
+                    if (e.kind is EdgeKind.CALL or e.source not in nodes
+                            or e.target in nodes or e.target not in ungrouped):
+                        continue
+                    nodes[e.target] = ungrouped[e.target]
+                    changed = True
+            edges += [e for e in extra if e.source in nodes and e.target in nodes]
+            contents[key] = _content(path, key, own, nodes, edges)
+    return contents
+
+
+def _content(
+    path: str, key: str, own: dict[str, Node], nodes: dict[str, Node], edges: list[Edge]
+) -> _Subgraph:
+    entries = {e.target for e in edges if e.source == START_ID and e.target not in _CONTROL_IDS}
+    if not entries:  # no START edge: the builder's nodes nothing calls or delegates to
+        called = {e.target for e in edges if e.kind is not EdgeKind.DATA_FLOW}
+        entries = {n for n in own if n not in called} or set(own)
+    called_from = {e.source for e in edges if e.kind is EdgeKind.CALL}
+    exits = {e.source for e in edges if e.target == END_ID and e.source not in _CONTROL_IDS}
+    # An agent nothing routes on from may end the run (a dynamic route to END): conservative.
+    exits |= {i for i, n in nodes.items() if n.kind is NodeKind.AGENT and i not in called_from}
+    if not exits:  # a graph whose every node routes on (only dynamically to END): any may end it
+        exits = set(own)
+    return _Subgraph(
+        file=path,
+        nodes=[nodes[i] for i in sorted(nodes)],
+        edges=[(path, e) for e in edges],
+        entries=sorted(entries),
+        exits=sorted(exits),
+    )
+
+
+def _inline_subgraphs(
+    joined: dict[_Group, tuple[dict[str, Node], list[tuple[str, Edge]]]],
+    members: dict[_Group, list[_Group]],
+    extractions: list[tuple[str, ExtractionResult]],
+    unresolved: list[Unresolved],
+    root: Path | None,
+    fetch: Callable[[str], ExtractionResult | None] | None = None,
+) -> list[_Unit]:
+    """D34: a node whose action is a compiled graph leads, as a pass-through, into a copy of that
+    graph; a node whose body runs one delegates to a copy of it. Copies are namespaced
+    `<node>/<inner>` (D36: plus `@<file>` on a collision), recursively, up to `_MAX_SUBGRAPH_DEPTH`
+    levels and `_MAX_INLINED_NODES` copied nodes per unit.
+
+    A builder inlined somewhere with no recursion, depth or size cut inside the copy is not also
+    analyzed on its own (its findings would be reported twice), unless union-find joined it with
+    another group.
+    """
+    contents = _subgraph_contents(extractions)
+    loaded: set[str] = set()
+
+    def load(key: str) -> None:
+        """A key whose file the scan did not extract (a single-file scan's import): extract it on
+        demand, for its content only. It is never a unit of its own; its gaps are not reported."""
+        file = key.rsplit(":", 1)[0]
+        if fetch is None or file in loaded:
+            return
+        loaded.add(file)
+        extraction = fetch(file)
+        if extraction is not None:
+            for k, content in _subgraph_contents([(file, extraction)]).items():
+                contents.setdefault(k, content)
+    built: list[tuple[_Group, _Unit, set[str]]] = []
+    gaps: dict[_Group, list[Unresolved]] = {}
+    for key, (nodes, edges) in joined.items():  # file order: deterministic
+        gaps[key] = []
+        in_unit = {g[1] for g in members[key] if g[0] == "graph"}
+        unit_nodes, unit_edges, inlined = _inline_unit(
+            dict(nodes), list(edges), contents, gaps[key], root, load, in_unit
+        )
+        unit = (ExtractionResult(nodes=list(unit_nodes.values()), edges=[e for _, e in unit_edges]),
+                unit_edges)
+        built.append((key, unit, inlined))
+
+    # `inlined`: keys copied at least once with no recursion, depth or size cut inside that copy.
+    # A key only ever copied with a cut inside keeps its own unit: duplicates beat losses.
+    inlined_anywhere = set().union(*(inlined for _, _, inlined in built))
+    candidates = {
+        key for key, _, _ in built
+        if key[0] == "graph" and key[1] in inlined_anywhere and members[key] == [key]
+    }
+    # Every candidate is covered by a kept unit: a clean copy of U holds clean copies of all U
+    # inlines (a cut inside marks every copy around it), and following "inlined cleanly in" from
+    # a candidate ends at a unit that is not one (a cycle would be a recursion cut).
+    kept = {key for key, _, _ in built if key not in candidates}
+    for key, _, _ in built:  # a dropped unit's gaps are reported by the copies that replace it
+        if key in kept:
+            unresolved.extend(gaps[key])
+    return [unit for key, unit, _ in built if key in kept]
+
+
+_MAX_INLINED_NODES = 5000  # copied nodes per unit; wide nesting grows exponentially
+
+
+def _inline_unit(
+    nodes: dict[str, Node],
+    edges: list[tuple[str, Edge]],
+    contents: dict[str, _Subgraph],
+    unresolved: list[Unresolved],
+    root: Path | None,
+    load: Callable[[str], None] | None = None,
+    in_unit: set[str] | None = None,
+) -> tuple[dict[str, Node], list[tuple[str, Edge]], set[str]]:
+    """Inline every subgraph container and body invocation of one unit, nested ones included.
+    Returns the unit's nodes and edges and the keys inlined with no cut inside the copy.
+
+    A container N stays, as an empty pass-through node with its flags (an interrupt, an override
+    naming it still apply): N -> each entry (CALL), then each exit -> each of N's successors, with
+    the kinds of N's outgoing edges, which are removed. Nothing goes back into N, so no cycle is
+    added. A builder already in this unit (`in_unit`, joined by union-find) is wired to as it is,
+    not copied. Pending items are a queue, edges are indexed by source: linear in what is copied.
+    """
+    in_unit = in_unit or set()
+    store = list(edges)
+    dead: set[int] = set()
+    outgoing: dict[str, list[int]] = defaultdict(list)
+    for index, (_, e) in enumerate(store):
+        outgoing[e.source].append(index)
+
+    def add(path: str, edge: Edge) -> None:
+        outgoing[edge.source].append(len(store))
+        store.append((path, edge))
+
+    # The builder keys a node sits inside (its own graph, then each subgraph it was copied from),
+    # and the copies (instance numbers) it sits inside, to mark a copy cut.
+    chain = {i: ((n.graph,) if n.graph else ()) for i, n in nodes.items()}
+    within: dict[str, tuple[int, ...]] = dict.fromkeys(nodes, ())
+    instances: list[str] = []
+    cut: set[int] = set()
+    copied_total = 0
+
+    def items(node_ids) -> list[tuple[str, int, str]]:
+        return sorted(
+            [(i, 0, nodes[i].subgraph) for i in node_ids if nodes[i].subgraph]
+            + [(i, 1, k) for i in node_ids for k in sorted(set(nodes[i].invokes_subgraphs))]
+        )
+
+    queue = deque(items(list(nodes)))
+    while queue:
+        node_id, invocation, key = queue.popleft()
+        node = nodes[node_id]
+        if key not in contents and load is not None:
+            load(key)
+        content = contents.get(key)
+        joined = key in in_unit and content is not None and key not in chain[node_id]
+        if key in chain[node_id]:
+            detail = f"{node_id}: recursive subgraph {_shown(key, root)}"
+        elif joined:
+            detail = None
+        elif len(chain[node_id]) - (1 if node.graph else 0) >= _MAX_SUBGRAPH_DEPTH:
+            detail = f"{node_id}: subgraph nesting deeper than {_MAX_SUBGRAPH_DEPTH}"
+        elif content is None:
+            detail = f"{node_id}: compiled subgraph {_shown(key, root)} not found"
+        elif copied_total + len(content.nodes) > _MAX_INLINED_NODES:
+            detail = f"{node_id}: subgraph inlining stopped at {_MAX_INLINED_NODES} copied nodes"
+        else:
+            detail = None
+        if detail is not None:  # the node stays as it was, empty: reported, never silent
+            if "not found" not in detail:
+                cut.update(within[node_id])
+            unresolved.append(Unresolved(
+                kind="unresolved_node_action", detail=detail,
+                file=node.provenance.file, line=node.provenance.line,
+            ))
+            continue
+        assert content is not None
+        if joined:  # already in this unit: wire to its own nodes
+            entries, exits = content.entries, content.exits
+        else:
+            instances.append(key)
+            entries, exits, copied, copied_edges = _copy(node, content, nodes, unresolved, root)
+            copied_total += len(copied)
+            for new_id in copied:
+                chain[new_id] = (*chain[node_id], key)
+                within[new_id] = (*within[node_id], len(instances) - 1)
+            for path, e in copied_edges:
+                add(path, e)
+            queue.extend(items(copied))
+        if invocation:  # the node delegates to the subgraph, which returns its result
+            for t in entries:
+                add(content.file, Edge(source=node_id, target=t, kind=EdgeKind.DELEGATION,
+                                       graph=node.graph))
+            for s in exits:
+                add(content.file, Edge(source=s, target=node_id, kind=EdgeKind.DATA_FLOW,
+                                       graph=node.graph))
+            continue
+        if not entries:  # nothing inside (START -> END): N stays a plain pass-through
+            continue
+        successors = [i for i in outgoing.pop(node_id, []) if i not in dead]
+        dead.update(successors)
+        for t in entries:
+            add(content.file, Edge(source=node_id, target=t, kind=EdgeKind.CALL, graph=node.graph))
+        for index in successors:
+            path, e = store[index]
+            for s in exits:
+                add(path, Edge(source=s, target=e.target, kind=e.kind, graph=e.graph))
+
+    inlined = {k for i, k in enumerate(instances) if i not in cut}
+    return nodes, [item for i, item in enumerate(store) if i not in dead], inlined
+
+
+def _copy(
+    container: Node,
+    content: _Subgraph,
+    nodes: dict[str, Node],
+    unresolved: list[Unresolved],
+    root: Path | None,
+) -> tuple[list[str], list[str], list[str], list[tuple[str, Edge]]]:
+    """Add a copy of `content` to `nodes`, ids prefixed with the container's. Returns (entries,
+    exits, copied node ids, copied edges), all renamed."""
+    prefix = f"{container.id}/"
+    suffix = f"@{_relative(content.file, root)}"
+    outer = set(nodes)
+    renamed: dict[str, str] = {}
+    copied: list[str] = []
+    for inner in content.nodes:
+        new_id = prefix + inner.id
+        if new_id in nodes:  # D36: an existing node already has that id
+            new_id += suffix
+        if new_id in nodes:
+            unresolved.append(Unresolved(
+                kind="duplicate_node_name", detail=new_id,
+                file=inner.provenance.file, line=inner.provenance.line,
+            ))
+            continue
+        renamed[inner.id] = new_id
+        nodes[new_id] = inner.model_copy(
+            deep=True, update={"id": new_id, "graph": container.graph}
+        )
+        copied.append(new_id)
+
+    def rename(node_id: str) -> str:
+        # An end the subgraph never declares: a node of the graph it is inlined into keeps its id
+        # (`Command(graph=Command.PARENT, goto=...)`); anything else stays in the subgraph's
+        # namespace (reported as undeclared).
+        if node_id in renamed:
+            return renamed[node_id]
+        return node_id if node_id in outer else prefix + node_id
+
+    edges = [
+        (path, Edge(source=rename(e.source), target=rename(e.target), kind=e.kind,
+                    graph=container.graph))
+        for path, e in content.edges
+        if e.source not in _CONTROL_IDS and e.target not in _CONTROL_IDS
+    ]
+    return ([rename(i) for i in content.entries], [rename(i) for i in content.exits],
+            copied, edges)
+
+
+def _shown(key: str, root: Path | None) -> str:
+    """A builder key as output shows it: `<path relative to the scan root>:<line>`, never an
+    absolute path (the output must not depend on where the scan ran)."""
+    path, _, line = key.rpartition(":")
+    return f"{_relative(path, root)}:{line}" if path else key
+
+
+def _relative(path: str, root: Path | None) -> str:
+    try:
+        return Path(path).relative_to(root).as_posix() if root is not None else Path(path).name
+    except ValueError:
+        return Path(path).as_posix()
 
 
 def _undeclared(
@@ -227,6 +555,56 @@ def _undeclared(
                     line=near.provenance.line if near else None,
                 )
     return sorted(gaps.values(), key=lambda u: (u.file or "", u.line or 0, u.detail))
+
+
+class _OnDemand:
+    """Extracts, for a subgraph's content only (D34), a file the scan did not: within the import
+    reach (D2: the project index, or the JS project) but not among the scanned files, e.g. the
+    file a single-file scan imports its subgraph from. Each file is extracted at most once. A file
+    the scan deliberately skipped (a directory scan's test code) or could not parse is never
+    extracted here, so its subgraph stays a `not found` gap."""
+
+    def __init__(self, target: Path, config: Config, project: ProjectIndex,
+                 js_project, scanned: set[Path]) -> None:
+        self._target = target
+        self._config = config
+        self._project = project
+        self._js_project = js_project
+        self._scanned = scanned
+        self._cache: dict[Path, ExtractionResult | None] = {}
+        self._reach: dict[str, set[Path]] = {}
+
+    def _within(self, kind: str, resolved: Path) -> bool:
+        if kind not in self._reach:
+            project = self._project if kind == "python" else self._js_project
+            self._reach[kind] = {f.resolve() for f in project.files} if project else set()
+        return resolved in self._reach[kind]
+
+    def extract(self, file: str) -> ExtractionResult | None:
+        path = Path(file)
+        resolved = path.resolve()
+        if resolved in self._scanned:
+            return None  # scanned already: its content was there, or its parse failed
+        if resolved not in self._cache:
+            self._cache[resolved] = self._extract(path, resolved)
+        return self._cache[resolved]
+
+    def _extract(self, path: Path, resolved: Path) -> ExtractionResult | None:
+        kind = _kind_of(path)
+        if self._target.is_dir() and not self._config.include_tests:
+            try:
+                if _is_test_path(resolved.relative_to(self._target.resolve())):
+                    return None
+            except ValueError:
+                return None
+        try:
+            if kind == "python" and self._within(kind, resolved):
+                return parse_python_source(path, self._project)
+            if kind == "javascript" and typescript.available() and self._within(kind, resolved):
+                return typescript.parse_javascript_source(path, self._js_project)
+        except (ValueError, OSError):
+            return None
+        return None
 
 
 def _skip_javascript(

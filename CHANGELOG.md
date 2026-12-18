@@ -2,6 +2,24 @@
 
 ## Unreleased (roadmap Phase 6)
 
+### Added: LangGraph subgraphs are inlined (Phase 6b; D34, D36)
+- A compiled graph used as a node (inline `b.compile()`, a variable, an import, `mod.attr`, or a
+  function returning `b.compile()`), in Python and TypeScript, is inlined under ids
+  `<node>/<inner>` (nested `a/b/c`); the node stays as a pass-through, so pauses and trusted
+  boundaries on it still apply. A node or tool whose body runs one (`invoke`, `ainvoke`, `stream`,
+  `astream`, `batch`, `abatch`; JS `streamEvents`) delegates to it. Single-file scans read an
+  imported subgraph's file for inlining only.
+- Recursion, nesting past 8 levels, more than 5000 copied nodes and subgraphs out of reach are
+  reported as `unresolved_node_action`. Colliding ids get `@<relative/path>` (D36).
+- A builder compiled several times pauses at a node only if every compile does.
+- Fixed: long chained LangGraph.js builders (`new StateGraph(...).addNode(...)...`) silently lost
+  their later nodes and edges (11 of 182 TS graph files in the benchmark corpus).
+- Fixed: `Command(graph=Command.PARENT, goto=...)` inside a joined subgraph reported a false
+  `undeclared_node`.
+- Fixtures: `vulnerable/langgraph_subgraph.py`, `vulnerable/langgraph_subgraph_imported/`,
+  `vulnerable/langgraph_subgraph_invoke.py`, `vulnerable/langgraph_subgraph_ts/`,
+  `safe/langgraph_subgraph_approved.py`.
+
 ### Changed: one graph per LangGraph builder (Phase 6a; D33)
 - Each `StateGraph(...)` (Python) / `new StateGraph(...)` (JS) is its own graph, keyed by the file
   and line where it is created. Two builders in one file no longer share `__start__` / `__end__`,

@@ -1,6 +1,6 @@
 # Phase 6 design: agent applications that span files and graphs
 
-Status: **approved 2026-12-18** with the recommendations: D32-D36 as written, in the order
+Status: **approved 2026-12-17** with the recommendations: D32-D36 as written, in the order
 6a, 6b, 6c; a node body calling a subgraph is a delegation (D34); D37 deferred; Phase 6 ships as
 1.6.0 after 1.5.0; the five app repos are added to the pinned benchmark (in 6a).
 

@@ -33,8 +33,15 @@ Graphs and gaps (roadmap Phase 6a):
     (`pipeline._graph_units` joins a file's graphs whenever an edge crosses them). Interrupts and
     approvals are per builder.
   - D32: an action is read through `partial` / `RunnableCallable` / `RunnableLambda`, a `ToolNode`
-    variable and a lambda (scanned as a function); anything else with no readable body (a compiled
-    subgraph, `agents["x"].run`) is reported as `unresolved_node_action`, never left silent.
+    variable and a lambda (scanned as a function); anything else with no readable body
+    (`agents["x"].run`, a compiled graph whose builder is not traced) is reported as
+    `unresolved_node_action`, never left silent.
+
+Compiled subgraphs (roadmap Phase 6b, D34): a node whose action is a compiled graph (`b.compile()`,
+a variable assigned one, or one imported from another scanned file) records that builder's key in
+`Node.subgraph`; a node or tool whose body (or a helper it calls) runs one (`g.invoke(...)` and
+friends) records it in `Node.invokes_subgraphs`. The pipeline inlines both (`pipeline.
+_inline_subgraphs`). `create_react_agent` / `create_agent` results are agents, not compiled graphs.
 
 Node/tool bodies are scanned interprocedurally (local helpers included) — see common._scan_body.
 """
@@ -47,13 +54,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
+    _MAX_INTERPROC_FUNCS,
     ListIndex,
     PyModule,
+    Symbols,
     _action_funcname,
     _add_node,
     _as_module,
     _const_str,
     _definition,
+    _dotted_name,
     _edge_endpoint,
     _find_constructor_vars,
     _index_list_vars,
@@ -61,6 +71,8 @@ from agent_boundary_scan.extraction.common import (
     _last_name,
     _link_control_handoffs,
     _link_tools,
+    _own_walk,
+    _resolve_call,
     _scan_body,
     _unresolved,
     module_symbols,
@@ -97,7 +109,7 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     locals_ = _LocalValues(
         factories=factory_vars,
         tool_nodes=_find_constructor_vars(tree, {"ToolNode"}),
-        subgraphs=_find_compiled_vars(tree),
+        subgraphs=_CompiledGraphs(module, funcdefs, builder_keys),
     )
 
     result = ExtractionResult()
@@ -105,7 +117,7 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     # builder's key, so two graphs built in one file are analyzed apart. None: builder not traced.
     ids_by_graph: dict[str | None, set[str]] = defaultdict(set)
     consumed_factory_vars: set[str] = set()
-    interrupt_points: dict[str | None, set[str]] = defaultdict(set)
+    compile_interrupts: dict[str | None, list[set[str]]] = defaultdict(list)
     agent_factories: dict[tuple[str | None, str], ast.Call] = {}  # (graph, agent id) -> its call
 
     for call in ast.walk(tree):
@@ -125,7 +137,7 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
         elif method == "add_conditional_edges":
             _handle_conditional_edges(call, result, p)
         elif method == "compile":
-            interrupt_points[key] |= _compile_interrupt_nodes(call)
+            compile_interrupts[key].append(_compile_interrupt_nodes(call))
         for node in result.nodes[first_node:]:
             node.graph = key
         for edge in result.edges[first_edge:]:
@@ -139,8 +151,25 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
         _handle_factory_agent(var, factory_call, funcdefs, lists, result, ids_by_graph[None], p)
         agent_factories.setdefault((None, var), factory_call)
 
+    # D34: a tool whose body runs a compiled graph delegates to it, as an agent node's body does.
+    for node in result.nodes:
+        if node.kind is NodeKind.TOOL:
+            funcdef = funcdefs.get(node.id)
+            if funcdef is not None:
+                node.invokes_subgraphs, unknown = locals_.subgraphs.invoked(funcdef, funcdefs)
+                result.unresolved.extend(
+                    Unresolved(kind="unresolved_node_action",
+                               detail=f"{node.id}: invokes compiled subgraph {expr}",
+                               file=node.provenance.file, line=node.provenance.line)
+                    for expr in unknown
+                )
+
     # Nodes named in compile(interrupt_before/after=[...]) are human-in-the-loop pause points, in
-    # the graph that builder compiles.
+    # the graph that builder compiles: if every compile of it pauses there (a builder compiled once
+    # with interrupts and once without runs the node unpaused through the second graph).
+    interrupt_points = {
+        key: _paused_everywhere(sites) for key, sites in compile_interrupts.items()
+    }
     for node in result.nodes:
         if node.id in interrupt_points.get(node.graph, ()):
             node.is_interrupt_point = True
@@ -159,7 +188,7 @@ class _LocalValues:
 
     factories: dict[str, ast.Call]
     tool_nodes: dict[str, ast.Call]
-    subgraphs: set[str]
+    subgraphs: _CompiledGraphs
 
 
 def _builder_assignments(tree: ast.AST) -> list[tuple[ast.AST, str]]:
@@ -232,18 +261,224 @@ def _parameters(scope: ast.AST) -> set[str]:
     return {n.arg for n in names if n is not None}
 
 
-def _find_compiled_vars(tree: ast.AST) -> set[str]:
-    """Names bound to `<something>.compile(...)`: compiled graphs, used as subgraph nodes."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Assign) and _is_compile_call(node.value)):
-            out |= {t.id for t in node.targets if isinstance(t, ast.Name)}
-    return out
-
-
 def _is_compile_call(expr: ast.expr | None) -> bool:
     return (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
             and expr.func.attr == "compile")
+
+
+# --------------------------------------------------------------------------- compiled graphs (D34)
+
+# Methods that run a compiled graph; a node body calling one on a compiled graph delegates to it.
+_INVOKE_METHODS = frozenset({"invoke", "ainvoke", "stream", "astream", "batch", "abatch"})
+_MAX_IMPORT_HOPS = 5  # re-export chain, as in extraction.project
+
+
+@dataclass
+class _CompiledSites:
+    """One module's `x = <builder>.compile(...)` assignments, by (id(scope), x) -> [(line, key)],
+    where key is the compiled builder's key (None: the builder is not traced, e.g. a parameter)."""
+
+    tree: ast.Module
+    parents: dict[ast.AST, ast.AST]
+    keys: dict[int, str]  # _builder_keys of the module
+    sites: dict[tuple[int, str], list[tuple[int, str | None]]]
+    names: set[str]  # every name assigned a `.compile()` anywhere (the 6a "looks compiled" test)
+
+
+class _CompiledGraphs:
+    """D34: the builder key of the compiled graph an expression names.
+
+    `b.compile()` inline, a variable assigned one (the latest assignment before the use in the
+    innermost scope that assigns it; any enclosing scope's latest one, since a function body runs
+    after its module is loaded), or a name imported from another file of the scan that is such a
+    module-level variable. The key is computed with `_builder_keys` on the defining module, so it
+    is exactly the key that module's own extraction tags the builder's nodes with.
+    """
+
+    def __init__(self, module: PyModule, symbols, keys: dict[int, str]) -> None:
+        self._path = module.path
+        self._symbols = symbols
+        self._project = module.project
+        self._keys: dict[Path, dict[int, str]] = {module.path: keys}
+        self._cache: dict[Path, _CompiledSites | None] = {
+            module.path: _compiled_sites(
+                module.tree, keys, lambda call: self._factory(module.path, call)
+            ),
+        }
+
+    def key_of(self, expr: ast.expr | None, path: Path | None = None) -> tuple[bool, str | None]:
+        """(is a compiled graph, its builder key or None when it cannot be determined), for `expr`
+        as written in module `path` (default: the module being parsed)."""
+        path = path or self._path
+        info = self._sites(path)
+        if info is None or expr is None:
+            return False, None
+        if _is_compile_call(expr):
+            return True, info.keys.get(id(expr))
+        if isinstance(expr, ast.Call):  # `add_node("x", build_graph())`
+            return self._factory(path, expr) or (False, None)
+        if isinstance(expr, ast.Name):
+            found = self._scoped(info, expr)
+            if found is not None:
+                return found
+            found = self._imported(self._symbols_of(path), expr.id, _MAX_IMPORT_HOPS)
+            if found is not None:
+                return found
+            return (expr.id in info.names), None
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            sym = self._symbols_of(path)
+            target = self._project.alias_module(sym, expr.value.id) if sym is not None else None
+            if target is not None:
+                found = self._module_var(target, expr.attr, _MAX_IMPORT_HOPS)
+                if found is not None:
+                    return found
+        return False, None
+
+    def invoked(self, funcdef, funcdefs) -> tuple[list[str], list[str]]:
+        """(builder keys, expressions whose key is unknown) of compiled graphs a node body runs
+        (`g.invoke(...)` and friends), in the body or a helper it calls (as `_scan_body` does)."""
+        keys: set[str] = set()
+        unknown: list[str] = []
+        visited: set[int] = set()
+        worklist = [funcdef]
+        while worklist and len(visited) < _MAX_INTERPROC_FUNCS:
+            current = worklist.pop()
+            if id(current) in visited:
+                continue
+            visited.add(id(current))
+            scope = funcdefs.scope_of(current) if isinstance(funcdefs, Symbols) else None
+            path = (scope.path if scope is not None else None) or self._path
+            for node in ast.walk(current):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                if isinstance(func, ast.Attribute) and func.attr in _INVOKE_METHODS:
+                    compiled, key = self.key_of(func.value, path)
+                    if compiled and key is not None:
+                        keys.add(key)
+                    elif compiled:
+                        unknown.append(ast.unparse(func.value)[:80])
+                target, _ = _resolve_call(funcdefs, _dotted_name(func), current)
+                if target is not None and id(target) not in visited:
+                    worklist.append(target)
+        return sorted(keys), sorted(set(unknown))
+
+    # ----------------------------------------------------------------- helpers
+
+    def _sites(self, path: Path) -> _CompiledSites | None:
+        if path not in self._cache:
+            self._cache[path] = None  # a cycle of factory modules resolves to nothing
+            tree = self._tree(path)
+            if tree is not None:
+                self._cache[path] = _compiled_sites(
+                    tree, self._keys_of(path, tree), lambda call: self._factory(path, call)
+                )
+        return self._cache[path]
+
+    def _tree(self, path: Path) -> ast.Module | None:
+        try:
+            return self._project.module(path).tree if self._project is not None else None
+        except (ValueError, OSError):
+            return None
+
+    def _keys_of(self, path: Path, tree: ast.Module) -> dict[int, str]:
+        if path not in self._keys:
+            self._keys[path] = _builder_keys(tree, path)
+        return self._keys[path]
+
+    def _factory(self, path: Path, call: ast.Call) -> tuple[bool, str | None] | None:
+        """`f(...)` where `f` (in this module or an imported scanned one) returns a compiled graph:
+        (True, key) if every `return` in `f` is `<builder>.compile(...)` on one traced builder;
+        (True, None) if some return is a compile but the key is not certain; None otherwise."""
+        name = _dotted_name(call.func)
+        sym = self._symbols_of(path)
+        if name is None or sym is None or _is_compile_call(call):
+            return None
+        funcdef = sym.get(name)
+        if not isinstance(funcdef, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        returns = [n.value for n in _own_walk(funcdef.body) if isinstance(n, ast.Return)]
+        compiled = [r for r in returns if _is_compile_call(r)]
+        if not compiled:
+            return None
+        owner = sym.scope_of(funcdef).path or path
+        tree = self._tree(owner) if owner != self._path else None
+        keys = self._keys.get(owner) if tree is None else self._keys_of(owner, tree)
+        found = {(keys or {}).get(id(r)) for r in compiled}
+        if len(compiled) == len(returns) and len(found) == 1 and None not in found:
+            return True, found.pop()
+        return True, None
+
+    def _symbols_of(self, path: Path):
+        if path == self._path:
+            return self._symbols if isinstance(self._symbols, Symbols) else None
+        return self._project.symbols(path) if self._project is not None else None
+
+    def _scoped(self, info: _CompiledSites, ref: ast.Name) -> tuple[bool, str | None] | None:
+        own = True
+        scope = _scope_of(info.parents, ref)
+        while scope is not None:
+            if ref.id in _parameters(scope):
+                return None
+            lines = info.sites.get((id(scope), ref.id))
+            if lines:
+                before = [s for s in lines if s[0] <= ref.lineno] if own else []
+                return True, max(before or lines)[1]
+            own = False
+            scope = _scope_of(info.parents, scope)
+        return None
+
+    def _module_var(self, path: Path, name: str, hops: int) -> tuple[bool, str | None] | None:
+        info = self._sites(path)
+        if info is None:
+            return None
+        lines = info.sites.get((id(info.tree), name))
+        if lines:
+            return True, max(lines)[1]
+        return self._imported(self._symbols_of(path), name, hops - 1)
+
+    def _imported(self, sym, name: str, hops: int) -> tuple[bool, str | None] | None:
+        if sym is None or self._project is None or hops < 0:
+            return None
+        target = self._project.import_target(sym, name)
+        if target is None:
+            return None
+        return self._module_var(target[0], target[1], hops)
+
+
+def _compiled_sites(tree: ast.Module, keys: dict[int, str], factory) -> _CompiledSites:
+    """`factory(call)`: what `x = f(...)` binds, when `f` returns a compiled graph (or None)."""
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    sites: dict[tuple[int, str], list[tuple[int, str | None]]] = defaultdict(list)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if _is_compile_call(value):
+            found: tuple[bool, str | None] | None = (True, keys.get(id(value)))
+        elif isinstance(value, ast.Call):
+            found = factory(value)
+        else:
+            found = None
+        if found is not None:
+            scope = _scope_of(parents, node)
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    sites[(id(scope), t.id)].append((node.lineno, found[1]))
+    return _CompiledSites(
+        tree=tree, parents=parents, keys=keys, sites=dict(sites),
+        names={var for _, var in sites},
+    )
+
+
+def _scope_of(parents: dict[ast.AST, ast.AST], node: ast.AST) -> ast.AST | None:
+    node = parents.get(node)
+    while node is not None and not isinstance(node, _SCOPES):
+        node = parents.get(node)
+    return node
 
 
 def _find_factory_vars(tree: ast.AST) -> dict[str, ast.Call]:
@@ -340,30 +575,40 @@ def _handle_add_node(
     funcdef = _definition(funcdefs, fn_name) if fn_name else None
     if isinstance(action, ast.Lambda):  # `add_node("x", lambda state: ...)`: its body is right here
         funcdef = _lambda_def(action, name)
+    elif isinstance(action, ast.Call) and locals_.subgraphs.key_of(action)[0]:
+        funcdef = None  # `build_graph()` returning a compiled graph: the graph is the action
     detected, has_rejection, has_allowlist = _scan_body(
         funcdef, funcdefs, gaps=result.unresolved, file=str(p)
     )
-    _add_node(
-        result,
-        node_ids,
-        Node(
-            id=name,
-            kind=NodeKind.AGENT,
-            name=name,
-            provenance=Provenance(origin="langgraph", file=str(p), line=call.lineno),
-            detected_calls=detected,
-            has_rejection=has_rejection,
-            has_allowlist_check=has_allowlist,
-        ),
+    node = Node(
+        id=name,
+        kind=NodeKind.AGENT,
+        name=name,
+        provenance=Provenance(origin="langgraph", file=str(p), line=call.lineno),
+        detected_calls=detected,
+        has_rejection=has_rejection,
+        has_allowlist_check=has_allowlist,
     )
+    if funcdef is not None:
+        # D34: compiled graphs the body runs; the pipeline inlines each as a delegate of the node.
+        node.invokes_subgraphs, unknown = locals_.subgraphs.invoked(funcdef, funcdefs)
+        for expr in unknown:
+            result.unresolved.append(Unresolved(
+                kind="unresolved_node_action",
+                detail=f"{name}: invokes compiled subgraph {expr}",
+                file=str(p),
+                line=call.lineno,
+            ))
+        compiled, key = False, None
+    else:
+        compiled, key = locals_.subgraphs.key_of(action)
+        node.subgraph = key  # D34: the pipeline inlines that graph in place of this node
+    _add_node(result, node_ids, node)
     if funcdef is not None:
         _link_bound_tools(funcdef, name, funcdefs, lists, result, node_ids, p)
         _link_control_handoffs(funcdef, name, result, p)
-    else:
-        subgraph = _is_compile_call(action) or (
-            isinstance(action, ast.Name) and action.id in locals_.subgraphs
-        )
-        what = "compiled subgraph " if subgraph else ""
+    elif key is None:
+        what = "compiled subgraph " if compiled else ""
         result.unresolved.append(Unresolved(
             kind="unresolved_node_action",
             detail=f"{name}: {what}{ast.unparse(action)[:80] if action is not None else '?'}",
@@ -464,6 +709,13 @@ def _factory_tools_expr(call: ast.Call) -> ast.expr | None:
         if kw.arg == "tools":
             return kw.value
     return None
+
+
+def _paused_everywhere(sites: list[set[str]]) -> set[str]:
+    """The node names every compile site pauses at. `"*"` (every node) matches any name; one site
+    alone keeps its literal names, as before, so `"*"` never makes a new boundary."""
+    explicit = [names for names in sites if _ALL not in names]
+    return set.intersection(*explicit) if explicit else set.intersection(*sites)
 
 
 def _compile_interrupt_nodes(call: ast.Call) -> set[str]:

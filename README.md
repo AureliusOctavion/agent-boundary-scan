@@ -295,8 +295,13 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   every tool registered on one server is analyzed together, whichever file registers it; and each
   LangGraph builder is its own graph, so two graphs in one file are not mixed.
 - **Nodes whose code can't be read are reported, never left empty**: an edge to a name no graph
-  declares is `undeclared_node`; a node action with no readable body (a compiled subgraph, a method
-  on an object from a dict) is `unresolved_node_action`. Paths through them are not analyzed.
+  declares is `undeclared_node`; a node action with no readable body (a method on an object from a
+  dict, a graph whose builder can't be found) is `unresolved_node_action`. Paths through them are
+  not analyzed.
+- **LangGraph subgraphs are inlined** (a compiled graph used as a node or run from a node's body,
+  same file or imported): finding paths name their nodes `parent/inner`. A path that leaves a
+  subgraph run from a node's body and re-enters it through that node is reported even though it
+  needs the node to run twice (a known false positive).
 - **TypeScript/JavaScript covers MCP servers, LangGraph.js / LangChain JS, the Vercel AI SDK and
   OpenAI Agents JS** (including realtime and sandbox agents). OpenAI's built-in tools (web and file
   search, code interpreter, shell, apply-patch, computer use) are classified by class; MCP servers
@@ -369,9 +374,6 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 - **Calls on arbitrary objects** (`obj.foo()`) — needs type inference; `self.` methods and imports
   across the scanned files are already followed.
-- **Compiled subgraphs as nodes** — inline a `builder.compile()` used as an `add_node` action
-  (roadmap Phase 6b; today reported as `unresolved_node_action`. Command/Send handoffs and
-  `interrupt_before/after` pause points are already handled).
 - **MCP resources & prompts** (`@mcp.resource`, `@mcp.prompt`) — resources as untrusted sources.
 - **Full argument-level dataflow** — track the untrusted *value* into the sink's dangerous argument
   (today's taint is graph-reachability with self-node and per-sink precision refinements).
@@ -388,7 +390,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 1049 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 1182 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

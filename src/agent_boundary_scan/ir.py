@@ -142,6 +142,12 @@ class Node(BaseModel):
     # "<file>:<line>". Nodes and edges with the same key are analyzed as one graph, so two graphs
     # built in one file stay apart. None for every other node (the file's own graph).
     graph: str | None = None
+    # D34: the builder key (as `graph`) of the compiled graph this node's action is; the pipeline
+    # inlines that graph in place of this node.
+    subgraph: str | None = None
+    # D34: builder keys of compiled graphs this node's body runs (`g.invoke(...)` and friends):
+    # the node delegates to them, as an agent to a tool.
+    invokes_subgraphs: list[str] = Field(default_factory=list)
 
     # --- raw extraction evidence (Phase 2) ---
     mcp_annotations: dict[str, bool] = Field(default_factory=dict)

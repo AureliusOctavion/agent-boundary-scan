@@ -479,12 +479,41 @@ internal id (JSON/SARIF keep the stable id).
   analyzed together (a name both declare is `duplicate_node_name`). No node is created silently:
   an edge to a name no graph declares is `undeclared_node` (it used to become an empty placeholder
   that hid every path through it), and a node whose action has no readable body is
-  `unresolved_node_action`, labelled `compiled subgraph` for a `builder.compile()` (inlined in
-  roadmap Phase 6b). Python actions now read: a `ToolNode` held in a variable, `partial(fn, ...)`,
+  `unresolved_node_action`, labelled `compiled subgraph` for a `builder.compile()` whose builder
+  cannot be found. Python actions now read: a `ToolNode` held in a variable, `partial(fn, ...)`,
   `RunnableCallable(fn)` / `RunnableLambda(fn)`, and lambdas (their body is scanned). Not
   resolved, so reported: a method on an object from a container (`agents["research"].run`, the
   whole of gpt-researcher's graph). Known heuristic: a method on another receiver resolves to a
   same-named function of the module (`x.run` to a module-level `run`), as before (roadmap).
+- **Subgraphs (roadmap Phase 6b, D34, D36).** A compiled graph used as a node (`b.compile()`
+  inline, a variable, an import, `mod.attr`, or a function of the scanned code whose every return
+  compiles the same builder) is inlined: its nodes are copied under ids `<node>/<inner>`, nested as
+  `a/b/c`. The node itself stays as a pass-through (predecessors -> node -> the subgraph's entry
+  nodes; its exit nodes take over the node's outgoing edges), so an `interrupt_before` on it, or a
+  `trusted_boundaries` entry naming it, still applies, and no cycle back into it is created. A node
+  or tool whose body, or a helper it calls, runs a compiled graph (`invoke` / `ainvoke` / `stream`
+  / `astream` / `batch` / `abatch`; JS `invoke` / `stream` / `streamEvents` / `batch`) delegates to
+  a copy under `<node>/<inner>`, with DATA_FLOW from its exits back. Entries are the targets of the
+  subgraph's START edges (else its nodes nothing calls, else all of them); exits are the sources of
+  its END edges plus agent nodes with no outgoing call (else all of them). A subgraph file that
+  was not scanned but is within import reach (a single-file scan) is read for inlining only. An
+  inlined builder is not also analyzed on its own, unless a copy was cut short (recursion, depth,
+  size) or union-find joined it with other graphs. A builder compiled several times counts a node
+  as a pause point only if every compile pauses there. Reported, never silent: recursion
+  (`recursive subgraph`), nesting past 8 levels, more than 5000 copied nodes in one graph, a key
+  whose file is out of reach or skipped (`not found`, the key shown relative to the scan root), and
+  a graph whose builder cannot be determined. Ids that collide after namespacing get
+  `@<file relative to the scan root>` (D36). Findings list the namespaced ids in `path` and
+  `nodes_involved`; messages and evidence still use the nodes' names. Known limitations:
+  - **Impossible round trip (false positive):** a path from an invoked subgraph's exit back
+    through the invoking node into the same subgraph's entries is reported, although it runs only
+    if the node runs again (4 findings in social-media-agent).
+  - **Lookups in containers:** a graph taken from one (`GRAPHS["ops"].invoke(...)`) is not seen.
+  - **Same-named nested functions** (Python) can resolve to the wrong body.
+  - **Cross-file compiles:** a builder compiled with different pauses in another file than the one
+    defining it shares the defining file's pause marks.
+  - **Shared tools:** a tool shared by a subgraph and another graph of one file is reported twice
+    by tool-injection.
 - **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
   parser: one graph per builder (D33); conditional edges without a literal path map, computed node names
   and edges are reported, not guessed. Node functions, tools and tool lists returned by a function
@@ -754,7 +783,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (1049 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (1182 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -778,8 +807,6 @@ Still open:
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).
-- Compiled LangGraph subgraphs as nodes: reported as `unresolved_node_action` since Phase 6a,
-  inlined in Phase 6b (D34).
 - MCP resources and prompts as untrusted sources.
 - Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).
 - CrewAI Task/context data-flow chaining.

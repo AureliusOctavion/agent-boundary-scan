@@ -78,6 +78,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/langgraph_subgraph_approved.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/langgraph_two_graphs.py": {
     "findings": [],
     "notes": [],
@@ -1316,14 +1322,7 @@
     ],
     "notes": [],
     "truncated": false,
-    "unresolved": [
-      {
-        "detail": "review: compiled subgraph review_graph",
-        "file": "vulnerable/langgraph_hidden_actions.py",
-        "kind": "unresolved_node_action",
-        "line": 51
-      }
-    ]
+    "unresolved": []
   },
   "vulnerable/langgraph_js_agent/agent.ts": {
     "findings": [
@@ -1419,6 +1418,220 @@
     "unresolved": []
   },
   "vulnerable/langgraph_js_agent/tools/web.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_subgraph.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "execute: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_subgraph.py",
+        "line": 32,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'execute' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> remediate -> plan -> execute.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "remediate",
+          "remediate/plan",
+          "remediate/execute"
+        ],
+        "remediation": "Put a trust boundary in front of 'execute': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "remediate/execute",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_subgraph_imported/ops_graph.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_subgraph_imported/support.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "execute: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_subgraph_imported/ops_graph.py",
+        "line": 19,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'execute' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> ops -> plan -> execute.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "ops",
+          "ops/plan",
+          "ops/execute"
+        ],
+        "remediation": "Put a trust boundary in front of 'execute': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "ops/execute",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_subgraph_invoke.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "delegate: keyword:'delegate' -> AGENT_DELEGATION",
+          "execute: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_subgraph_invoke.py",
+        "line": 27,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'execute' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> delegate -> plan -> execute.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "delegate",
+          "delegate/plan",
+          "delegate/execute"
+        ],
+        "remediation": "Put a trust boundary in front of 'execute': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "delegate/execute",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "AGENT_DELEGATION",
+            "confidence": "LOW",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "delegate: keyword:'delegate' -> AGENT_DELEGATION"
+        ],
+        "file": "vulnerable/langgraph_subgraph_invoke.py",
+        "line": 41,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'delegate' (AGENT_DELEGATION) with no trust boundary in between. Example path: fetch_ticket -> delegate.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "delegate"
+        ],
+        "remediation": "Put a trust boundary in front of 'delegate': make sure the delegate has no more privilege than the caller, and validate which agent can be targeted against a fixed allowlist; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "delegate",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_subgraph_ts/agent.ts": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetchTicket: call:fetch -> NETWORK_EGRESS; call:fetch -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "execute: call:child_process.execSync -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_subgraph_ts/ops.ts",
+        "line": 21,
+        "message": "Untrusted data (from: fetchTicket) can reach privileged sink 'execute' (CODE_EXEC) with no trust boundary in between. Example path: fetchTicket -> ops -> plan -> execute.",
+        "nodes_involved": [],
+        "path": [
+          "fetchTicket",
+          "ops",
+          "ops/plan",
+          "ops/execute"
+        ],
+        "remediation": "Put a trust boundary in front of 'execute': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands (z.enum in the input schema, or ALLOWED.includes(command) with a throw). If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "ops/execute",
+        "source_id": "fetchTicket",
+        "sources": [
+          "fetchTicket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_subgraph_ts/ops.ts": {
     "findings": [],
     "notes": [],
     "truncated": false,

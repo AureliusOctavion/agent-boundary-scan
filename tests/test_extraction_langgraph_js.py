@@ -101,22 +101,217 @@ def test_what_cannot_be_read_is_reported(tmp_path, build, kind):
     assert kind in _kinds(_extract(tmp_path, source))
 
 
-def test_a_compiled_subgraph_as_a_node_is_reported(tmp_path):
-    # D32 (was: not a gap, on the grounds that the subgraph's nodes share the file's graph). They
-    # are their own graph now (D33) and nothing joins them to the parent yet, so it is a gap.
+def _action_gaps(result):
+    return [u.detail for u in result.unresolved if u.kind == "unresolved_node_action"]
+
+
+def test_a_compiled_subgraph_as_a_node_names_its_builder(tmp_path):
+    # D34 (was a D32 gap): the node's action is the subgraph, keyed as the subgraph's own nodes.
     source = _HEAD + ("const f = async (s) => s;\n"
                       'const sub = new StateGraph(S).addNode("x", f).compile();\n'
                       'const g = new StateGraph(S).addNode("inner", sub);\n')
     result = _extract(tmp_path, source)
     nodes = _nodes(result)
     assert {"x", "inner"} <= set(nodes)
-    assert [u.detail for u in result.unresolved if u.kind == "unresolved_node_action"] == [
-        "inner: compiled subgraph sub"
-    ]
+    assert _action_gaps(result) == []
     lines = source.splitlines()
     sub_line = next(i for i, s in enumerate(lines, 1) if s.startswith("const sub"))
     assert nodes["x"].graph.endswith(f":{sub_line}")
     assert nodes["inner"].graph.endswith(f":{sub_line + 1}")
+    assert nodes["inner"].subgraph == nodes["x"].graph
+    assert nodes["x"].subgraph is None
+
+
+@pytest.mark.parametrize("build", [
+    # compiled inline
+    'const g = new StateGraph(S).addNode(\n  "inner",\n'
+    '  new StateGraph(S).addNode("x", f).compile(),\n);\n',
+    # builder on a variable, compiled with options
+    'const b = new StateGraph(S);\nb.addNode("x", f);\nconst sub = b.compile({ checkpointer });\n'
+    'const g = new StateGraph(S).addNode("inner", sub);\n',
+    # object form
+    'const sub = new StateGraph(S).addNode("x", f).compile();\n'
+    "const g = new StateGraph(S).addNode({ inner: sub });\n",
+])
+def test_compiled_subgraph_forms(tmp_path, build):
+    result = _extract(tmp_path, _HEAD + "const f = async (s) => s;\n" + build)
+    nodes = _nodes(result)
+    assert nodes["inner"].subgraph is not None
+    assert nodes["inner"].subgraph == nodes["x"].graph
+    assert nodes["inner"].subgraph != nodes["inner"].graph
+    assert _action_gaps(result) == []
+
+
+def test_an_imported_compiled_subgraph_has_the_key_of_its_defining_file(tmp_path):
+    # The social-media-agent shape: compiled in one file, added as a node in another.
+    sub = _HEAD + ("const f = async (s) => s;\n"
+                   'const subBuilder = new StateGraph(S)\n  .addNode("x", f)\n'
+                   '  .addEdge(START, "x");\n'
+                   "export const subGraph = subBuilder.compile();\n")
+    parent = _HEAD + ('import { subGraph } from "./agents/sub.js";\n'
+                      'const g = new StateGraph(S).addNode("inner", subGraph)'
+                      '.addEdge(START, "inner").compile();\n')
+    outer = _extract(tmp_path, parent, **{"agents/sub.ts": sub})
+    project = typescript.JsProject([f for f in tmp_path.rglob("*") if f.is_file()])
+    inner = typescript.parse_javascript_source(tmp_path / "agents" / "sub.ts", project)
+    assert _action_gaps(outer) == []
+    assert {n.graph for n in inner.nodes} == {_nodes(outer)["inner"].subgraph}
+    assert _nodes(outer)["inner"].subgraph.startswith(str(tmp_path / "agents" / "sub.ts") + ":")
+
+
+def test_a_long_builder_chain_is_followed_to_the_end(tmp_path):
+    # Each chained call used to count toward the variable-hop limit, so the last calls of a long
+    # chain (and the key of a graph compiled from it) were silently lost.
+    adds = "".join(f'\n  .addNode("n{i}", f)' for i in range(10))
+    edges = "".join(f'\n  .addEdge("n{i}", END)' for i in range(10))
+    source = _HEAD + ("const f = async (s) => s;\n"
+                      f"const wf = new StateGraph(S){adds}{edges};\n"
+                      "const sub = wf.compile();\n"
+                      'const g = new StateGraph(S).addNode("inner", sub);\n')
+    result = _extract(tmp_path, source)
+    assert _edges(result) == sorted((f"n{i}", END_ID) for i in range(10))
+    assert _nodes(result)["inner"].subgraph == _nodes(result)["n0"].graph
+
+
+def test_a_compiled_subgraph_whose_builder_is_unknown_is_still_reported(tmp_path):
+    # D32 kept: a builder passed in as a parameter has no key to inline.
+    source = _HEAD + ("function wrap(b) {\n"
+                      '  return new StateGraph(S).addNode("inner", b.compile());\n}\n')
+    result = _extract(tmp_path, source)
+    assert _nodes(result)["inner"].subgraph is None
+    assert _action_gaps(result) == ["inner: compiled subgraph b.compile()"]
+
+
+@pytest.mark.parametrize("run", [
+    "await sub.invoke(s)", "await sub.stream(s)", "sub.streamEvents(s, { version: 'v2' })",
+    "await sub.batch([s])",
+])
+def test_a_node_body_running_a_compiled_graph_names_it(tmp_path, run):
+    source = _HEAD + ("const f = async (s) => s;\n"
+                      'const sub = new StateGraph(S).addNode("x", f).compile();\n'
+                      f"async function step(s) {{ const a = {run}; await sub.invoke(a); "
+                      "return a; }\n"
+                      'const g = new StateGraph(S).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, source)
+    nodes = _nodes(result)
+    assert nodes["step"].invokes_subgraphs == [nodes["x"].graph]  # once, though run twice
+    assert nodes["step"].subgraph is None
+    assert _action_gaps(result) == []
+
+
+def test_body_invocations_are_sorted_and_cross_files(tmp_path):
+    def graph(node):
+        return _HEAD + (f'const f = async (s) => s;\nexport const g{node} = '
+                        f'new StateGraph(S).addNode("{node}", f).compile();\n')
+    parent = _HEAD + ('import { gb } from "./b.js";\nimport { ga } from "./a.js";\n'
+                      "async function step(s) { await gb.invoke(s); return ga.invoke(s); }\n"
+                      'new StateGraph(S).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, parent, **{"a.ts": graph("a"), "b.ts": graph("b")})
+    keys = _nodes(result)["step"].invokes_subgraphs
+    assert keys == sorted(keys) and len(keys) == 2
+    assert keys[0].startswith(str(tmp_path / "a.ts") + ":")
+
+
+def test_a_tool_body_running_a_compiled_graph_names_it(tmp_path):
+    source = _HEAD + ("const f = async (s) => s;\n"
+                      'const sub = new StateGraph(S).addNode("x", f).compile();\n'
+                      "const research = tool(async ({ q }) => sub.invoke({ q }), "
+                      '{ name: "research", schema: z.object({ q: z.string() }) });\n'
+                      "createReactAgent({ llm, tools: [research] });\n")
+    result = _extract(tmp_path, source)
+    assert _nodes(result)["research"].invokes_subgraphs == [_nodes(result)["x"].graph]
+
+
+def test_a_body_running_an_unknown_compiled_graph_is_reported(tmp_path):
+    source = _HEAD + ("function make(b) {\n  const sub = b.compile();\n"
+                      '  return new StateGraph(S).addNode("n", async (s) => sub.invoke(s));\n}\n')
+    result = _extract(tmp_path, source)
+    assert _nodes(result)["n"].invokes_subgraphs == []
+    assert _action_gaps(result) == ["n: invokes compiled subgraph sub"]
+
+
+def test_invoking_what_is_not_a_compiled_graph_is_not_a_subgraph(tmp_path):
+    # Models, agents (createReactAgent is modeled as an agent, not a compiled graph) and runnables
+    # passed in are not subgraphs, and not gaps either.
+    source = _HEAD + ("const agent = createReactAgent({ llm, tools: [] });\n"
+                      "async function step(s, config) { await model.invoke(s); "
+                      "await agent.invoke(s); await config.runnable.invoke(s); return s; }\n"
+                      'new StateGraph(S).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, source)
+    assert _nodes(result)["step"].invokes_subgraphs == []
+    assert _action_gaps(result) == []
+
+
+_OPS = ("async function execute(s) { execSync(s.t); return {}; }\n"
+        'const b = new StateGraph(S).addNode("execute", execute).addEdge(START, "execute");\n')
+
+
+@pytest.mark.parametrize(("factory", "use"), [
+    # a local function declaration
+    ("function buildOps() { return b.compile(); }\n", "buildOps()"),
+    # an arrow function with an expression body
+    ("const buildOps = () => b.compile();\n", "buildOps()"),
+    # through a variable holding the call
+    ("function buildOps() { return b.compile(); }\nconst ops = buildOps();\n", "ops"),
+    # two returns of the same builder
+    ("function buildOps(x) { if (x) return b.compile({ interruptBefore: [] });\n"
+     "  return b.compile(); }\n", "buildOps(1)"),
+])
+def test_a_compiled_graph_returned_by_a_function_is_a_subgraph(tmp_path, factory, use):
+    source = _HEAD + _OPS + factory + (
+        f"async function step(s) {{ return {use}.invoke(s); }}\n"
+        f'new StateGraph(S).addNode("ops", {use}).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, source)
+    key = next(n.graph for n in result.nodes if n.id == "execute")
+    assert _nodes(result)["ops"].subgraph == key
+    assert _nodes(result)["step"].invokes_subgraphs == [key]
+    assert _action_gaps(result) == []
+
+
+def test_a_compiled_graph_returned_by_an_imported_function_is_a_subgraph(tmp_path):
+    ops = _HEAD + _OPS + "export function buildOps() { return b.compile(); }\n"
+    parent = _HEAD + ('import { buildOps } from "./ops";\nconst ops = buildOps();\n'
+                      "async function step(s) { return ops.invoke(s); }\n"
+                      'new StateGraph(S).addNode("sub", ops).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, parent, **{"ops.ts": ops})
+    # the key the defining file's own extraction puts on the builder's nodes
+    defined = typescript.parse_javascript_source(
+        tmp_path / "ops.ts", typescript.JsProject([tmp_path / "ops.ts", tmp_path / "g.ts"]))
+    key = next(n.graph for n in defined.nodes if n.id == "execute")
+    assert key.startswith(str(tmp_path / "ops.ts") + ":")
+    assert _nodes(result)["sub"].subgraph == key
+    assert _nodes(result)["step"].invokes_subgraphs == [key]
+    assert _action_gaps(result) == []
+
+
+@pytest.mark.parametrize("factory", [
+    # two returns of different builders: no single key to inline
+    'function buildOps(x) { if (x) return b.compile();\n'
+    '  return new StateGraph(S).addNode("other", execute).compile(); }\n',
+    # a builder passed in: compiled, but whose builder is unknown
+    "function buildOps(builder) { return builder.compile(); }\n",
+    # one return compiled, one not
+    "function buildOps(x) { if (x) return b.compile(); return execute; }\n",
+])
+def test_a_function_returning_an_unknown_compiled_graph_is_a_gap(tmp_path, factory):
+    source = _HEAD + _OPS + factory + (
+        "const ops = buildOps(1);\n"
+        "async function step(s) { return ops.invoke(s); }\n"
+        'new StateGraph(S).addNode("ops", ops).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, source)
+    assert _nodes(result)["ops"].subgraph is None
+    assert _nodes(result)["step"].invokes_subgraphs == []
+    assert sorted(_action_gaps(result)) == ["ops: compiled subgraph ops",
+                                            "step: invokes compiled subgraph ops"]
+
+
+def test_a_function_returning_no_compiled_graph_is_not_a_subgraph(tmp_path):
+    source = _HEAD + ("const makeModel = () => new ChatOpenAI({});\nconst model = makeModel();\n"
+                      "async function step(s) { return model.invoke(s); }\n"
+                      'new StateGraph(S).addNode("step", step).compile();\n')
+    result = _extract(tmp_path, source)
+    assert _nodes(result)["step"].invokes_subgraphs == []
+    assert _action_gaps(result) == []
 
 
 def test_only_langgraph_builders_are_read(tmp_path):
@@ -372,6 +567,51 @@ def test_an_interrupt_applies_only_to_the_graph_it_compiles(tmp_path):
     )
     result = _extract(tmp_path, source)
     assert sorted(n.is_interrupt_point for n in result.nodes if n.id == "review") == [False, True]
+
+
+_TWO_COMPILES = (
+    'import { StateGraph, Annotation, START } from "@langchain/langgraph";\n'
+    'import { execSync } from "node:child_process";\n'
+    "const S = Annotation.Root({ u: Annotation<string>, t: Annotation<string> });\n"
+    "async function run(s) { execSync(s.t); return {}; }\n"
+    "async function fetchIt(s) { return { t: await (await fetch(s.u)).text() }; }\n"
+    'const b = new StateGraph(S).addNode("execute", run).addEdge(START, "execute");\n'
+    "{compiles}"
+    'export const app = new StateGraph(S).addNode("fetchIt", fetchIt).addNode("ops", unsafe)\n'
+    '  .addEdge(START, "fetchIt").addEdge("fetchIt", "ops").compile();\n'
+)
+
+
+@pytest.mark.parametrize(("compiles", "paused"), [
+    # compiled twice, once without the pause: the unpaused run is real
+    ('const safe = b.compile({ interruptBefore: ["execute"] });\nconst unsafe = b.compile();\n',
+     False),
+    ('const safe = b.compile({ interruptBefore: "*" });\n'
+     'const unsafe = b.compile({ interruptAfter: ["other"] });\n', False),
+    # every site pauses on it
+    ('const safe = b.compile({ interruptBefore: ["execute"] });\n'
+     'const unsafe = b.compile({ interruptAfter: "*" });\n', True),
+    # a single compile still marks it
+    ('const unsafe = b.compile({ interruptBefore: ["execute"] });\n', True),
+])
+def test_an_interrupt_counts_only_if_every_compile_site_has_it(tmp_path, compiles, paused):
+    result = _extract(tmp_path, _TWO_COMPILES.replace("{compiles}", compiles))
+    assert _nodes(result)["execute"].is_interrupt_point is paused
+
+
+def test_a_builder_compiled_with_and_without_an_interrupt_is_still_a_path(tmp_path):
+    compiles = ('const safe = b.compile({ interruptBefore: ["execute"] });\n'
+                "const unsafe = b.compile();\n")
+    (tmp_path / "g.ts").write_text(_TWO_COMPILES.replace("{compiles}", compiles))
+    paths = [f.path for f in scan_path(tmp_path).findings if f.rule_id == "confused-deputy"]
+    assert any(p[0] == "fetchIt" and p[-1] == "ops/execute" for p in paths)
+
+
+def test_an_interrupt_in_the_body_survives_a_looser_compile(tmp_path):
+    source = _HEAD + ("async function review(s) { interrupt({ q: 1 }); return {}; }\n"
+                      'const b = new StateGraph(S).addNode("review", review);\n'
+                      'b.compile({ interruptBefore: ["review"] });\nb.compile();\n')
+    assert _nodes(_extract(tmp_path, source))["review"].is_interrupt_point
 
 
 def test_a_tool_approved_in_one_graph_is_not_approved_in_another(tmp_path):

@@ -36,10 +36,15 @@ imports, so `tool` from another package is never taken for LangChain's):
 Each `new StateGraph(...)` is its own graph, keyed by the file and line of the `new` (D33), with
 its own interrupts and approvals.
 
+D34: a compiled graph (`builder.compile(...)`, inline, on a variable or imported) used as a node
+action sets `Node.subgraph` to its builder's key, and one a node or tool body runs (`g.invoke /
+stream / streamEvents / batch`) is added to `Node.invokes_subgraphs`; the pipeline inlines both.
+
 Not followed, reported as Unresolved: computed node names, edges and tool lists, conditional edges
-without a path map (as in Python), node actions that cannot be found, compiled subgraphs used as
-an action (`unresolved_node_action`, D32; inlined in roadmap Phase 6b). Not modeled: the swarm and
-supervisor packages, functional API (`entrypoint` / `task`).
+without a path map (as in Python), node actions that cannot be found, compiled subgraphs whose
+builder cannot be found (a parameter, an unscanned import), as an action or run in a body
+(`unresolved_node_action`, D32). Not modeled: the swarm and supervisor packages, functional API
+(`entrypoint` / `task`).
 """
 
 from __future__ import annotations
@@ -90,6 +95,7 @@ _BUILDERS = frozenset({"StateGraph", "MessageGraph"})
 _BUILDER_METHODS = frozenset({"addNode", "addEdge", "addConditionalEdges", "addSequence"})
 _SENTINELS = {"START": START_ID, "END": END_ID}
 _TOOL_CLASSES = frozenset({"DynamicStructuredTool", "DynamicTool"})
+_RUN_METHODS = frozenset({"invoke", "stream", "streamEvents", "batch"})  # a compiled graph's (D34)
 _MAX_DEPTH = 8
 
 
@@ -121,7 +127,8 @@ class _Parser:
         self.ids_by_key: dict[str | None, set[str]] = defaultdict(set)
         self.consumed: set[int] = set()  # agent factory calls wired in as a graph node
         self.factories: list = []
-        self.interrupts: dict[str | None, set[str]] = defaultdict(set)
+        # builder key -> the interrupt names of each of its `.compile(...)` sites, one set per site
+        self.interrupts: dict[str | None, list[set[str]]] = defaultdict(list)
         # (graph, agent id) -> tool names it approves (or ALL)
         self.approvals: dict[tuple[str | None, str], set[str]] = {}
 
@@ -174,20 +181,24 @@ class _Parser:
 
     def _builder_key(self, module: JsModule, expr, depth: int = 0) -> str | None:
         """Where the builder `expr` is created ("<file>:<line>" of its `new StateGraph(...)`,
-        followed through chained calls and variables, across files), or None if it is not one."""
+        followed through chained calls and variables, across files), or None if it is not one.
+        Only variable hops count toward the depth limit: a call chain is finite syntax, and real
+        builders chain a dozen calls or more."""
         expr = unwrap(expr)
-        if expr is None or depth > _MAX_DEPTH:
+        if depth > _MAX_DEPTH:
+            return None
+        while expr is not None and expr.type == "call_expression":
+            function = expr.child_by_field_name("function")
+            if (function is None or function.type != "member_expression"
+                    or text(function.child_by_field_name("property")) not in _BUILDER_METHODS):
+                return None
+            expr = unwrap(function.child_by_field_name("object"))
+        if expr is None:
             return None
         if expr.type == "new_expression":
             package, attr = api(module, expr.child_by_field_name("constructor"))
             if package in _GRAPH_PACKAGES and attr in _BUILDERS:
                 return f"{module.path}:{line_of(expr)}"
-            return None
-        if expr.type == "call_expression":
-            function = expr.child_by_field_name("function")
-            if (function is not None and function.type == "member_expression"
-                    and text(function.child_by_field_name("property")) in _BUILDER_METHODS):
-                return self._builder_key(module, function.child_by_field_name("object"), depth + 1)
             return None
         if expr.type == "identifier":
             binding = module.lookup(text(expr), expr)
@@ -256,6 +267,17 @@ class _Parser:
                 self._factory_agent(name, owner, value, call)
                 self._ends(name, owner, options)
                 return
+        compiled, key = self._compiled(owner, value)
+        if compiled:  # D34: the pipeline inlines the subgraph in its place
+            self._agent_node(name, call, subgraph=key)
+            if key is None:
+                # D32: the builder cannot be found; the empty node would hide every path through it
+                self.result.unresolved.append(_gap(
+                    "unresolved_node_action", call, self.path,
+                    f"{name}: compiled subgraph {text(action)[:80]}",
+                ))
+            self._ends(name, owner, options)
+            return
         fn_owner, function = _handler(self.module, action)
         if function is None and value is not None:  # D23: `makeNode(1)` returning the function
             returned = returned_values(owner, value)
@@ -270,47 +292,86 @@ class _Parser:
                 self._ends(name, owner, options)
                 return
         if function is None:
-            # D32: an action without a body (a compiled subgraph included) is reported: the empty
-            # node it leaves would otherwise hide every path through it.
+            # D32: an action without a body is reported: the empty node it leaves would otherwise
+            # hide every path through it.
             self._agent_node(name, call)
-            what = "compiled subgraph " if _is_compiled_graph(value) else ""
             self.result.unresolved.append(_gap(
-                "unresolved_node_action", call, self.path, f"{name}: {what}{text(action)[:80]}"
+                "unresolved_node_action", call, self.path, f"{name}: {text(action)[:80]}"
             ))
         else:
             calls, rejection, allowlist = scan_handler(
                 fn_owner, function, takes_input=True, params=None,
                 gaps=self.result.unresolved, name=name,
             )
-            _add_node(self.result, self.ids, Node(
+            node = Node(
                 id=name, kind=NodeKind.AGENT, name=name,
                 provenance=Provenance(origin="langgraph", file=str(self.path), line=line_of(call)),
                 language=Language.JAVASCRIPT, detected_calls=calls,
                 has_rejection=rejection, has_allowlist_check=allowlist,
                 is_interrupt_point=_calls_interrupt(calls),
-            ))
-            self._body_links(name, fn_owner, function)
+            )
+            _add_node(self.result, self.ids, node)
+            self._body_links(name, fn_owner, function, node)
         self._ends(name, owner, options)
 
-    def _agent_node(self, name: str, at, module: JsModule | None = None) -> None:
+    def _agent_node(self, name: str, at, module: JsModule | None = None,
+                    subgraph: str | None = None) -> None:
         _add_node(self.result, self.ids, Node(
             id=name, kind=NodeKind.AGENT, name=name,
             provenance=Provenance(
                 origin="langgraph", file=str((module or self.module).path), line=line_of(at)
             ),
-            language=Language.JAVASCRIPT,
+            language=Language.JAVASCRIPT, subgraph=subgraph,
         ))
 
-    def _body_links(self, source: str, module: JsModule, function) -> None:
-        """`.bindTools([...])`, `new Command({goto})` and `new Send(node, ...)` in a body."""
+    def _compiled_key(self, module: JsModule, value) -> str | None:
+        """D34: the builder key of a `builder.compile(...)` call (the key the builder's own nodes
+        carry), or None when the builder cannot be found (a parameter, an unscanned import)."""
+        function = value.child_by_field_name("function")
+        return self._builder_key(module, function.child_by_field_name("object"))
+
+    def _compiled(self, module: JsModule, value) -> tuple[bool, str | None]:
+        """D34: whether `value` is a compiled graph, and its builder key (None when unknown).
+        A compiled graph is `builder.compile(...)`, or a call to a scanned function (local or
+        imported, an arrow's expression body included) any of whose returns is one. The key is
+        resolved only when every return is a `.compile(...)` of the same builder; otherwise the
+        value still counts as compiled, so the caller reports a gap rather than staying silent."""
+        if value is None:
+            return False, None
+        if _is_compiled_graph(value):
+            return True, self._compiled_key(module, value)
+        returned = returned_values(module, value)
+        if not returned or not any(_is_compiled_graph(v) for _, v in returned):
+            return False, None
+        keys = {
+            self._compiled_key(owner, v) if _is_compiled_graph(v) else None
+            for owner, v in returned
+        }
+        return True, keys.pop() if len(keys) == 1 else None
+
+    def _body_links(self, source: str, module: JsModule, function, owner: Node) -> None:
+        """`.bindTools([...])`, `new Command({goto})`, `new Send(node, ...)` and (D34) a compiled
+        graph run with `.invoke / .stream / .streamEvents / .batch` in a body."""
         for node in walk(function):
             if node.type not in ("call_expression", "new_expression"):
                 continue
             method = unwrap(callee(node))
-            if method is not None and method.type == "member_expression" and (
-                text(method.child_by_field_name("property")) == "bindTools"
-            ):
+            prop = (text(method.child_by_field_name("property"))
+                    if method is not None and method.type == "member_expression" else None)
+            if prop == "bindTools":
                 self._link_tools(source, module, first(node), node)
+                continue
+            if prop in _RUN_METHODS and node.type == "call_expression":
+                receiver = method.child_by_field_name("object")
+                compiled, key = self._compiled(*_value(module, receiver))
+                if compiled:
+                    if key is None:
+                        self.result.unresolved.append(_gap(
+                            "unresolved_node_action", node, module.path,
+                            f"{source}: invokes compiled subgraph {text(receiver)[:80]}",
+                        ))
+                    elif key not in owner.invokes_subgraphs:
+                        owner.invokes_subgraphs = sorted([*owner.invokes_subgraphs, key])
                 continue
             package, attr = api(module, method)
             if package not in _GRAPH_PACKAGES:
@@ -497,7 +558,7 @@ class _Parser:
         node.is_interrupt_point = _calls_interrupt(node.detected_calls)
         self.result.nodes.append(node)
         if function is not None:
-            self._body_links(name, fn_owner, function)
+            self._body_links(name, fn_owner, function, node)
         return name
 
     # ----------------------------------------------------------------- edges
@@ -555,6 +616,10 @@ class _Parser:
                 self._edge(source, target)
 
     def _compile(self, args: list) -> None:
+        """Record one compile site's interrupt names. Every site counts, one without options
+        included: a builder compiled twice runs its nodes unpaused through the looser one."""
+        names_here: set[str] = set()
+        self.interrupts[self.key].append(names_here)
         config = object_value(self.module, args[0]) if args else None
         if config is None:
             return
@@ -565,19 +630,22 @@ class _Parser:
                 continue
             owner, value = _value(config[0], names)
             if _string(owner, value) == ALL:
-                self.interrupts[self.key].add(ALL)
+                names_here.add(ALL)
             elif value is not None and value.type == "array":
-                self.interrupts[self.key] |= {
+                names_here |= {
                     n for n in (_string(owner, e) for e in value.named_children) if n is not None
                 }
 
     # ----------------------------------------------------------------- approvals
 
     def _apply_approvals(self) -> None:
+        # A node is an interrupt point from compile options only if EVERY compile site of its
+        # builder pauses on it (conservative: never adds a boundary). `interrupt()` in a body is
+        # set at the node itself and unaffected.
         for node in self.result.nodes:
-            interrupts = self.interrupts.get(node.graph, set())
-            if node.provenance.origin == "langgraph" and (
-                ALL in interrupts or node.id in interrupts
+            sites = self.interrupts.get(node.graph, [])
+            if node.provenance.origin == "langgraph" and sites and all(
+                ALL in names or node.id in names for names in sites
             ):
                 node.is_interrupt_point = True
         apply_tool_approvals(self.result, "langgraph", self.approvals)

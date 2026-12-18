@@ -14,10 +14,10 @@ once they ship; this file tracks the plan and its status.
 | D3 | Hand-rolled agent loops | Findings whose wiring is inferred (not declared by a framework) are capped at **MEDIUM** confidence. |
 | D4 | TS schema validation as a boundary | `z.enum(...)` / `z.literal(...)` / `.regex(...)` on a handler parameter counts as an allowlist check (`has_allowlist_check`). A plain `z.string()` does not. |
 | D5 | Google ADK `before_tool_callback` | Counts as a declared guardrail (`has_sdk_guardrail`), like the OpenAI Agents SDK's guardrails: trusted as declared, implementation not verified. |
-| D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4 (and Phase 3.5, D17/D18), 1.5.0 after Phase 5. Phase 6 was design-only; its implementation (D32-D36, approved 2026-12-18) ships as 1.6.0. |
+| D6 | Versions | 1.3.0 after Phase 2, 1.4.0 after Phase 4 (and Phase 3.5, D17/D18), 1.5.0 after Phase 5. Phase 6 was design-only; its implementation (D32-D36, approved 2026-12-17) ships as 1.6.0. |
 | D7 | Finding confidence (review item 2) | A finding takes the confidence of the capability that sets its severity (min with the source's), not the node's best signal. Restores the documented meaning of confidence. |
 | D8 | Override audit trail (review item 3) | Findings cleared by `trusted_boundaries` are reported as suppressed: JSON `suppressed` list, SARIF `suppressions`, console count. They never affect the exit code. |
-| D9 | Node identity (review item 8; superseded by D36, 2026-12-18) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
+| D9 | Node identity (review item 8; superseded by D36, 2026-12-17) | Add a `qualified_id` (file/graph-qualified) alongside the existing `id`, keeping 1.x JSON/SARIF compatible. Changing `id` itself would be a 2.0 change. |
 | D10 | Framework approval gates | Pydantic AI `requires_approval=True` / `ApprovalRequiredToolset`, AutoGen `CodeExecutorAgent(approval_func=...)` and ADK `FunctionTool(require_confirmation=True)` count as human-in-the-loop boundaries (`is_interrupt_point`), like LangGraph `interrupt_before`: trusted as declared; cleared findings stay visible only via override audit if overridden, and fix advice already ranks approval last. |
 | D11 | Sandboxed code executors | Docker / container / ADK `BuiltInCodeExecutor` / Vertex / GKE executors are still CODE_EXEC (model-chosen code runs; sandboxes have escapes and network access). The evidence names the executor so a reviewer can see it is sandboxed. |
 | D12 | AG2 | AG2 1.x (the fork with a new `ag2` package) is future work, not Phase 2. Phase 2 covers Microsoft AutoGen AgentChat. |
@@ -40,12 +40,12 @@ once they ship; this file tracks the plan and its status.
 | D29 | API tool types (approved 2026-12-16) | A tool given as an object with a literal built-in `type` (Anthropic `web_search_*`, `web_fetch_*`, `code_execution_*`, `bash_*`, `text_editor_*`, `computer_*`, `memory_*`; OpenAI `web_search[_preview]`, `file_search`, `code_interpreter`, `computer[_use_preview]`, `local_shell`, `shell`, `apply_patch`, `mcp`) is a TOOL node named `api:<type>`, classified by type family as D25 (`mcp` is `external_toolset`). The `api:` prefix keeps the table from matching a user's own function of the same name. |
 | D30 | Hand-rolled loops (approved 2026-12-16; Phase 5b; refined by D31) | An OpenAI `chat.completions.create` / `responses.create` or Anthropic `messages.create` call whose `tools` can be read is an agent named per D21. Its tools are matched to functions through a dispatch in the same file (literal dict, comprehension registry over a readable list, `if` / `match` on the tool name, a class's `execute` / `run`); every finding through these nodes is capped at MEDIUM confidence (D3). `getattr` / `globals()` dispatch is reported as a gap. `tools=` that is a parameter of the enclosing function is a pass-through (a framework's model adapter): reported as `dynamic_tool_list` only when the same function also dispatches tool calls, otherwise not modeled. An `input()` confirmation in the loop that skips or aborts the dispatch on refusal counts as human approval (a new signal for the existing human-in-the-loop boundary); only that literal shape counts. |
 | D31 | D30 refinements (approved 2026-12-17, from the 5b reconnaissance) | (1) A pass-through tool list is reported as `dynamic_tool_list` when the same **file** (not function) dispatches by a computed name: 0 of 38 corpus pass-throughs had a dispatch in the same function, 1 (swarm `core.py`, a real loop) in the same file, no adapter. Any tool list that cannot be read at all (a parameter, `**params`, a computed value) follows this rule. (2) `input()` approval: the reply compared with a string literal or literal collection (directly or via a variable, `.strip()` / `.lower()` allowed), either `if reply != "y": continue/break/return/raise` before the dispatch or the dispatch inside `if reply == "y":`; a tool counts only if every dispatch site is covered. (3) The D3 cap marks every node a raw loop produces, `api:` types included; a finding is capped when no route / connected trio / cycle / tool avoids marked nodes; it applies to all five rules. (4) Python only; TypeScript loops and swarm's `Agent(functions=...)` are future work. |
-| D32 | No silent placeholder nodes (approved 2026-12-18; Phase 6a) | An edge endpoint no extraction declares is reported as `undeclared_node`; a LangGraph node action that cannot be resolved to a body is reported as `unresolved_node_action` (Python as well as TypeScript). Parity fixes in the same step: Python `SandboxAgent`, `ToolNode` held in a variable, `partial(fn, ...)` / `RunnableCallable(fn, ...)` resolve to `fn`. |
-| D33 | One graph per LangGraph builder (approved 2026-12-18; Phase 6a) | Each `StateGraph(...)` builder is its own analysis unit, keyed by where it is created (like D17's server key); START/END no longer join unrelated graphs in one file. Builders join only through subgraphs (D34). |
-| D34 | Subgraphs inlined (approved 2026-12-18; Phase 6b) | A compiled graph given as a node (same file or imported) is inlined under ids `name/inner`: edges into `name` go to its entry nodes, its exit nodes lead to `name`'s successors; the container node is dropped. A node body calling `subgraph.invoke(...)` (or `ainvoke`/`stream`) delegates to it: DELEGATION edges to its entries and DATA_FLOW back, like a tool. |
-| D35 | Python follows imported agents (approved 2026-12-18; Phase 6c) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
-| D36 | Node ids on collision (approved 2026-12-18; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
-| D37 | Agent to in-repo MCP server (2026-12-18: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
+| D32 | No silent placeholder nodes (approved 2026-12-17; Phase 6a) | An edge endpoint no extraction declares is reported as `undeclared_node`; a LangGraph node action that cannot be resolved to a body is reported as `unresolved_node_action` (Python as well as TypeScript). Parity fixes in the same step: Python `SandboxAgent`, `ToolNode` held in a variable, `partial(fn, ...)` / `RunnableCallable(fn, ...)` resolve to `fn`. Added at the 6a review (approved 2026-12-17): a Python SandboxAgent's `capabilities` are modeled as in JS (D25). |
+| D33 | One graph per LangGraph builder (approved 2026-12-17; Phase 6a) | Each `StateGraph(...)` builder is its own analysis unit, keyed by where it is created (like D17's server key); START/END no longer join unrelated graphs in one file. Builders join through subgraphs (D34), and (approved 2026-12-17 at the 6a review) a file's graphs also join when an edge names a node declared only in another graph of that file, such as edges added in a helper that takes the builder as a parameter, so no path is cut. |
+| D34 | Subgraphs inlined (approved 2026-12-17; Phase 6b) | A compiled graph given as a node (same file or imported) is inlined under ids `name/inner`: edges into `name` go to its entry nodes, its exit nodes lead to `name`'s successors; the container node is dropped. A node body calling `subgraph.invoke(...)` (or `ainvoke`/`stream`) delegates to it: DELEGATION edges to its entries and DATA_FLOW back, like a tool. |
+| D35 | Python follows imported agents (approved 2026-12-17; Phase 6c) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
+| D36 | Node ids on collision (approved 2026-12-17; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
+| D37 | Agent to in-repo MCP server (2026-12-17: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -312,23 +312,23 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   come from at least two signals that are not the same call, or veto `read` -> FILE_READ when the
   node's only calls are network calls.
 
-### Phase 6 — Agent applications across files and graphs  *(design approved 2026-12-18: D32-D36, D37 deferred; split into 6a/6b/6c with a review stop after each, then 1.6.0)*
+### Phase 6 — Agent applications across files and graphs  *(design approved 2026-12-17: D32-D36, D37 deferred; split into 6a/6b/6c with a review stop after each, then 1.6.0)*
 - Measure how often real repos split one graph across files, or connect an agent to an in-repo MCP
   server. Write a design and bring it for review. No code until approved.
-- Measured and designed 2026-12-18: [`PHASE6_DESIGN.md`](PHASE6_DESIGN.md) (D32-D36 approved,
+- Measured and designed 2026-12-17: [`PHASE6_DESIGN.md`](PHASE6_DESIGN.md) (D32-D36 approved,
   D37 deferred). Headline: unresolvable references become silent empty nodes in 1.4, in one
   file as well as across files (whole app graphs scan clean with no gaps); several builders in
   one file share START/END, so lethal-trifecta can combine unrelated graphs (a false positive).
 
-#### Phase 6a — D32, D33, app pins  *(implemented 2026-12-17; awaiting review)*
+#### Phase 6a — D32, D33, app pins  *(done 2026-12-17, commit bfc745d; reviewed: the edge join and the sandbox capabilities approved)*
 - **D33 as built, one refinement to review:** a builder is keyed `"<file>:<line>"` by the latest
   assignment of its variable before the call, in the innermost scope that assigns it. A builder
   reached through a function parameter (`def add_edges(workflow): workflow.add_edge(...)`, as in
   gpt-researcher) has no key and stays with its file's group. A file's graphs are then **joined
   whenever an edge names a node declared only in another graph of the same file** (union-find in
   `pipeline._graph_units`), so a graph is never cut apart. Without it, gpt-researcher's
-  helper-wired edges lost their paths and produced false `undeclared_node` gaps. The D33 row says
-  builders join "only through subgraphs (D34)"; this is a second, conservative join.
+  helper-wired edges lost their paths and produced false `undeclared_node` gaps. This second join
+  was approved at the review, and the D33 row now records it.
 - **D32 as built:** `undeclared_node` (one per file and missing id, located at the other
   endpoint) and `unresolved_node_action` (`compiled subgraph` in its detail for a `compile()`).
   Python actions now resolved: `ToolNode` variable, `partial` / `RunnableCallable` /
@@ -370,3 +370,68 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   - Subgraph paths are not followed until 6b; they are visible as `unresolved_node_action`.
   - openai-cs-agents-demo scans clean with no gaps. That is correct: its graph resolves fully
     (6 agents, 10 tools imported from `tools.py`), and the tools only change in-memory demo data.
+
+#### Phase 6b — D34, D36  *(implemented 2026-12-18; awaiting review)*
+Built by an orchestrated set of agents: core (pipeline and Python), TypeScript, and an acceptance
+suite written from the spec alone (`tests/test_subgraphs.py`), then an adversarial reviewer and a
+corpus and gates run, then a fix round.
+- **Departures from the approved D34 text, for review:**
+  - **Container kept as a pass-through:** the container node is NOT dropped. The approved text
+    drops it; keeping it lets `interrupt_before` on it, and `trusted_boundaries` naming it, still
+    apply (dropping it was a false positive the reviewer found). It adds no cycle back into it.
+  - **Standalone skip:** an inlined builder is not also analyzed on its own (no duplicate
+    findings), unless a copy of it was cut short or union-find joined it with other graphs.
+  - **Several compiles of one builder:** a node is a pause point only if every compile pauses
+    there. Without this, a safe compile hid the unsafe one silently.
+  - **Single-file scans:** an imported subgraph's file is read on demand, for inlining only (D2
+    reach).
+  - **Limits:** nesting deeper than 8 levels, and more than 5000 copied nodes per graph, are
+    reported.
+- **D36 as built:** namespaced ids `node/inner` are the norm; `@<file relative to the scan root>`
+  is added only on a collision, and a second collision is `duplicate_node_name`.
+- **Corpus, 27 repos:**
+  - **Findings, default scan:** 1.5.0 166, 6a 168, 6b 194. **Gaps:** 386, 403, 394.
+  - **With tests:** findings 214, 219, 245; gaps 1349, 1207, 1123.
+  - **No subgraph gaps remain outside test code.** 9 remain in langgraph's tests (builders passed
+    as parameters, or returned by helpers that are not followed).
+  - **open_deep_research:** 10 -> 13 findings, all real: new paths into the researcher subgraph
+    that `supervisor_tools` runs.
+  - **social-media-agent:** 22 -> 42 findings.
+  - **The other changed findings:** read in the code; real paths, renames, or lethal-trifecta
+    components merged by inlining.
+  - **TS chain fix:** a large share of the new findings come from a fix to a 1.5.0 bug. Long
+    chained LangGraph.js builders silently lost their later nodes and edges (11 of 182 TS graph
+    files; open-canvas's graph went from 8 nodes and 1 edge to 16 and 26).
+- **Gates:**
+  - 81 of 81 mutants killed, after a round that added tests for 21 survivors.
+  - Deterministic under three hash seeds.
+  - InjecAgent unchanged (44% / 76%).
+  - Python 3.11: all pass with and without `[ts]`.
+  - Scan time 1.00-1.09x of 6a (sequential re-times); no repo slower than 1.5.0 in the corpus
+    run.
+- **Reviewer findings fixed:**
+  - a builder compiled twice (silent miss);
+  - a graph returned by a factory (silent miss, both languages);
+  - mutual invocation losing the graph with the finding;
+  - a START->END subgraph cutting the parent path;
+  - container pauses and overrides lost (false positive);
+  - duplicates when a subgraph was already joined;
+  - exponential copying (width 4, depth 8 hung; now 1.1 s).
+- **Open items, logged here:**
+  - **Invoke round trip (false positive, for decision):** a path from an invoked subgraph's exit
+    back through the invoking node into the same subgraph is reported, although it needs the node
+    to run twice (4 findings in social-media-agent).
+    - Option 1: forbid exit -> node -> entry hops in taint search.
+    - Option 2: split the invoking node into a caller side and a result side.
+    - Option 3: accept it and document it (today).
+  - **TS generic node actions:** an action like `humanNode<State, Update>` is not read, so an
+    `interrupt()` inside it is missed. This causes false positives in social-media-agent; a
+    pre-existing parser gap.
+  - **Same-named nested functions** (Python) can resolve to the wrong body; pre-existing.
+  - **TS gaps on the wrong file:** some TS gaps carry the parsing file with a line from another
+    module (`typescript/langgraph.py`, `ai_sdk.py`, `openai_agents.py`); pre-existing.
+  - **Cross-file compiles:** a builder compiled in another file than the one defining it shares
+    the defining file's pause marks (a possible silent miss).
+  - **Not seen:** `GRAPHS["ops"].invoke(...)`.
+  - **Shared tools:** reported twice by tool-injection when shared by a subgraph and another graph.
+  - **D36 nits:** suffix order on nested collisions.

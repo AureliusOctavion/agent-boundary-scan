@@ -392,11 +392,27 @@ def test_node_actions_that_resolve_to_a_body(tmp_path, action):
     assert _gaps(path, "unresolved_node_action") == []
 
 
-@pytest.mark.parametrize("setup,action,detail", [
+@pytest.mark.parametrize("setup,action", [
     ('sub = StateGraph(dict)\nsub.add_node("run", run)\nsub_graph = sub.compile()\n',
-     "sub_graph", "act: compiled subgraph sub_graph"),
-    ('sub = StateGraph(dict)\nsub.add_node("run", run)\n', "sub.compile()",
-     "act: compiled subgraph sub.compile()"),
+     "sub_graph"),
+    ('sub = StateGraph(dict)\nsub.add_node("run", run)\n', "sub.compile()"),
+])
+def test_a_compiled_subgraph_action_is_inlined_not_reported(tmp_path, setup, action):
+    # 6b (D34): a compiled graph whose builder is traced is inlined in place of the node.
+    path = _file(tmp_path, setup + textwrap.dedent(f"""
+        g = StateGraph(dict)
+        g.add_node("fetch", fetch)
+        g.add_node("act", {action})
+        g.add_edge(START, "fetch")
+        g.add_edge("fetch", "act")
+    """))
+    assert _gaps(path, "unresolved_node_action") == []
+    assert ("confused-deputy", ("fetch", "act", "act/run")) in _findings(path)
+
+
+@pytest.mark.parametrize("setup,action,detail", [
+    # A compiled graph whose builder is not traced (made by a call): its key is unknown.
+    ("sub_graph = make_builder().compile()\n", "sub_graph", "act: compiled subgraph sub_graph"),
     # gpt-researcher's shape. (Not `.run`: an attribute is looked up by its bare name, so `.run`
     # would match the module's `run`, a pre-existing heuristic logged in the roadmap.)
     ("agents = {}\n", 'agents["research"].run_research', "act: agents['research'].run_research"),
@@ -414,7 +430,7 @@ def test_node_actions_without_a_body_are_reported(tmp_path, setup, action, detai
     assert _gaps(path, "unresolved_node_action") == [detail]
 
 
-def test_an_imported_compiled_subgraph_is_reported(tmp_path):
+def test_an_imported_compiled_subgraph_is_inlined(tmp_path):
     root = _tree(tmp_path, {
         "sub.py": _HEAD + 'b = StateGraph(dict)\nb.add_node("run", run)\nsub_graph = b.compile()\n',
         "main.py": _HEAD + textwrap.dedent("""
@@ -425,7 +441,9 @@ def test_an_imported_compiled_subgraph_is_reported(tmp_path):
             g.add_edge("fetch", "sub")
         """),
     })
-    assert _gaps(root, "unresolved_node_action") == ["sub: sub_graph"]
+    # 6b (D34): resolved through the import to sub.py's builder and inlined.
+    assert _gaps(root, "unresolved_node_action") == []
+    assert ("confused-deputy", ("fetch", "sub", "sub/run")) in _findings(root)
 
 
 # --------------------------------------------------------------------------- D32: parity
@@ -526,7 +544,7 @@ async function run(state: typeof S.State) { execSync(state.cmd); return {}; }
 
 
 @needs_ts
-def test_ts_an_imported_compiled_subgraph_is_reported(tmp_path):
+def test_ts_an_imported_compiled_subgraph_is_inlined(tmp_path):
     root = _tree(tmp_path, {
         "sub.ts": _TS_HEAD + 'export const subGraph = new StateGraph(S).addNode("run", run)'
                              '.addEdge(START, "run").compile();\n',
@@ -536,7 +554,9 @@ def test_ts_an_imported_compiled_subgraph_is_reported(tmp_path):
             '.addNode("sub", subGraph).addEdge("fetchIt", "sub").compile();\n'
         ),
     })
-    assert _gaps(root, "unresolved_node_action") == ["sub: compiled subgraph subGraph"]
+    # 6b (D34): resolved through the import to sub.ts's builder and inlined.
+    assert _gaps(root, "unresolved_node_action") == []
+    assert ("confused-deputy", ("fetchIt", "sub", "sub/run")) in _findings(root)
 
 
 @needs_ts
