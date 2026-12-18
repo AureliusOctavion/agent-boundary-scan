@@ -60,6 +60,13 @@ DEFAULT_REPOS = [
     "openai/openai-python@2441cae4ec82c44782dfb392c57818489028784a",
     # added in roadmap Phase 5b (hand-rolled loops): a loop built on raw chat-completions calls
     "openai/swarm@6af0b4caf37dca4526dfd98e9fbd8ce36e7eeb22",
+    # added in roadmap Phase 6a: multi-file agent applications (the repos above are mostly
+    # frameworks and SDKs), measured for the Phase 6 design (docs/PHASE6_DESIGN.md)
+    "langchain-ai/open_deep_research@1b7d2e80db9faa586165c60e09096dbbfd483a64",
+    "langchain-ai/executive-ai-assistant@758db7174223da7864feea7c9f8d1aba12923037",
+    "openai/openai-cs-agents-demo@bd7bfca0f5abf50529370814c3e7c88542011925",
+    "assafelovic/gpt-researcher@149aadd22b24f0cd3043d461a3591dea09e2b257",
+    "langchain-ai/social-media-agent@c04b0f0d309d07dd40afafd52fd1323771bafe70",
 ]
 
 

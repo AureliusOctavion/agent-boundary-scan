@@ -98,6 +98,33 @@ MCP lines come from `examples/mcp` (MCP server parser). Unresolved: 100
 plain-object v4 tools read correctly). `vercel/ai-chatbot`, before 4b.1: 3 LOW findings on tool
 names only, because every tool is imported through the `@/` alias.
 
+**Phase 6a (one graph per builder, no silent nodes, D32, D33, 2026-12-17): five new pins**,
+multi-file agent applications (the repos above are mostly frameworks and SDKs). Default scan; with
+`--include-tests` the findings are the same.
+
+| Repo @ pinned commit | Files | Findings (1.5.0 -> 6a) | Gaps (1.5.0 -> 6a) |
+|---|---|---|---|
+| langchain-ai/open_deep_research @ `1b7d2e8` | 13 | 9 -> 10 | 8 -> 11 |
+| langchain-ai/executive-ai-assistant @ `758db71` | 18 | 4 -> 4 | 5 -> 5 |
+| openai/openai-cs-agents-demo @ `bd7bfca` | 29 | 0 -> 0 | 0 -> 0 |
+| assafelovic/gpt-researcher @ `149aadd` | 351 | 0 -> 0 | 0 -> 11 |
+| langchain-ai/social-media-agent @ `c04b0f0` | 187 | 22 -> 22 | 8 -> 12 |
+
+- `open_deep_research`: the new finding is a lethal-trifecta (HIGH/HIGH) on `search_web`, which
+  1.5.0 had absorbed into a component spanning several graphs. The 3 new gaps are compiled
+  subgraphs used as nodes (`research_supervisor`, ...), inlined in 6b.
+- `gpt-researcher`: 1.5.0 scanned it clean with no gaps, although its whole graph was unread.
+  Its 11 nodes are methods on objects held in a dict (`agents["research"].run_initial_research`),
+  now reported as `unresolved_node_action`.
+- `social-media-agent`: 4 new `unresolved_node_action` for subgraphs imported from other files.
+- `openai-cs-agents-demo`: clean and correct; the graph resolves fully (6 agents, 10 tools), and
+  the tools change only in-memory demo data.
+- Across every pinned repo (default scan) findings go from 166 to 168. The second addition is a
+  confused-deputy to a `SandboxAgent`'s `Shell()` in openai-agents-python's examples (sandbox
+  agents were silent before). Gaps go from 386 to 403. With tests, `duplicate_node_name` falls
+  by 360. Output is identical across hash seeds; InjecAgent is unchanged. Scan times are
+  1.0-1.23x of 1.5.0.
+
 **Phase 5b (hand-rolled loops, D30, D31, D3, 2026-12-17): one new pin**, `openai/swarm`.
 False-positive measurement: across every pinned repo (default scan, no tests) the 131 findings are
 byte-identical to 5a; gaps 358 -> 365. The corpus has few hand-rolled loops (it is frameworks and

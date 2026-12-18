@@ -319,3 +319,54 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   D37 deferred). Headline: unresolvable references become silent empty nodes in 1.4, in one
   file as well as across files (whole app graphs scan clean with no gaps); several builders in
   one file share START/END, so lethal-trifecta can combine unrelated graphs (a false positive).
+
+#### Phase 6a — D32, D33, app pins  *(implemented 2026-12-17; awaiting review)*
+- **D33 as built, one refinement to review:** a builder is keyed `"<file>:<line>"` by the latest
+  assignment of its variable before the call, in the innermost scope that assigns it. A builder
+  reached through a function parameter (`def add_edges(workflow): workflow.add_edge(...)`, as in
+  gpt-researcher) has no key and stays with its file's group. A file's graphs are then **joined
+  whenever an edge names a node declared only in another graph of the same file** (union-find in
+  `pipeline._graph_units`), so a graph is never cut apart. Without it, gpt-researcher's
+  helper-wired edges lost their paths and produced false `undeclared_node` gaps. The D33 row says
+  builders join "only through subgraphs (D34)"; this is a second, conservative join.
+- **D32 as built:** `undeclared_node` (one per file and missing id, located at the other
+  endpoint) and `unresolved_node_action` (`compiled subgraph` in its detail for a `compile()`).
+  Python actions now resolved: `ToolNode` variable, `partial` / `RunnableCallable` /
+  `RunnableLambda`, lambdas (body scanned). Python `SandboxAgent` / `RealtimeAgent` /
+  `realtime_handoff`, and SandboxAgent `capabilities` modeled as in JS (`sandboxShell`,
+  `sandboxFilesystem`; default set when absent).
+- **Corpus, 27 repos, against 1.5.0:**
+  - **Findings (default scan):** 166 -> 168, two additions, both checked by reading the code.
+    - open_deep_research: lethal-trifecta HIGH/HIGH on `search_web`, which the merged component
+      had absorbed into another finding.
+    - openai-agents-python: CRITICAL/LOW confused-deputy to `sandboxShell` in
+      `examples/sandbox/external_provider` (`SandboxAgent(capabilities=[Shell()])`). Real shell
+      access; the source is the existing LOW keyword guess.
+  - **Findings (with tests):** 214 -> 219. The extra three are sandbox agents in
+    openai-agents-python's tests.
+  - **Gaps:** default 386 -> 403; with tests 1349 -> 1207.
+    - `duplicate_node_name` falls by 360: graphs are no longer merged.
+    - New `unresolved_node_action`: 11 gpt-researcher (`agents["x"].run`, the whole app, which
+      was silent), social-media-agent 4, agents-from-scratch-ts 3, crewAI-examples 3,
+      open_deep_research 3, langgraph 7, langgraphjs 4.
+    - New `undeclared_node` in test code: 24 in openai-agents-python (handoffs held in
+      variables) and 12 in langgraph (invalid-graph tests).
+  - **No crashes.** Output is identical under three hash seeds on six repos.
+- **Gates:**
+  - 51 mutants, all killed: three survivors (TS per-graph interrupts and approvals) and one
+    capability survivor needed new tests.
+  - Old-behaviour check: the new test file fails 31 of its 36 initial tests on 1.5.0.
+  - InjecAgent unchanged (44% / 76%).
+  - Python 3.11: 1049 passed with `[ts]`, 553 passed / 488 skipped without.
+  - Scan time against 1.5.0, sequential, two runs each: ai 1.0x, langgraphjs 1.03x, langgraph
+    1.15x, openai-agents-python 1.23x (it now parses sandbox and realtime agents); within 1.5x.
+- **App pins added to `benchmark/benchmark.py`:** open_deep_research, executive-ai-assistant,
+  openai-cs-agents-demo, gpt-researcher, social-media-agent (baseline in `benchmark/README.md`).
+- **Open items, logged here:**
+  - A method on another receiver resolves to a same-named module function (`x.run` -> a
+    module-level `run`), from `_action_funcname`'s bare-name fallback; pre-existing.
+  - `h = handoff(agent)` held in a variable and then listed in `handoffs` is not followed; it now
+    shows as `undeclared_node` instead of an empty node.
+  - Subgraph paths are not followed until 6b; they are visible as `unresolved_node_action`.
+  - openai-cs-agents-demo scans clean with no gaps. That is correct: its graph resolves fully
+    (6 agents, 10 tools imported from `tools.py`), and the tools only change in-memory demo data.

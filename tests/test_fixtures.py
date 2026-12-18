@@ -49,6 +49,9 @@ VULNERABLE = {
     # server web search -> a file write in an `if` branch.
     "openai_raw_loop.py": "confused-deputy",
     "anthropic_raw_loop.py": "confused-deputy",
+    # Node actions 1.5 left empty (Phase 6a, D32): a ToolNode variable, partial, RunnableCallable
+    # and a lambda, each reached from a fetched page.
+    "langgraph_hidden_actions.py": "confused-deputy",
 }
 
 SAFE = [
@@ -68,6 +71,7 @@ SAFE = [
     "anthropic_tool_runner_allowlist.py",  # allowlist guard in a @beta_tool (D15, D28)
     "sdk_runner_ts_validated",  # runTools: host allowlist, zodFunction enum (D18, D20, D28)
     "raw_loop_input_approval.py",  # input() confirmation before every dispatch (D30)
+    "langgraph_two_graphs.py",  # two unrelated graphs in one file: no lethal trifecta (D33)
 ]
 
 

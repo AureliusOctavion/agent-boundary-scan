@@ -199,7 +199,7 @@ def _tool(name: str, server: str | None, file: str = "f.py") -> Node:
 def test_graph_units_move_traced_tools_and_keep_the_rest():
     one = ExtractionResult(nodes=[_tool("a", "s:1", "one.py"), _tool("b", None, "one.py")])
     two = ExtractionResult(nodes=[_tool("c", "s:1", "two.py")])
-    units = _graph_units([one, two], [])
+    units = _graph_units([("one.py", one), ("two.py", two)], [])
     assert [sorted(n.id for n in u.nodes) for u in units] == [["b"], ["a", "c"]]
 
 
@@ -208,13 +208,13 @@ def test_graph_units_keep_a_tool_its_file_wires_to():
         nodes=[_tool("a", "s:1")],
         edges=[Edge(source="agent", target="a", kind=EdgeKind.CALL)],
     )
-    units = _graph_units([wired], [])
+    units = _graph_units([("w.py", wired)], [])
     assert [[n.id for n in u.nodes] for u in units] == [["a"]]
     assert units[0].edges == wired.edges
 
 
 def test_graph_units_are_deterministic():
-    extractions = [ExtractionResult(nodes=[_tool(n, f"s:{n}")]) for n in "cab"]
+    extractions = [(f"{n}.py", ExtractionResult(nodes=[_tool(n, f"s:{n}")])) for n in "cab"]
     first = _graph_units(extractions, [])
     again = _graph_units(list(reversed(extractions)), [])
     assert [[n.id for n in u.nodes] for u in first] == [[n.id for n in u.nodes] for u in again]

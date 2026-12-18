@@ -26,12 +26,24 @@ interrupt_before=["tools"])`. Approval is per agent, so a tool counts as approve
 agent in the file that uses it approves it. An `interrupt_on` entry that is not a literal (decided
 elsewhere) does not count and is reported (`conditional_approval`).
 
+Graphs and gaps (roadmap Phase 6a):
+  - D33: each builder is its own graph. Nodes and edges added through it carry `graph =
+    "<file>:<line>"`, the latest assignment of its variable before the call in the innermost scope
+    that assigns it; a builder that is a function parameter has no key and stays with its file
+    (`pipeline._graph_units` joins a file's graphs whenever an edge crosses them). Interrupts and
+    approvals are per builder.
+  - D32: an action is read through `partial` / `RunnableCallable` / `RunnableLambda`, a `ToolNode`
+    variable and a lambda (scanned as a function); anything else with no readable body (a compiled
+    subgraph, `agents["x"].run`) is reported as `unresolved_node_action`, never left silent.
+
 Node/tool bodies are scanned interprocedurally (local helpers included) — see common._scan_body.
 """
 
 from __future__ import annotations
 
 import ast
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
@@ -43,6 +55,7 @@ from agent_boundary_scan.extraction.common import (
     _const_str,
     _definition,
     _edge_endpoint,
+    _find_constructor_vars,
     _index_list_vars,
     _kwarg,
     _last_name,
@@ -79,42 +92,57 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
     builder_vars = _find_builder_vars(tree)
+    builder_keys = _builder_keys(tree, p)
     factory_vars = _find_factory_vars(tree)  # var name -> the create_*agent Call it was assigned
+    locals_ = _LocalValues(
+        factories=factory_vars,
+        tool_nodes=_find_constructor_vars(tree, {"ToolNode"}),
+        subgraphs=_find_compiled_vars(tree),
+    )
 
     result = ExtractionResult()
-    node_ids: set[str] = set()
+    # D33: node ids are unique per builder, and everything a builder call adds is tagged with that
+    # builder's key, so two graphs built in one file are analyzed apart. None: builder not traced.
+    ids_by_graph: dict[str | None, set[str]] = defaultdict(set)
     consumed_factory_vars: set[str] = set()
-    interrupt_points: set[str] = set()
-    agent_factories: dict[str, ast.Call] = {}  # agent node id -> the create_*agent call behind it
+    interrupt_points: dict[str | None, set[str]] = defaultdict(set)
+    agent_factories: dict[tuple[str | None, str], ast.Call] = {}  # (graph, agent id) -> its call
 
     for call in ast.walk(tree):
         if not _is_builder_call(call, builder_vars):
             continue
+        key = builder_keys.get(id(call))
+        first_node, first_edge = len(result.nodes), len(result.edges)
         method = call.func.attr  # type: ignore[union-attr]
         if method == "add_node":
             factory = _handle_add_node(
-                call, funcdefs, lists, factory_vars, consumed_factory_vars, result, node_ids, p
+                call, funcdefs, lists, locals_, consumed_factory_vars, result, ids_by_graph[key], p
             )
             if factory is not None:
-                agent_factories.setdefault(_const_str(call.args[0]), factory)
+                agent_factories.setdefault((key, _const_str(call.args[0])), factory)
         elif method == "add_edge":
             _handle_add_edge(call, result, p)
         elif method == "add_conditional_edges":
             _handle_conditional_edges(call, result, p)
         elif method == "compile":
-            interrupt_points |= _compile_interrupt_nodes(call)
+            interrupt_points[key] |= _compile_interrupt_nodes(call)
+        for node in result.nodes[first_node:]:
+            node.graph = key
+        for edge in result.edges[first_edge:]:
+            edge.graph = key
 
     # Standalone `agent = create_react_agent(model, tools)` used as the app itself, never wired into
     # a StateGraph node. Skip any factory var already consumed by an add_node above.
     for var, factory_call in factory_vars.items():
-        if var in consumed_factory_vars or var in node_ids:
+        if var in consumed_factory_vars or any(var in ids for ids in ids_by_graph.values()):
             continue
-        _handle_factory_agent(var, factory_call, funcdefs, lists, result, node_ids, p)
-        agent_factories.setdefault(var, factory_call)
+        _handle_factory_agent(var, factory_call, funcdefs, lists, result, ids_by_graph[None], p)
+        agent_factories.setdefault((None, var), factory_call)
 
-    # Nodes named in compile(interrupt_before/after=[...]) are human-in-the-loop pause points.
+    # Nodes named in compile(interrupt_before/after=[...]) are human-in-the-loop pause points, in
+    # the graph that builder compiles.
     for node in result.nodes:
-        if node.id in interrupt_points:
+        if node.id in interrupt_points.get(node.graph, ()):
             node.is_interrupt_point = True
     _apply_tool_approvals(agent_factories, result, p)
 
@@ -124,19 +152,98 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
 # --------------------------------------------------------------------------- discovery helpers
 
 
+@dataclass
+class _LocalValues:
+    """Variables of the file a node action can name: `x = create_agent(...)`, `x = ToolNode([...])`
+    and `x = builder.compile()` (a compiled subgraph)."""
+
+    factories: dict[str, ast.Call]
+    tool_nodes: dict[str, ast.Call]
+    subgraphs: set[str]
+
+
+def _builder_assignments(tree: ast.AST) -> list[tuple[ast.AST, str]]:
+    """(assignment, variable) for each `g = StateGraph(...)` / `g: T = StateGraph(...)`."""
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if isinstance(value, ast.Call) and _last_name(value.func) in _BUILDER_CTORS:
+            out.extend((node, t.id) for t in targets if isinstance(t, ast.Name))
+    return out
+
+
 def _find_builder_vars(tree: ast.AST) -> set[str]:
     """Names bound to a StateGraph/MessageGraph instance, e.g. the `g` in `g = StateGraph(S)`."""
+    return {var for _, var in _builder_assignments(tree)}
+
+
+_SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _builder_keys(tree: ast.AST, p: Path) -> dict[int, str]:
+    """D33: id(call) -> "<file>:<line>" of the builder each `g.method(...)` call is made on.
+
+    The builder is the latest `g = StateGraph(...)` at or before the call in the innermost scope
+    that assigns `g` (closures included). A call whose `g` is a parameter of an enclosing function
+    (a builder passed in), or that no assignment reaches, gets no key and stays in the file's graph.
+    """
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def scope_of(node: ast.AST) -> ast.AST | None:
+        node = parents.get(node)
+        while node is not None and not isinstance(node, _SCOPES):
+            node = parents.get(node)
+        return node
+
+    sites: dict[tuple[int, str], list[int]] = defaultdict(list)  # (id(scope), var) -> lines
+    for assignment, var in _builder_assignments(tree):
+        sites[(id(scope_of(assignment)), var)].append(assignment.lineno)
+
+    keys: dict[int, str] = {}
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)):
+            continue
+        var = call.func.value.id
+        scope = scope_of(call)
+        while scope is not None:
+            if var in _parameters(scope):
+                break
+            lines = sites.get((id(scope), var))
+            if lines:
+                before = [line for line in lines if line <= call.lineno]
+                if before:
+                    keys[id(call)] = f"{p}:{max(before)}"
+                break
+            scope = scope_of(scope)
+    return keys
+
+
+def _parameters(scope: ast.AST) -> set[str]:
+    if isinstance(scope, ast.Module):
+        return set()
+    a = scope.args  # type: ignore[attr-defined]
+    names = [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]
+    return {n.arg for n in names if n is not None}
+
+
+def _find_compiled_vars(tree: ast.AST) -> set[str]:
+    """Names bound to `<something>.compile(...)`: compiled graphs, used as subgraph nodes."""
     out: set[str] = set()
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _last_name(node.value.func) in _BUILDER_CTORS
-        ):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    out.add(target.id)
+        if (isinstance(node, ast.Assign) and _is_compile_call(node.value)):
+            out |= {t.id for t in node.targets if isinstance(t, ast.Name)}
     return out
+
+
+def _is_compile_call(expr: ast.expr | None) -> bool:
+    return (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+            and expr.func.attr == "compile")
 
 
 def _find_factory_vars(tree: ast.AST) -> dict[str, ast.Call]:
@@ -170,13 +277,19 @@ def _handle_add_node(
     call: ast.Call,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
     lists: ListIndex,
-    factory_vars: dict[str, ast.Call],
+    locals_: _LocalValues,
     consumed_factory_vars: set[str],
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
 ) -> ast.Call | None:
-    """Add one graph node. Returns the create_*agent call when the node is a prebuilt agent."""
+    """Add one graph node. Returns the create_*agent call when the node is a prebuilt agent.
+
+    A node whose action cannot be resolved to a body still becomes a node (edges name it), but is
+    reported as `unresolved_node_action` (D32): an empty node would otherwise hide every path
+    through it.
+    """
+    factory_vars = locals_.factories
     args = call.args
     if len(args) >= 2:
         # add_node(name, action): the name must be a string literal. A non-literal first arg is an
@@ -193,6 +306,12 @@ def _handle_add_node(
     if name is None:
         result.unresolved.append(_unresolved("dynamic_node_name", call, p))
         return None
+    action = _unwrap_action(action)
+
+    # A ToolNode variable (`tool_node = ToolNode([...])`) is read as the ToolNode call it holds.
+    if (isinstance(action, ast.Name) and action.id in locals_.tool_nodes
+            and _definition(funcdefs, action.id) is None):
+        action = locals_.tool_nodes[action.id]
 
     # ToolNode([...]) registered directly as the action.
     if isinstance(action, ast.Call) and _last_name(action.func) == "ToolNode":
@@ -219,6 +338,8 @@ def _handle_add_node(
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     fn_name = _action_funcname(action)
     funcdef = _definition(funcdefs, fn_name) if fn_name else None
+    if isinstance(action, ast.Lambda):  # `add_node("x", lambda state: ...)`: its body is right here
+        funcdef = _lambda_def(action, name)
     detected, has_rejection, has_allowlist = _scan_body(
         funcdef, funcdefs, gaps=result.unresolved, file=str(p)
     )
@@ -238,7 +359,45 @@ def _handle_add_node(
     if funcdef is not None:
         _link_bound_tools(funcdef, name, funcdefs, lists, result, node_ids, p)
         _link_control_handoffs(funcdef, name, result, p)
+    else:
+        subgraph = _is_compile_call(action) or (
+            isinstance(action, ast.Name) and action.id in locals_.subgraphs
+        )
+        what = "compiled subgraph " if subgraph else ""
+        result.unresolved.append(Unresolved(
+            kind="unresolved_node_action",
+            detail=f"{name}: {what}{ast.unparse(action)[:80] if action is not None else '?'}",
+            file=str(p),
+            line=call.lineno,
+        ))
     return None
+
+
+def _lambda_def(action: ast.Lambda, name: str) -> ast.FunctionDef:
+    """A lambda as the function `def <name>(<args>): return <body>`, so it is scanned like one."""
+    body = ast.Return(value=action.body, lineno=action.lineno, col_offset=action.col_offset)
+    funcdef = ast.FunctionDef(name=name, args=action.args, body=[body], decorator_list=[],
+                              returns=None)
+    funcdef.lineno, funcdef.col_offset = action.lineno, action.col_offset
+    return funcdef
+
+
+# Wrappers whose first argument is the function that runs as the node (D32).
+_ACTION_WRAPPERS = frozenset({"partial", "RunnableCallable", "RunnableLambda"})
+
+
+def _unwrap_action(action: ast.expr | None) -> ast.expr | None:
+    """`partial(fn, ...)` / `RunnableCallable(fn, afn)` / `RunnableLambda(fn)` -> `fn` (the first
+    argument that is not None: `RunnableCallable(None, afn)` runs `afn`)."""
+    while isinstance(action, ast.Call) and _last_name(action.func) in _ACTION_WRAPPERS:
+        candidates = [
+            a for a in [*action.args, *(k.value for k in action.keywords if k.arg == "func")]
+            if not (isinstance(a, ast.Constant) and a.value is None)
+        ]
+        if not candidates:
+            return action
+        action = candidates[0]
+    return action
 
 
 def _handle_factory_agent(
@@ -383,19 +542,20 @@ def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path)
 
 
 def _apply_tool_approvals(
-    agent_factories: dict[str, ast.Call], result: ExtractionResult, p: Path
+    agent_factories: dict[tuple[str | None, str], ast.Call], result: ExtractionResult, p: Path
 ) -> None:
-    """D19/D22: a tool is a human-in-the-loop point if every agent in the file that uses it is a
-    prebuilt agent that approves it (`interrupt_on`, or `interrupt_before=["tools"]`)."""
+    """D19/D22: a tool is a human-in-the-loop point if every agent in its graph that uses it is a
+    prebuilt agent that approves it (`interrupt_on`, or `interrupt_before=["tools"]`). Agents and
+    tools are keyed by (graph, id): one file may build several graphs (D33)."""
     approvals = {
         agent: _factory_approvals(call, result, p) for agent, call in agent_factories.items()
     }
-    delegating: dict[str, set[str]] = {}
+    delegating: dict[tuple[str | None, str], set[tuple[str | None, str]]] = {}
     for edge in result.edges:
         if edge.kind is EdgeKind.DELEGATION:
-            delegating.setdefault(edge.target, set()).add(edge.source)
+            delegating.setdefault((edge.graph, edge.target), set()).add((edge.graph, edge.source))
     for node in result.nodes:
-        agents = delegating.get(node.id)
+        agents = delegating.get((node.graph, node.id))
         if node.kind is NodeKind.TOOL and agents and all(
             agent in approvals and (_ALL in approvals[agent] or node.id in approvals[agent])
             for agent in agents

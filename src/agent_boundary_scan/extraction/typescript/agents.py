@@ -174,18 +174,19 @@ def scan_tool(
 
 
 def apply_tool_approvals(
-    result: ExtractionResult, origin: str, approvals: dict[str, set[str]]
+    result: ExtractionResult, origin: str, approvals: dict[tuple[str | None, str], set[str]]
 ) -> None:
-    """D19: mark a tool as a human-in-the-loop point when every agent in the file that uses it
-    approves it (`approvals`: agent id -> tool names it approves, or ALL)."""
-    delegating: dict[str, set[str]] = defaultdict(set)
+    """D19: mark a tool as a human-in-the-loop point when every agent in its graph that uses it
+    approves it (`approvals`: (graph, agent id) -> tool names it approves, or ALL). The graph is a
+    LangGraph builder's key (D33), None for every other agent."""
+    delegating: dict[tuple[str | None, str], set[tuple[str | None, str]]] = defaultdict(set)
     for edge in result.edges:
         if edge.kind is EdgeKind.DELEGATION:
-            delegating[edge.target].add(edge.source)
+            delegating[(edge.graph, edge.target)].add((edge.graph, edge.source))
     for node in result.nodes:
         if node.kind is not NodeKind.TOOL or node.provenance.origin != origin:
             continue
-        agents = delegating.get(node.id)
+        agents = delegating.get((node.graph, node.id))
         if agents and all(
             ALL in approvals.get(a, ()) or node.id in approvals.get(a, ()) for a in agents
         ):

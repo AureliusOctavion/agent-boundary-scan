@@ -78,6 +78,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/langgraph_two_graphs.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/mcp_typescript_validated_app/lib/docs.ts": {
     "findings": [],
     "notes": [],
@@ -1148,6 +1154,176 @@
     "notes": [],
     "truncated": false,
     "unresolved": []
+  },
+  "vulnerable/langgraph_hidden_actions.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_hidden_actions.py",
+        "line": 47,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'run_shell' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> tools -> run_shell.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "tools",
+          "run_shell"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_shell': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_step: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_hidden_actions.py",
+        "line": 49,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'run_step' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> run_step.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "run_step"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_step': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_step",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "cleanup: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_hidden_actions.py",
+        "line": 50,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'cleanup' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> cleanup.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "cleanup"
+        ],
+        "remediation": "Put a trust boundary in front of 'cleanup': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "cleanup",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_hidden_actions.py",
+        "line": 47,
+        "message": "Tool 'run_shell' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_shell"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "FILE_WRITE",
+            "confidence": "HIGH",
+            "severity": "HIGH"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "write_report: call:open(mode=w) -> FILE_WRITE; keyword:'write' -> FILE_WRITE"
+        ],
+        "file": "vulnerable/langgraph_hidden_actions.py",
+        "line": 48,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'write_report' (FILE_WRITE) with no trust boundary in between. Example path: fetch_page -> write_report.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "write_report"
+        ],
+        "remediation": "Put a trust boundary in front of 'write_report': confine writes to an allowlisted directory with a deterministic path check that rejects on failure (resolve the path, then verify it is inside the allowed root); as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "HIGH",
+        "sink_id": "write_report",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": [
+      {
+        "detail": "review: compiled subgraph review_graph",
+        "file": "vulnerable/langgraph_hidden_actions.py",
+        "kind": "unresolved_node_action",
+        "line": 51
+      }
+    ]
   },
   "vulnerable/langgraph_js_agent/agent.ts": {
     "findings": [

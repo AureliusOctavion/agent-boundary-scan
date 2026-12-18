@@ -104,7 +104,7 @@ class _Parser:
         self.tool_bodies: list[tuple[str, JsModule, object]] = []  # (tool id, module, function)
         self.needs: dict[str, bool | None] = {}  # tool id -> its own needsApproval verdict
         self.refined: set[str] = set()
-        self.approvals: dict[str, set[str]] = {}
+        self.approvals: dict[tuple[str | None, str], set[str]] = {}
 
     def run(self) -> None:
         agents = [node for node in walk(self.module.root) if self._is_agent(node)]
@@ -156,7 +156,8 @@ class _Parser:
             language=Language.JAVASCRIPT,
         ))
         linked = self._link_tools(agent_id, owner, tools, call)
-        self.approvals[agent_id] = self._approved(owner, entries.get("toolApproval"), linked)
+        approved = self._approved(owner, entries.get("toolApproval"), linked)
+        self.approvals[(None, agent_id)] = approved
         return agent_id
 
     def _agent_name(self, call) -> str:

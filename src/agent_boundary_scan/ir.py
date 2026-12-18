@@ -138,6 +138,10 @@ class Node(BaseModel):
     # MCP tools from source (D17): where the server object the tool is registered on is created,
     # "<file>:<line>". Tools with the same key are analyzed as one graph. None when not traced.
     server: str | None = None
+    # LangGraph nodes (D33): where the builder (`StateGraph(...)`) the node was added to is created,
+    # "<file>:<line>". Nodes and edges with the same key are analyzed as one graph, so two graphs
+    # built in one file stay apart. None for every other node (the file's own graph).
+    graph: str | None = None
 
     # --- raw extraction evidence (Phase 2) ---
     mcp_annotations: dict[str, bool] = Field(default_factory=dict)
@@ -186,6 +190,7 @@ class Edge(BaseModel):
     source: str  # node id
     target: str  # node id
     kind: EdgeKind
+    graph: str | None = None  # the LangGraph builder the edge belongs to (D33), as on Node
 
 
 class Unresolved(BaseModel):

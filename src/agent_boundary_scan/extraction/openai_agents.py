@@ -3,12 +3,16 @@
 Parses agent graphs built with the OpenAI Agents SDK (`from agents import Agent`) — agents defined
 as `Agent(name=..., tools=[...], handoffs=[...])`, function tools, and agent-to-agent handoffs.
 
-  - `x = Agent(name="X", tools=[fn1, fn2], handoffs=[other_agent, handoff(third)])`
+  - `x = Agent(name="X", tools=[fn1, fn2], handoffs=[other_agent, handoff(third)])` (also
+    `SandboxAgent(...)` and `RealtimeAgent(...)`, which take the same tools and handoffs)
     -> an AGENT node (id = the variable name), DELEGATION edges to each tool (bodies scanned
        interprocedurally), and CALL edges to each handoff target agent; also handoffs set later
        (`x.handoffs = [...]`, `x.handoffs.append(y)`, `.extend([...])`);
   - `other.as_tool(tool_name="t", ...)` in `tools` -> a TOOL node `t` (else `<agent>.as_tool`)
     that delegates to the agent, so the sub-agent's tools are reachable (D27);
+  - `SandboxAgent(capabilities=[Shell(), Filesystem()])` -> TOOL nodes `sandboxShell` /
+    `sandboxFilesystem`, as in the JS parser (D25); no `capabilities`, or
+    `Capabilities.default()`, is the SDK's default set (both);
   - `mcp_servers=[...]` and a `HostedMCPTool(...)` in `tools` -> `external_toolset`: those tools
     are not analyzed (D25, D27);
   - human approval (D19, D22): `@function_tool(needs_approval=True)` and
@@ -33,7 +37,7 @@ from agent_boundary_scan.extraction.common import (
     PyModule,
     _add_node,
     _as_module,
-    _find_agent_vars,
+    _find_constructor_vars,
     _flatten_tool_exprs,
     _index_list_vars,
     _kwarg,
@@ -53,6 +57,9 @@ from agent_boundary_scan.ir import (
 )
 
 _ORIGIN = "openai_agents"
+# `SandboxAgent` subclasses `Agent`; `RealtimeAgent` shares its tools and handoffs (AgentBase).
+# Verified in openai-agents-python 2c98a7a (src/agents/sandbox, src/agents/realtime).
+_AGENT_CLASSES = frozenset({"Agent", "SandboxAgent", "RealtimeAgent"})
 
 
 def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
@@ -63,7 +70,7 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
     if not _imports_agents_sdk(tree):
         return ExtractionResult()
 
-    agent_vars = _find_agent_vars(tree)
+    agent_vars = _find_constructor_vars(tree, _AGENT_CLASSES)
     if not agent_vars:
         return ExtractionResult()
 
@@ -103,6 +110,8 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
                         call.lineno, lists)
         _link_handoffs(var, _kwarg(call, "handoffs"), result, p, call.lineno)
         _external_toolsets(_kwarg(call, "mcp_servers"), result, p, call.lineno)
+        if _last_name(_ctor(call)) == "SandboxAgent":
+            _sandbox_capabilities(var, call, result, node_ids, p)
     _handoff_updates(tree, agent_vars, result, p)
 
     guarded = _guarded_tools(tree)
@@ -292,12 +301,58 @@ def _handoffs_owner(expr: ast.expr, agent_vars: dict[str, ast.Call]) -> str | No
     return None
 
 
+_HANDOFF_WRAPPERS = frozenset({"handoff", "realtime_handoff"})
+
+# SandboxAgent capabilities that expose tools, as the TS parser names them (D25, classified by
+# name); the others (Compaction, Memory, Skills) add none. Verified in openai-agents-python 2c98a7a:
+# `Capabilities.default()` is `[Filesystem(), Shell(), Compaction()]`, also an agent's default.
+_SANDBOX_CAPABILITIES = {"Shell": "sandboxShell", "Filesystem": "sandboxFilesystem"}
+
+
+def _ctor(call: ast.Call) -> ast.expr:
+    """The constructor of `Name(...)` or of a generic `Name[T](...)`."""
+    return call.func.value if isinstance(call.func, ast.Subscript) else call.func
+
+
+def _sandbox_capabilities(agent: str, call: ast.Call, result: ExtractionResult,
+                          node_ids: set[str], p: Path) -> None:
+    """SandboxAgent `capabilities=[Shell(), Filesystem(), ...]` -> TOOL nodes `sandboxShell` /
+    `sandboxFilesystem`, one per agent; no `capabilities` or `Capabilities.default()` -> both."""
+    value = _kwarg(call, "capabilities")
+    default = value is None or (
+        isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+        and value.func.attr == "default" and _last_name(value.func.value) == "Capabilities"
+    )
+    if default:
+        names = sorted(_SANDBOX_CAPABILITIES.values())
+    elif isinstance(value, (ast.List, ast.Tuple)):
+        names = [_SANDBOX_CAPABILITIES[n] for e in value.elts if isinstance(e, ast.Call)
+                 and (n := _last_name(e.func)) in _SANDBOX_CAPABILITIES]
+        for element in value.elts:
+            if not isinstance(element, ast.Call):
+                result.unresolved.append(Unresolved(kind="dynamic_tool_list",
+                                                    detail=ast.unparse(element)[:120],
+                                                    file=str(p), line=call.lineno))
+    else:
+        result.unresolved.append(Unresolved(kind="dynamic_tool_list",
+                                            detail=ast.unparse(value)[:120],
+                                            file=str(p), line=call.lineno))
+        return
+    for name in names:
+        tool_id = name if name not in node_ids else f"{name}@{call.lineno}"
+        _add_node(result, node_ids, Node(
+            id=tool_id, kind=NodeKind.TOOL, name=name,
+            provenance=Provenance(origin=_ORIGIN, file=str(p), line=call.lineno),
+        ))
+        result.edges.append(Edge(source=agent, target=tool_id, kind=EdgeKind.DELEGATION))
+
+
 def _handoff_target(element: ast.expr) -> str | None:
     """A handoff target: a bare agent variable, or handoff(agent, ...) / handoff(agent=...)
-    wrapping one."""
+    wrapping one (`realtime_handoff(...)` for a RealtimeAgent, same signature)."""
     if isinstance(element, ast.Name):
         return element.id
-    if isinstance(element, ast.Call) and _last_name(element.func) == "handoff":
+    if isinstance(element, ast.Call) and _last_name(element.func) in _HANDOFF_WRAPPERS:
         first = element.args[0] if element.args else _kwarg(element, "agent")
         if isinstance(first, ast.Name):
             return first.id

@@ -101,13 +101,22 @@ def test_what_cannot_be_read_is_reported(tmp_path, build, kind):
     assert kind in _kinds(_extract(tmp_path, source))
 
 
-def test_a_compiled_subgraph_as_a_node_is_not_a_gap(tmp_path):
+def test_a_compiled_subgraph_as_a_node_is_reported(tmp_path):
+    # D32 (was: not a gap, on the grounds that the subgraph's nodes share the file's graph). They
+    # are their own graph now (D33) and nothing joins them to the parent yet, so it is a gap.
     source = _HEAD + ("const f = async (s) => s;\n"
                       'const sub = new StateGraph(S).addNode("x", f).compile();\n'
                       'const g = new StateGraph(S).addNode("inner", sub);\n')
     result = _extract(tmp_path, source)
-    assert {"x", "inner"} <= set(_nodes(result))
-    assert "unresolved_node_action" not in _kinds(result)
+    nodes = _nodes(result)
+    assert {"x", "inner"} <= set(nodes)
+    assert [u.detail for u in result.unresolved if u.kind == "unresolved_node_action"] == [
+        "inner: compiled subgraph sub"
+    ]
+    lines = source.splitlines()
+    sub_line = next(i for i, s in enumerate(lines, 1) if s.startswith("const sub"))
+    assert nodes["x"].graph.endswith(f":{sub_line}")
+    assert nodes["inner"].graph.endswith(f":{sub_line + 1}")
 
 
 def test_only_langgraph_builders_are_read(tmp_path):
@@ -350,6 +359,30 @@ def test_human_in_the_loop_middleware(tmp_path, setting, approved, reported):
     result = _extract(tmp_path, _hitl(setting))
     assert _nodes(result)["run"].is_interrupt_point is approved
     assert ("conditional_approval" in _kinds(result)) is reported
+
+
+def test_an_interrupt_applies_only_to_the_graph_it_compiles(tmp_path):
+    # D33: two builders in one file each have a "review" node; only one compiles with a pause.
+    source = _HEAD + (
+        "const review = async (s) => s;\n"
+        'const a = new StateGraph(S).addNode("review", review);\n'
+        'a.compile({ interruptBefore: ["review"] });\n'
+        'const b = new StateGraph(S).addNode("review", review);\n'
+        "b.compile();\n"
+    )
+    result = _extract(tmp_path, source)
+    assert sorted(n.is_interrupt_point for n in result.nodes if n.id == "review") == [False, True]
+
+
+def test_a_tool_approved_in_one_graph_is_not_approved_in_another(tmp_path):
+    # D33: same agent name, same tool name, two builders; only the first agent approves the tool.
+    source = _HEAD + _RUN + (
+        'new StateGraph(S).addNode("agent", createAgent({ model, tools: [run], middleware: ['
+        "humanInTheLoopMiddleware({ interruptOn: { run: true } })] }));\n"
+        'new StateGraph(S).addNode("agent", createAgent({ model, tools: [run] }));\n'
+    )
+    result = _extract(tmp_path, source)
+    assert sorted(n.is_interrupt_point for n in result.nodes if n.id == "run") == [False, True]
 
 
 def test_react_agent_interrupt_before_tools_approves_its_tools(tmp_path):

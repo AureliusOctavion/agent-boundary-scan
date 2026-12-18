@@ -105,11 +105,11 @@ def parse_python_source(path, project=None) -> ExtractionResult:
 
 def _merge(*results: ExtractionResult) -> ExtractionResult:
     merged = ExtractionResult()
-    seen: set[str] = set()
+    seen: set[tuple[str | None, str]] = set()  # ids are unique per graph (D33), not per file
     for result in results:
         for node in result.nodes:
-            if node.id not in seen:
-                seen.add(node.id)
+            if (node.graph, node.id) not in seen:
+                seen.add((node.graph, node.id))
                 merged.nodes.append(node)
         merged.edges.extend(result.edges)
         # Two parsers can report the same construct (e.g. both scan one tool body); keep one.

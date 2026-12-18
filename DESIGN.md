@@ -469,8 +469,24 @@ internal id (JSON/SARIF keep the stable id).
   DATA_FLOW edges: a result returning to its caller, a team's shared conversation and the MCP hub's
   return path are not delegation (without this, every ADK parent/sub-agent pair and every AutoGen
   team formed a "cycle").
+- **Graphs and their nodes (roadmap Phase 6a, D32, D33).** Each LangGraph builder (Python
+  `StateGraph(...)`, JS `new StateGraph(...)`) is its own graph, keyed by the file and line where it
+  is created, as D17 keys an MCP server; two builders in one file no longer share `__start__` /
+  `__end__`, so lethal-trifecta cannot take one leg from each. Interrupts and approvals apply only
+  in the builder they are declared on. A builder reached through a function parameter (edges added
+  in a helper that takes `workflow`) has no key and joins its file; a file's graphs are never cut
+  apart: when an edge names a node declared only in another graph of the same file, the two are
+  analyzed together (a name both declare is `duplicate_node_name`). No node is created silently:
+  an edge to a name no graph declares is `undeclared_node` (it used to become an empty placeholder
+  that hid every path through it), and a node whose action has no readable body is
+  `unresolved_node_action`, labelled `compiled subgraph` for a `builder.compile()` (inlined in
+  roadmap Phase 6b). Python actions now read: a `ToolNode` held in a variable, `partial(fn, ...)`,
+  `RunnableCallable(fn)` / `RunnableLambda(fn)`, and lambdas (their body is scanned). Not
+  resolved, so reported: a method on an object from a container (`agents["research"].run`, the
+  whole of gpt-researcher's graph). Known heuristic: a method on another receiver resolves to a
+  same-named function of the module (`x.run` to a module-level `run`), as before (roadmap).
 - **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
-  parser: one graph per file; conditional edges without a literal path map, computed node names
+  parser: one graph per builder (D33); conditional edges without a literal path map, computed node names
   and edges are reported, not guessed. Node functions, tools and tool lists returned by a function
   of the scanned code (`makeNode(1)`, `getTools()`) are read through what it returns (D23: an
   arrow's body or each direct `return`; arguments are not substituted; a node or tool with several
@@ -561,7 +577,14 @@ internal id (JSON/SARIF keep the stable id).
   (D22); handoffs set after construction (`x.handoffs.append(handoff(agent=y))`) and generic
   constructors (`Agent[Ctx](...)`, for every framework) are recognized. Known gap: a variable bound
   to several agents in one file (`agent = Agent(...)` in each test function) keeps only its first
-  binding; the others are not analyzed (roadmap).
+  binding; the others are not analyzed (roadmap). Since Phase 6a (verified against
+  openai-agents-python 2c98a7a): `SandboxAgent` and `RealtimeAgent` are agents and
+  `realtime_handoff(...)` a handoff (they were silent), and a SandboxAgent's `capabilities` are
+  modeled as in the JS parser: `Shell()` and `Filesystem()` become `sandboxShell` (code execution)
+  and `sandboxFilesystem` (file write); no `capabilities`, or `Capabilities.default()`, is the SDK's
+  default set (both); a list that is not literal is `dynamic_tool_list`. A handoff held in a
+  variable (`h = handoff(agent)`, then `handoffs=[h]`) is not followed and shows as
+  `undeclared_node` (roadmap).
 - **TypeScript/JavaScript MCP servers (1.4, verified against `@modelcontextprotocol/sdk` 1.32.2
   and `@modelcontextprotocol/server` 2.4.0).** TS agent frameworks other than LangGraph.js /
   LangChain JS, the AI SDK and OpenAI Agents JS, and TypeScript hand-rolled loops, are future work. Imports resolve between scanned
@@ -593,7 +616,8 @@ internal id (JSON/SARIF keep the stable id).
   and are reported as `server_not_traced`, as is a registration function called with more than one
   server. Python `.tool` decorators on an untraced receiver are taken as FastMCP tools only when
   the name is assigned a `FastMCP(...)` somewhere in the file or is a parameter annotated
-  `FastMCP`. Agent graphs are still one per file (Phase 6).
+  `FastMCP`. Agent graphs are one per LangGraph builder, else one per file (Phase 6a, D33);
+  agents wired across files are roadmap Phase 6c.
 - **Guards (D18).** `.validate()`, a regex check with a rejection, and an `in` check on part of a
   LangGraph state still clear the node as a whole. A host allowlist on a URL is treated as
   checking the URL for every later use, not only for requests.
@@ -711,7 +735,8 @@ internal id (JSON/SARIF keep the stable id).
   class or variable, and not via a star import) is `unresolved_import`. Both are reported only when
   they hide a tool or node definition; an unresolvable helper call stays silent, as it always has,
   and third-party imports are silent. Analysis is one graph per file, except MCP tools, which are
-  grouped by server (D17); agent graphs spread across files are roadmap Phase 6.
+  grouped by server (D17), and LangGraph builders, one graph each (D33); agent graphs spread across
+  files are roadmap Phase 6b/6c.
 
 ## 8. Output formats
 
@@ -729,7 +754,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (765 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (1049 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -753,7 +778,8 @@ Still open:
 - Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
   ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).
-- Compiled LangGraph subgraphs as nodes.
+- Compiled LangGraph subgraphs as nodes: reported as `unresolved_node_action` since Phase 6a,
+  inlined in Phase 6b (D34).
 - MCP resources and prompts as untrusted sources.
 - Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).
 - CrewAI Task/context data-flow chaining.

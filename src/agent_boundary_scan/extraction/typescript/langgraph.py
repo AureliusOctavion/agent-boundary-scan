@@ -33,12 +33,18 @@ imports, so `tool` from another package is never taken for LangChain's):
     count and is reported (`conditional_approval`). Middleware approves per agent: a tool counts as
     approved only if every agent in the file that uses it approves it.
 
+Each `new StateGraph(...)` is its own graph, keyed by the file and line of the `new` (D33), with
+its own interrupts and approvals.
+
 Not followed, reported as Unresolved: computed node names, edges and tool lists, conditional edges
-without a path map (as in Python), node actions that cannot be found. Not modeled: the swarm and
+without a path map (as in Python), node actions that cannot be found, compiled subgraphs used as
+an action (`unresolved_node_action`, D32; inlined in roadmap Phase 6b). Not modeled: the swarm and
 supervisor packages, functional API (`entrypoint` / `task`).
 """
 
 from __future__ import annotations
+
+from collections import defaultdict
 
 from agent_boundary_scan.extraction.common import _add_node
 from agent_boundary_scan.extraction.typescript.agents import (
@@ -109,11 +115,19 @@ class _Parser:
         self.module = module
         self.result = result
         self.path = module.path
-        self.ids: set[str] = set()
+        # D33: everything a builder call adds is tagged with that builder's key ("<file>:<line>"
+        # of its `new StateGraph(...)`), and node ids are unique per builder. None: standalone.
+        self.key: str | None = None
+        self.ids_by_key: dict[str | None, set[str]] = defaultdict(set)
         self.consumed: set[int] = set()  # agent factory calls wired in as a graph node
         self.factories: list = []
-        self.interrupts: set[str] = set()
-        self.approvals: dict[str, set[str]] = {}  # agent id -> tool names it approves (or ALL)
+        self.interrupts: dict[str | None, set[str]] = defaultdict(set)
+        # (graph, agent id) -> tool names it approves (or ALL)
+        self.approvals: dict[tuple[str | None, str], set[str]] = {}
+
+    @property
+    def ids(self) -> set[str]:
+        return self.ids_by_key[self.key]
 
     # ----------------------------------------------------------------- driver
 
@@ -132,8 +146,11 @@ class _Parser:
             method = text(function.child_by_field_name("property"))
             if method not in _BUILDER_METHODS and method != "compile":
                 continue
-            if not self._is_builder(self.module, function.child_by_field_name("object")):
+            key = self._builder_key(self.module, function.child_by_field_name("object"))
+            if key is None:
                 continue
+            self.key = key
+            first_node, first_edge = len(self.result.nodes), len(self.result.edges)
             args = arguments(node)
             if method == "addNode":
                 self._add_node_call(node, args)
@@ -145,31 +162,38 @@ class _Parser:
                 self._add_conditional_edges(node, args)
             else:
                 self._compile(args)
+            for added in self.result.nodes[first_node:]:
+                added.graph = key
+            for edge in self.result.edges[first_edge:]:
+                edge.graph = key
+        self.key = None
         for call in self.factories:
             if call.id not in self.consumed:
                 self._standalone_agent(call)
         self._apply_approvals()
 
-    def _is_builder(self, module: JsModule, expr, depth: int = 0) -> bool:
+    def _builder_key(self, module: JsModule, expr, depth: int = 0) -> str | None:
+        """Where the builder `expr` is created ("<file>:<line>" of its `new StateGraph(...)`,
+        followed through chained calls and variables, across files), or None if it is not one."""
         expr = unwrap(expr)
         if expr is None or depth > _MAX_DEPTH:
-            return False
+            return None
         if expr.type == "new_expression":
             package, attr = api(module, expr.child_by_field_name("constructor"))
-            return package in _GRAPH_PACKAGES and attr in _BUILDERS
+            if package in _GRAPH_PACKAGES and attr in _BUILDERS:
+                return f"{module.path}:{line_of(expr)}"
+            return None
         if expr.type == "call_expression":
             function = expr.child_by_field_name("function")
-            return (
-                function is not None
-                and function.type == "member_expression"
-                and text(function.child_by_field_name("property")) in _BUILDER_METHODS
-                and self._is_builder(module, function.child_by_field_name("object"), depth + 1)
-            )
+            if (function is not None and function.type == "member_expression"
+                    and text(function.child_by_field_name("property")) in _BUILDER_METHODS):
+                return self._builder_key(module, function.child_by_field_name("object"), depth + 1)
+            return None
         if expr.type == "identifier":
             binding = module.lookup(text(expr), expr)
             if binding is not None and binding.kind == "value":
-                return self._is_builder(binding.module, binding.node, depth + 1)
-        return False
+                return self._builder_key(binding.module, binding.node, depth + 1)
+        return None
 
     # ----------------------------------------------------------------- nodes
 
@@ -246,11 +270,13 @@ class _Parser:
                 self._ends(name, owner, options)
                 return
         if function is None:
+            # D32: an action without a body (a compiled subgraph included) is reported: the empty
+            # node it leaves would otherwise hide every path through it.
             self._agent_node(name, call)
-            if not _is_compiled_graph(value):
-                self.result.unresolved.append(
-                    _gap("unresolved_node_action", call, self.path, f"{name}: {text(action)[:80]}")
-                )
+            what = "compiled subgraph " if _is_compiled_graph(value) else ""
+            self.result.unresolved.append(_gap(
+                "unresolved_node_action", call, self.path, f"{name}: {what}{text(action)[:80]}"
+            ))
         else:
             calls, rejection, allowlist = scan_handler(
                 fn_owner, function, takes_input=True, params=None,
@@ -337,7 +363,7 @@ class _Parser:
         middleware = entries.get("middleware")
         if middleware is not None:
             approved |= self._middleware_approvals(owner, middleware)
-        self.approvals[name] = approved
+        self.approvals[(self.key, name)] = approved
 
     def _standalone_agent(self, call) -> None:
         name = variable_name(call)
@@ -539,9 +565,9 @@ class _Parser:
                 continue
             owner, value = _value(config[0], names)
             if _string(owner, value) == ALL:
-                self.interrupts.add(ALL)
+                self.interrupts[self.key].add(ALL)
             elif value is not None and value.type == "array":
-                self.interrupts |= {
+                self.interrupts[self.key] |= {
                     n for n in (_string(owner, e) for e in value.named_children) if n is not None
                 }
 
@@ -549,8 +575,9 @@ class _Parser:
 
     def _apply_approvals(self) -> None:
         for node in self.result.nodes:
+            interrupts = self.interrupts.get(node.graph, set())
             if node.provenance.origin == "langgraph" and (
-                ALL in self.interrupts or node.id in self.interrupts
+                ALL in interrupts or node.id in interrupts
             ):
                 node.is_interrupt_point = True
         apply_tool_approvals(self.result, "langgraph", self.approvals)
@@ -594,7 +621,7 @@ def _calls_interrupt(calls) -> bool:
 
 
 def _is_compiled_graph(value) -> bool:
-    """A subgraph `builder.compile()`: its nodes are in this file's graph already."""
+    """A subgraph `builder.compile()`, named in the `unresolved_node_action` it is reported as."""
     if value is None or value.type != "call_expression":
         return False
     function = value.child_by_field_name("function")

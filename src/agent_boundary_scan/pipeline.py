@@ -14,10 +14,12 @@ Input handling (v1):
     parse error is raised, since the user chose that file deliberately.
 
 Each file is its own graph, except MCP tools: every tool registered on one traced server object is
-analyzed in that server's graph, whichever file registers it (D17). Imports resolve across the
-scan's files of the same language (a directory scan's tree, or a single file's own directory), so a
-tool defined in another file is analyzed from its real body. Merging agent graphs split across
-files is roadmap Phase 6.
+analyzed in that server's graph, whichever file registers it (D17); and LangGraph builders: each
+`StateGraph` is its own graph, so two graphs built in one file stay apart (D33). Imports resolve
+across the scan's files of the same language (a directory scan's tree, or a single file's own
+directory), so a tool defined in another file is analyzed from its real body. An edge naming a node
+its graph never declares is reported (`undeclared_node`, D32): the graph builder would otherwise
+fill it with an empty node and hide every path through it.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from agent_boundary_scan.config import Config
 from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source, typescript
 from agent_boundary_scan.extraction.project import ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
-from agent_boundary_scan.ir import ExtractionResult, Node, Unresolved
+from agent_boundary_scan.ir import END_ID, START_ID, Edge, ExtractionResult, Node, Unresolved
 from agent_boundary_scan.rules.boundaries import detect_boundaries
 from agent_boundary_scan.rules.engine import Finding, finding_sort_key, run_rules
 from agent_boundary_scan.rules.taint import enumerate_taint_paths
@@ -69,7 +71,7 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         files = _skip_javascript(files, strict, result)
     project = _project_index(p)
     js_project = _js_project(p) if any(kind == "javascript" for _, kind in files) else None
-    extractions: list[ExtractionResult] = []
+    extractions: list[tuple[str, ExtractionResult]] = []
     for file_path, kind in files:
         try:
             if kind == "python":
@@ -85,7 +87,7 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
             continue
         result.files_scanned.append(str(file_path))
         result.unresolved.extend(extraction.unresolved)
-        extractions.append(extraction)
+        extractions.append((str(file_path), extraction))
 
     for unit in _graph_units(extractions, result.unresolved):
         graph = build_graph(unit)
@@ -115,28 +117,76 @@ def _unique(findings: list[Finding]) -> list[Finding]:
     return out
 
 
-def _graph_units(
-    extractions: list[ExtractionResult], unresolved: list[Unresolved]
-) -> list[ExtractionResult]:
-    """What to analyze as one graph each (D17): every file, minus its MCP tools whose server was
-    traced, then one graph per server holding those tools, wherever they were registered.
+_Group = tuple[str, str]  # ("file", path) or ("graph", builder key)
 
-    A tool an edge of its own file refers to stays in that file's graph, so no edge is cut. Tool
-    names are node ids, so a server's tools must be unique: the first registration in file and line
-    order is kept and the others are reported, as a duplicate within one file already is.
+
+def _graph_units(
+    extractions: list[tuple[str, ExtractionResult]], unresolved: list[Unresolved]
+) -> list[ExtractionResult]:
+    """What to analyze as one graph each.
+
+    - Every file, minus its MCP tools whose server was traced and its LangGraph builders' nodes.
+    - One graph per server (D17) holding those tools, wherever they were registered. A tool an edge
+      of its own file refers to stays in that file's graph. Tool names are node ids, so a server's
+      tools must be unique: the first registration in file and line order is kept and the others
+      are reported, as a duplicate within one file already is.
+    - One graph per LangGraph builder (D33), holding the nodes and edges tagged with its key.
+
+    No edge is ever cut: a graph with an edge naming a node that only another graph of the same
+    file declares (a builder passed to a helper that adds its edges, a node routing to its parent
+    graph) is joined with that graph. Then every edge endpoint still undeclared is reported as
+    `undeclared_node` (D32).
     """
-    units: list[ExtractionResult] = []
     servers: dict[str, list[Node]] = defaultdict(list)
-    for extraction in extractions:
+    groups: dict[_Group, tuple[dict[str, Node], list[tuple[str, Edge]]]] = {}
+    declared: dict[str, dict[str, set[_Group]]] = defaultdict(lambda: defaultdict(set))
+    for path, extraction in extractions:
         wired = {e.source for e in extraction.edges} | {e.target for e in extraction.edges}
-        kept = []
         for node in extraction.nodes:
-            if node.server is not None and node.id not in wired:
+            if node.graph is None and node.server is not None and node.id not in wired:
                 servers[node.server].append(node)
-            else:
-                kept.append(node)
-        if kept or extraction.edges:
-            units.append(extraction.model_copy(update={"nodes": kept}))
+                continue
+            key: _Group = ("file", path) if node.graph is None else ("graph", node.graph)
+            groups.setdefault(key, ({}, []))[0].setdefault(node.id, node)
+            declared[path][node.id].add(key)
+        for edge in extraction.edges:
+            key = ("file", path) if edge.graph is None else ("graph", edge.graph)
+            groups.setdefault(key, ({}, []))[1].append((path, edge))
+
+    parent = {key: key for key in groups}
+
+    def find(key: _Group) -> _Group:
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for key, (nodes, edges) in groups.items():
+        for path, edge in edges:
+            for end in (edge.source, edge.target):
+                if end in nodes or end in _CONTROL_IDS:
+                    continue
+                for other in sorted(declared[path].get(end, ())):
+                    a, b = find(key), find(other)
+                    if a != b:
+                        parent[max(a, b)] = min(a, b)
+
+    joined: dict[_Group, tuple[dict[str, Node], list[tuple[str, Edge]]]] = {}
+    for key, (nodes, edges) in groups.items():
+        into_nodes, into_edges = joined.setdefault(find(key), ({}, []))
+        for node_id, node in nodes.items():
+            if node_id in into_nodes:  # two joined builders reuse a name: first one kept
+                unresolved.append(Unresolved(
+                    kind="duplicate_node_name", detail=node_id,
+                    file=node.provenance.file, line=node.provenance.line,
+                ))
+                continue
+            into_nodes[node_id] = node
+        into_edges.extend(edges)
+    units = [
+        (ExtractionResult(nodes=list(nodes.values()), edges=[e for _, e in edges]), edges)
+        for nodes, edges in joined.values()
+    ]
     for key in sorted(servers):
         tools: dict[str, Node] = {}
         for node in sorted(servers[key], key=lambda n: (n.provenance.file, n.provenance.line or 0)):
@@ -149,8 +199,34 @@ def _graph_units(
                 ))
                 continue
             tools[node.id] = node
-        units.append(ExtractionResult(nodes=list(tools.values())))
-    return units
+        units.append((ExtractionResult(nodes=list(tools.values())), []))
+    unresolved.extend(_undeclared(units))
+    return [unit for unit, _ in units]
+
+
+_CONTROL_IDS = frozenset({START_ID, END_ID})
+
+
+def _undeclared(
+    units: list[tuple[ExtractionResult, list[tuple[str, Edge]]]],
+) -> list[Unresolved]:
+    """D32: an edge naming a node its graph never declares (an agent defined in another file, a
+    construct the parser does not recognize). One entry per file and missing node."""
+    gaps: dict[tuple[str, str], Unresolved] = {}
+    for unit, edges in units:
+        declared = {n.id: n for n in unit.nodes}
+        for path, edge in edges:
+            for end, other in ((edge.source, edge.target), (edge.target, edge.source)):
+                if end in declared or end in _CONTROL_IDS or (path, end) in gaps:
+                    continue
+                near = declared.get(other)
+                gaps[(path, end)] = Unresolved(
+                    kind="undeclared_node",
+                    detail=f"{end} (named by an edge {edge.source} -> {edge.target})",
+                    file=near.provenance.file if near and near.provenance.file else path,
+                    line=near.provenance.line if near else None,
+                )
+    return sorted(gaps.values(), key=lambda u: (u.file or "", u.line or 0, u.detail))
 
 
 def _skip_javascript(

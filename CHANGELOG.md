@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased (roadmap Phase 6)
+
+### Changed: one graph per LangGraph builder (Phase 6a; D33)
+- Each `StateGraph(...)` (Python) / `new StateGraph(...)` (JS) is its own graph, keyed by the file
+  and line where it is created. Two builders in one file no longer share `__start__` / `__end__`,
+  so lethal-trifecta can no longer combine legs from unrelated graphs (a false positive in 1.5.0).
+  Interrupts and approvals apply only in their own builder.
+- A file's graphs are joined whenever an edge names a node declared only in another of them (for
+  example, edges added in a helper that takes the builder as a parameter), so no path is cut.
+- Most `duplicate_node_name` gaps disappear (360 fewer across the benchmark corpus with tests).
+
+### Added: gaps instead of silent empty nodes (Phase 6a; D32)
+- `undeclared_node`: an edge to a name no graph declares (it used to become an empty node that
+  hid every path through it).
+- `unresolved_node_action`: a LangGraph node whose action has no readable body (Python as well as
+  JS), labelled `compiled subgraph` for a `builder.compile()`. Subgraphs are inlined in Phase 6b.
+- Python node actions now read: `ToolNode` held in a variable, `partial(fn, ...)`,
+  `RunnableCallable(fn)`, `RunnableLambda(fn)`, lambdas.
+- Python OpenAI Agents: `SandboxAgent` and `RealtimeAgent` are agents and `realtime_handoff` a
+  handoff; SandboxAgent `capabilities` become `sandboxShell` / `sandboxFilesystem` tools, as in
+  the JS parser (the SDK's default set when absent).
+- Fixtures: `vulnerable/langgraph_hidden_actions.py`, `safe/langgraph_two_graphs.py`.
+- Benchmark: five application repos pinned (open_deep_research, executive-ai-assistant,
+  openai-cs-agents-demo, gpt-researcher, social-media-agent).
+
 ## 1.5.0 (roadmap Phase 5)
 
 ### Added: SDK tool runners (Phase 5a; D28, D29)
