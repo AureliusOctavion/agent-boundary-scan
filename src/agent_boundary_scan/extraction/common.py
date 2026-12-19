@@ -2,9 +2,15 @@
 
 These are framework-agnostic building blocks used by every `.py` parser (langgraph, openai_agents,
 crewai, fastmcp): resolving names, scanning a function body interprocedurally, adding IR nodes,
-linking a tool list to DELEGATION edges, and following Command/Send control-flow handoffs. Keeping
-them here means no parser imports internals from another parser — `langgraph` is a parser, not the
-shared helper library it had grown into.
+linking a tool list to DELEGATION edges, and following Command/Send control-flow handoffs. The
+agent parsers also share agent-variable discovery (`_find_agent_bindings`, which fills
+`ExtractionResult.agents`) and the D35 test of whether an agent position names an import
+(`_agent_target`: recorded as an AgentRef, resolved across files by the pipeline, never here;
+a star import counts, see `_imported_name`). One exception to "never cross-file here": a tool
+wrapper bound in another scanned file (`diag = FunctionTool(fn)`) is followed to that file by
+`_link_imported_wrappers`, as the tool resolver already follows an imported function. Keeping
+them here means no parser imports internals from another parser — `langgraph` is a parser, not
+the shared helper library it had grown into.
 
 Names keep the leading underscore: they are package-internal to `extraction`, imported by the
 sibling parser modules but not part of the public API.
@@ -13,6 +19,7 @@ sibling parser modules but not part of the public API.
 from __future__ import annotations
 
 import ast
+import builtins
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +27,7 @@ from pathlib import Path
 from agent_boundary_scan.ir import (
     END_ID,
     START_ID,
+    AgentRef,
     CallEvidence,
     Edge,
     EdgeKind,
@@ -354,14 +362,6 @@ def _str_kwarg(call: ast.Call, key: str) -> str | None:
     return _const_str(value) if value is not None else None
 
 
-def _find_agent_vars(tree: ast.AST) -> dict[str, ast.Call]:
-    """Names bound to an `Agent(...)` call, e.g. the `a` in `a = Agent(...)`.
-
-    Shared by the parsers that key on the (ambiguous, hence import-gated) `Agent` constructor name.
-    """
-    return _find_constructor_vars(tree, {"Agent"})
-
-
 def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
     """Variables bound to a call of one of the constructor `names`: `x = Name(...)` -> {x: call}.
 
@@ -383,6 +383,208 @@ def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
                 if isinstance(target, ast.Name):
                     out.setdefault(target.id, value)
     return out
+
+
+# --------------------------------------------------------------------------- agent variables (D35)
+
+
+def _binding(node: ast.AST) -> tuple[list[ast.expr], ast.expr | None]:
+    """(targets, value) of `x = v` / `x: T = v`; ([], None) for any other node."""
+    if isinstance(node, ast.Assign):
+        return node.targets, node.value
+    if isinstance(node, ast.AnnAssign) and node.value is not None:
+        return [node.target], node.value
+    return [], None
+
+
+def _is_constructor_call(value: ast.expr | None, names) -> bool:
+    if not isinstance(value, ast.Call):
+        return False
+    func = value.func.value if isinstance(value.func, ast.Subscript) else value.func
+    return _last_name(func) in names
+
+
+@dataclass
+class AgentVars:
+    """Every variable bound to an agent constructor call in a module.
+
+    `first` maps each variable to its first binding, in `ast.walk` order as
+    `_find_constructor_vars` gives it: that binding's node id is the variable name, and a reference
+    by name (`handoffs=[x]`) targets it. `bindings` lists every binding as (node id, variable,
+    call), so a variable bound again (the same local name in two factory functions, or a
+    reassignment) keeps its later agents as `var@line` nodes instead of dropping them; references
+    by name still reach only the first. `module` maps a variable to the node ids of every
+    module-level agent binding it may hold when another file imports it (D35,
+    `ExtractionResult.agents`), in source order, `if` / `else` and `try` / `except` branches
+    included. One rule, kept simple: every agent binding is listed, unless an unconditional
+    non-agent binding follows them all (`worker = worker.clone()` at module level: the variable
+    maps to nothing, and the pipeline reports it as not an agent it recognizes). A non-agent
+    binding in a branch (`if x: worker = None`) may not run, so it clears nothing; an agent bound
+    twice unconditionally keeps both (an over-approximation toward flagging).
+    """
+
+    first: dict[str, ast.Call]
+    bindings: list[tuple[str, str, ast.Call]]
+    module: dict[str, list[str]]
+
+
+def _module_statements(body: list[ast.stmt], conditional: bool = False):
+    """(statement, conditional) for every module-level statement in source order, including those
+    under `if` / `try` / `with`. A statement under `if` or `try` (any part: it may raise before
+    or be skipped) is conditional; a `with` body runs whenever the statement does."""
+    for stmt in body:
+        yield stmt, conditional
+        if isinstance(stmt, (ast.If, ast.Try, ast.With)):
+            nested = conditional or not isinstance(stmt, ast.With)
+            yield from _module_statements(_nested_body(stmt), nested)
+
+
+def _nested_body(node: ast.stmt) -> list[ast.stmt]:
+    """The statements nested in an `if` / `try` / `with`, in source order."""
+    body = list(getattr(node, "body", []))
+    for handler in getattr(node, "handlers", []):
+        body += list(handler.body)
+    body += list(getattr(node, "orelse", []))
+    body += list(getattr(node, "finalbody", []))
+    return body
+
+
+def _find_agent_bindings(tree: ast.Module, names) -> AgentVars:
+    """Every `x = Name(...)` binding of one of the agent constructor `names` (see AgentVars)."""
+    first: dict[str, ast.Call] = {}
+    bindings: list[tuple[str, str, ast.Call]] = []
+    ids: dict[tuple[int, str], str] = {}
+    for node in ast.walk(tree):
+        targets, value = _binding(node)
+        if not _is_constructor_call(value, names):
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                var = target.id
+                node_id = var if var not in first else f"{var}@{value.lineno}"
+                first.setdefault(var, value)
+                bindings.append((node_id, var, value))
+                ids[(id(value), var)] = node_id
+    module: dict[str, list[str]] = {}
+    for stmt, conditional in _module_statements(tree.body):
+        targets, value = _binding(stmt)
+        for target in targets:
+            if not isinstance(target, ast.Name):
+                continue
+            node_id = ids.get((id(value), target.id))
+            if node_id is not None:
+                module.setdefault(target.id, []).append(node_id)
+            elif not conditional:  # rebound to a non-agent for good: no agent to import
+                module.pop(target.id, None)
+    return AgentVars(first=first, bindings=bindings, module=module)
+
+
+@dataclass(frozen=True)
+class ImportTables:
+    """Local names a module binds by import, read as `project._imports_of` reads them.
+
+    `names`: `from m import x [as y]` -> `y` (else `x`). `modules`: `import a.b [as c]` -> `c`
+    (else `a`). `star`: the module has a module-level `from m import *` (any `m`), so a name it
+    never binds itself may come from there. `local`: every name the module binds anywhere other
+    than by import (assignments, parameters, `def` / `class`, loop and `with` targets), plus the
+    builtins: such a name is never taken to come from a star import.
+    """
+
+    names: frozenset[str]
+    modules: frozenset[str]
+    star: bool = False
+    local: frozenset[str] = frozenset()
+
+
+def _import_tables(tree: ast.Module) -> ImportTables:
+    names: set[str] = set()
+    modules: set[str] = set()
+    local: set[str] = set(dir(builtins))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names |= {a.asname or a.name for a in node.names if a.name != "*"}
+        elif isinstance(node, ast.Import):
+            modules |= {a.asname or a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            local.add(node.id)
+        elif isinstance(node, ast.arg):
+            local.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.ExceptHandler)) and node.name:
+            local.add(node.name)
+    star = any(isinstance(stmt, ast.ImportFrom) and any(a.name == "*" for a in stmt.names)
+               for stmt, _ in _module_statements(tree.body))
+    return ImportTables(names=frozenset(names), modules=frozenset(modules), star=star,
+                        local=frozenset(local))
+
+
+def _strict_dotted(expr: ast.expr) -> str | None:
+    """`a.b.c` made only of names and attributes, else None (`f().c` is not one)."""
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        base = _strict_dotted(expr.value)
+        return f"{base}.{expr.attr}" if base else None
+    return None
+
+
+def _imported_name(expr: ast.expr, imports: ImportTables) -> str | None:
+    """D35: an element naming something imported, as written: `w` for `from m import worker as
+    w`, `mod.worker` for `import m as mod` or `from pkg import mod`. None for anything else.
+
+    The parser only decides that the name comes from an import; whether it is an agent, and
+    which one, is the pipeline's resolution across files. A bare module name (`import m` ->
+    `m`) is not an agent, so it is not one.
+
+    In a module with a module-level `from m import *`, a bare name the module never binds itself
+    (see `ImportTables.local`) and does not import explicitly is taken to come from the star
+    import: the pipeline resolves it, or reports why it cannot. A dotted name is not followed
+    through a star import."""
+    if isinstance(expr, ast.Name):
+        if expr.id in imports.names:
+            return expr.id
+        return expr.id if imports.star and expr.id not in imports.local else None
+    dotted = _strict_dotted(expr) if isinstance(expr, ast.Attribute) else None
+    if dotted is None:
+        return None
+    root = dotted.split(".")[0]
+    return dotted if root in imports.names or root in imports.modules else None
+
+
+def _is_import_name(node_id: str, imports: ImportTables) -> bool:
+    """Could `node_id` be the name of an imported agent (an AgentRef this file may record)? A
+    node this file creates under a free-chosen id (`.as_tool(tool_name="worker")`) must not share
+    an id with a ref's edge endpoint (D35), so such an id is suffixed when this holds."""
+    root = node_id.split(".")[0]
+    if "." in node_id:
+        return root in imports.names or root in imports.modules
+    return root in imports.names or (imports.star and root not in imports.local)
+
+
+def _add_agent_ref(result: ExtractionResult, name: str, line: int | None,
+                   weak: bool = False) -> None:
+    """Record an imported agent this file's edges name; one per name (its first reference). A
+    name referenced both weakly and not is a strong ref (see AgentRef.weak)."""
+    for ref in result.agent_refs:
+        if ref.name == name:
+            ref.weak = ref.weak and weak
+            return
+    result.agent_refs.append(AgentRef(name=name, line=line, weak=weak))
+
+
+def _agent_target(expr: ast.expr | None, agent_vars, imports: ImportTables,
+                  result: ExtractionResult, weak: bool = False) -> str | None:
+    """The node id an agent reference names: a local agent variable, else an imported name
+    (recorded as an AgentRef, D35, `weak` as given; its node comes from the defining file). None
+    for anything else, which the caller reports."""
+    if expr is None:
+        return None
+    if isinstance(expr, ast.Name) and expr.id in agent_vars:
+        return expr.id
+    name = _imported_name(expr, imports)
+    if name is not None:
+        _add_agent_ref(result, name, getattr(expr, "lineno", None), weak)
+    return name
 
 
 def _imports_any(tree: ast.AST, packages) -> bool:
@@ -438,6 +640,103 @@ def _unwrap_tools(
                 element = inner
         unwrapped.append(element)
     return ast.List(elts=unwrapped, ctx=ast.Load()), approved, dynamic
+
+
+def _link_imported_wrappers(
+    owner_id: str,
+    tools: ast.List | None,
+    module: PyModule,
+    wrappers,
+    approval_kw: str | None,
+    result: ExtractionResult,
+    node_ids: set[str],
+    p: Path,
+    line: int,
+) -> tuple[ast.List | None, set[str], set[str]]:
+    """A tool wrapper bound in another scanned file: `diag = FunctionTool(fn, ...)` in tools.py,
+    `from tools import diag` (or `import tools` and `tools.diag`) here, `tools=[diag]`.
+
+    Linked exactly as `_unwrap_tools` links a local one: the import is followed to its binding
+    (`ProjectIndex.resolve_binding`), the wrapped function's body is scanned in the defining file,
+    and `approval_kw` is read on the wrapper call there. Only inside a scan (`module.project`).
+    Returns (the elements left for the ordinary linker, approved tool ids, linked tool ids).
+
+    An imported name bound to a function or class, or leading outside the scan, is left to the
+    ordinary linker (the cross-file tool resolver). One bound by an assignment that is not a
+    wrapper call this parser knows (`diag = make_tool(fn)`), in a file that cannot be parsed, or
+    whose wrapped function cannot be named, is reported as `unresolved_tool` and also left to the
+    ordinary linker, so the tool still exists (classified by its name) and the gap is visible.
+    """
+    project = module.project
+    if tools is None or project is None:
+        return tools, set(), set()
+    sym = module_symbols(module)
+    kept: list[ast.expr] = []
+    approved: set[str] = set()
+    linked: set[str] = set()
+    for element in tools.elts:
+        name = _strict_dotted(element) if isinstance(element, (ast.Name, ast.Attribute)) else None
+        root = name.split(".")[0] if name else None
+        if name is None or dict.get(sym, root) is not None or not (
+                root in sym.imports or ("." in name and root in sym.module_aliases)):
+            kept.append(element)
+            continue
+        found = _wrapper_bindings(project, sym, name)
+        if found is None:
+            kept.append(element)
+            continue
+        path, calls = found
+        inners = [(c, _wrapped_function(c) if _last_name(c.func) in wrappers else None)
+                  for c in calls]
+        if not inners or any(inner is None for _, inner in inners):
+            result.unresolved.append(Unresolved(
+                kind="unresolved_tool",
+                detail=f"{name}: its binding in another file could not be followed to the "
+                       "function it wraps; the tool's body is not analyzed",
+                file=str(p), line=line,
+            ))
+            kept.append(element)
+            continue
+        for call, inner in inners:
+            tool_id = _action_funcname(inner)
+            _link_tools(owner_id, ast.List(elts=[inner], ctx=ast.Load()), project.symbols(path),
+                        result, node_ids, p, line)
+            linked.add(tool_id)
+            if approval_kw and _is_true(_kwarg(call, approval_kw)):
+                approved.add(tool_id)
+    return ast.List(elts=kept, ctx=ast.Load()), approved, linked
+
+
+def _wrapped_function(call: ast.Call) -> ast.expr | None:
+    """The function a `Wrapper(fn, ...)` / `Wrapper(func=fn)` wraps, if it can be named."""
+    inner = (call.args[0] if call.args else None) or _kwarg(call, "func") \
+        or _kwarg(call, "function")
+    return inner if inner is not None and _action_funcname(inner) else None
+
+
+def _wrapper_bindings(project, sym, name: str) -> tuple[Path, list[ast.Call]] | None:
+    """(defining file, the calls its module-level `name = <call>` bindings hold: every such
+    binding, in source order, branches included). The list is empty when a binding is not a
+    call, or the file cannot be parsed. None when the import does not lead to an assignment in
+    the scan (a function, a class, a module outside it): not `_link_imported_wrappers`' case."""
+    binding = project.resolve_binding(sym, name)
+    if binding is None:
+        return None
+    path, var = binding
+    try:
+        tree = project.module(path).tree
+    except (ValueError, OSError):
+        return path, []
+    values = []
+    for stmt, _ in _module_statements(tree.body):
+        targets, value = _binding(stmt)
+        if any(isinstance(t, ast.Name) and t.id == var for t in targets):
+            values.append(value)
+    if not values:
+        return None
+    if not all(isinstance(v, ast.Call) for v in values):
+        return path, []
+    return path, values
 
 
 # --------------------------------------------------------------------------- body scanning

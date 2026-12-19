@@ -42,7 +42,7 @@ once they ship; this file tracks the plan and its status.
 | D31 | D30 refinements (approved 2026-12-17, from the 5b reconnaissance) | (1) A pass-through tool list is reported as `dynamic_tool_list` when the same **file** (not function) dispatches by a computed name: 0 of 38 corpus pass-throughs had a dispatch in the same function, 1 (swarm `core.py`, a real loop) in the same file, no adapter. Any tool list that cannot be read at all (a parameter, `**params`, a computed value) follows this rule. (2) `input()` approval: the reply compared with a string literal or literal collection (directly or via a variable, `.strip()` / `.lower()` allowed), either `if reply != "y": continue/break/return/raise` before the dispatch or the dispatch inside `if reply == "y":`; a tool counts only if every dispatch site is covered. (3) The D3 cap marks every node a raw loop produces, `api:` types included; a finding is capped when no route / connected trio / cycle / tool avoids marked nodes; it applies to all five rules. (4) Python only; TypeScript loops and swarm's `Agent(functions=...)` are future work. |
 | D32 | No silent placeholder nodes (approved 2026-12-17; Phase 6a) | An edge endpoint no extraction declares is reported as `undeclared_node`; a LangGraph node action that cannot be resolved to a body is reported as `unresolved_node_action` (Python as well as TypeScript). Parity fixes in the same step: Python `SandboxAgent`, `ToolNode` held in a variable, `partial(fn, ...)` / `RunnableCallable(fn, ...)` resolve to `fn`. Added at the 6a review (approved 2026-12-17): a Python SandboxAgent's `capabilities` are modeled as in JS (D25). |
 | D33 | One graph per LangGraph builder (approved 2026-12-17; Phase 6a) | Each `StateGraph(...)` builder is its own analysis unit, keyed by where it is created (like D17's server key); START/END no longer join unrelated graphs in one file. Builders join through subgraphs (D34), and (approved 2026-12-17 at the 6a review) a file's graphs also join when an edge names a node declared only in another graph of that file, such as edges added in a helper that takes the builder as a parameter, so no path is cut. |
-| D34 | Subgraphs inlined (approved 2026-12-17; Phase 6b) | A compiled graph given as a node (same file or imported) is inlined under ids `name/inner`: edges into `name` go to its entry nodes, its exit nodes lead to `name`'s successors; the container node is dropped. A node body calling `subgraph.invoke(...)` (or `ainvoke`/`stream`) delegates to it: DELEGATION edges to its entries and DATA_FLOW back, like a tool. |
+| D34 | Subgraphs inlined (approved 2026-12-17; Phase 6b) | A compiled graph given as a node (same file or imported) is inlined under ids `name/inner`: edges into `name` go to its entry nodes, its exit nodes lead to `name`'s successors. Approved at the 6b review (2026-12-18): the container node is kept as a pass-through (so its pauses and `trusted_boundaries` still apply), an inlined builder is not also analyzed on its own unless a copy was cut short or it was joined into another unit, and a builder compiled several times pauses only where every compile pauses. A node body calling `subgraph.invoke(...)` (or `ainvoke`/`stream`) delegates to it: DELEGATION edges to its entries and DATA_FLOW back, like a tool. |
 | D35 | Python follows imported agents (approved 2026-12-17; Phase 6c) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
 | D36 | Node ids on collision (approved 2026-12-17; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
 | D37 | Agent to in-repo MCP server (2026-12-17: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
@@ -371,7 +371,7 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   - openai-cs-agents-demo scans clean with no gaps. That is correct: its graph resolves fully
     (6 agents, 10 tools imported from `tools.py`), and the tools only change in-memory demo data.
 
-#### Phase 6b — D34, D36  *(implemented 2026-12-18; awaiting review)*
+#### Phase 6b — D34, D36  *(done 2026-12-18, commit a8d70a7; reviewed: the four departures below approved, the invoke round trip kept as option 3 for 1.6.0)*
 Built by an orchestrated set of agents: core (pipeline and Python), TypeScript, and an acceptance
 suite written from the spec alone (`tests/test_subgraphs.py`), then an adversarial reviewer and a
 corpus and gates run, then a fix round.
@@ -423,7 +423,8 @@ corpus and gates run, then a fix round.
     to run twice (4 findings in social-media-agent).
     - Option 1: forbid exit -> node -> entry hops in taint search.
     - Option 2: split the invoking node into a caller side and a result side.
-    - Option 3: accept it and document it (today).
+    - Option 3: accept it and document it (today). **Chosen at the review for 1.6.0**; option 2
+      later if it proves noisy.
   - **TS generic node actions:** an action like `humanNode<State, Update>` is not read, so an
     `interrupt()` inside it is missed. This causes false positives in social-media-agent; a
     pre-existing parser gap.
@@ -435,3 +436,81 @@ corpus and gates run, then a fix round.
   - **Not seen:** `GRAPHS["ops"].invoke(...)`.
   - **Shared tools:** reported twice by tool-injection when shared by a subgraph and another graph.
   - **D36 nits:** suffix order on nested collisions.
+
+#### Phase 6c — D35  *(implemented 2026-12-18; awaiting review)*
+Built by orchestrated agents, in the same pattern as 6b: core (pipeline and `project.py`), parsers
+(the five Python agent frameworks), and an acceptance suite written from the spec alone
+(`tests/test_imported_agents.py`). Then an adversarial reviewer and a corpus and gates run, then a
+fix round.
+- **Baseline it fixed** (a sample app with one imported agent per framework): OpenAI Agents and ADK
+  showed a gap but lost the path; CrewAI, AutoGen and Pydantic AI were **silent**. All five now
+  report the CRITICAL cross-file path.
+- **Departures from the D35 text, for review:**
+  - **Pydantic AI included:** a tool body running `x.run` / `run_sync` / `run_stream` on an
+    imported agent. D35 did not list it; without it the path was silently cut. Such a receiver is
+    a weak reference: a failure is reported only when the name resolves into the scanned code
+    (`conn.run(sql)` from a library stays quiet).
+  - **CrewAI over-approximation:** an imported crew member's `allow_delegation` is in another
+    file, so it is assumed to delegate to its new coworkers (false positives possible).
+  - **The defining file is still analyzed on its own** (unlike an inlined subgraph): an agent
+    module can be an entry point.
+  - **Shared tools:** a tool both files reach is one node, approved only if both sides approve it
+    (D19, AND).
+  - **Rebound agent variables keep every binding** (`var@line`), closing a silent drop. Default
+    scans are unchanged by it; scans with tests gain findings, 6 of them false positives (below).
+  - **Single-file scans no longer read test code** for an imported agent or subgraph unless
+    `--include-tests`, so they agree with directory scans.
+  - **New gap kinds:** `unresolved_tool`, `dynamic_crew_agent(s)`, `dynamic_participant(s)`,
+    `dynamic_graph_edge`.
+- **Bugs fixed along the way:**
+  - an OpenAI Agents tool imported from another file lost `needs_approval` and its tool
+    guardrails (false positive);
+  - ADK / AutoGen / Pydantic AI tool wrappers (`FunctionTool(fn, ...)`, `Tool(fn, ...)`) imported
+    from another file had no body (silent);
+  - a local Pydantic AI `t = Tool(fn, ...)` was not unwrapped;
+  - CrewAI and AutoGen silently dropped members they could not follow.
+- **Corpus, 27 repos, 6b -> 6c:**
+  - **Default scan:** findings 194 -> 197, gaps 394 -> 432. **With tests:** 245 -> 261 and
+    1123 -> 1789.
+  - **No finding disappeared.**
+  - adk-samples: all 17 `cross_file_agent` resolve; 1 new real path (on-brand-genmedia).
+  - autogen-studio gallery: 2 new real findings, from imported `FunctionTool` bodies now read.
+  - New gaps: silent drops made visible (CrewAI `@CrewBase`, AutoGen agent classes not modeled),
+    and, in test code, `var@line` agents.
+- **Gates:**
+  - **Tests and lint:** 1339 tests pass and ruff is clean.
+  - **Golden snapshot:** the only change is the 13 new fixture files.
+  - **Mutation testing:** 74 of 93 mutants killed in the first round. Six survivors were real
+    missing tests, and those tests are added. The fix round's 12 targeted mutants were all
+    killed. 13 survivors are equivalent or defensive.
+  - **Determinism:** identical under three hash seeds on four repos.
+  - **Scan time:** at most 1.09x of 6b, and the slowest repo is 1.42x of 1.5.0 (gate 1.5x).
+  - **Python 3.11:** passes with and without `[ts]` (first round; the fix round touched no
+    version-specific code).
+  - **InjecAgent:** not re-run, because it needs network.
+- **Reviewer findings fixed:**
+  - a LangGraph node, or an `as_tool`, named like an imported agent was rewired to the agent or
+    lost its edges (a silent miss and a regression; a false positive for an approved `as_tool`);
+  - an agent bound in `if` / `else` branches was pulled from one branch only (silent);
+  - `from m import *` was not followed;
+  - Pydantic AI `.run()` on library objects added gaps;
+  - single-file scans pulled from test code.
+- **Open items, logged here:**
+  - **cyclic-delegation skips agents that have tools** (its ReAct-loop exclusion): a handoff loop
+    between agents that each have tools is never reported. This is a rule question, so it is not
+    changed.
+  - **Test-code false positives:** two different local tools with one name in separate test
+    functions merge into one node (pre-existing; now visible through `var@line` agents).
+  - **CrewAI:** a pulled member's coworkers from another crew in its own file come along (false
+    positive). `manager_agent` is not modeled.
+  - **Not followed:**
+    - agents built in factories or class bodies, cloned, or rebound from the import
+      (`worker = Agent(handoffs=[worker])`, a silent self-loop, pre-existing);
+    - Pydantic AI delegation inside a helper the tool calls;
+    - `import pkg.mod; pkg.mod.worker.run_sync()`.
+  - **OpenAI Agents:** a `function_tool as ft` alias is not recognized, so its approval is ignored
+    (false positive, pre-existing). A local tool's location is its `Agent(...)` line, not its def.
+  - **Dense graphs:** 60 files all referencing each other take about 4 s, against 0.3 s. Analyzing
+    identical units once would help but changes which example path is reported.
+  - **AutoGen:** `MultimodalWebSurfer` and other agent classes are not modeled (now visible as
+    gaps).

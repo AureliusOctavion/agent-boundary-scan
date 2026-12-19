@@ -283,8 +283,13 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   LangGraph `interrupt_before`. An approval that people click through protects nothing.
 - **Code executors are CODE_EXEC even when sandboxed** (Docker, containers, ADK's hosted executor):
   the finding names the executor so you can judge the sandbox.
-- **Agents imported from another file** (ADK's usual `sub_agents/` layout) are listed as
-  `cross_file_agent`; graphs split across files are not joined yet. MCP toolsets/workbenches are
+- **Agents imported from another file are followed** (Python: OpenAI Agents handoffs and
+  `as_tool`, ADK `sub_agents` and `AgentTool`, AutoGen teams, CrewAI crews, Pydantic AI tools
+  running another agent): the agent and its tools join the importing file's graph, and a path
+  through them names them by their own ids (`name@file` on a clash). One that can't be followed
+  (outside the scan, built by a factory or `.clone()`, deeper than 5 imports) is listed as
+  `cross_file_agent`. An imported CrewAI crew member is assumed to delegate to its new coworkers,
+  because its `allow_delegation` setting is in the other file. MCP toolsets/workbenches are
   listed as `external_toolset`. AG2 (the AutoGen fork's new 1.x API) is not supported.
 - **Heuristic classification** (LOW-confidence, keyword-based) both under- and over-classifies;
   confidence is always reported so you can weigh it.
@@ -390,7 +395,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 1182 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 1339 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

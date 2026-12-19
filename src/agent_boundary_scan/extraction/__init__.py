@@ -6,6 +6,11 @@ LangGraph (langgraph.py), OpenAI Agents SDK (openai_agents.py), CrewAI (crewai.p
 tool runners (sdk_runners.py) and hand-rolled loops around raw OpenAI / Anthropic calls
 (raw_loops.py) Python source. Shared AST helpers live in common.py; cross-file
 import resolution in project.py. AG2 and other frameworks are future work (DESIGN.md §10).
+
+Each agent parser also reports the imported agents its edges name (`agent_refs`) and which agent
+nodes each module-level variable may hold (`agents`); `_merge` combines both (D35), and renames a
+node one parser declares outside any LangGraph graph under a name another parser records as a ref
+(`_rename_ref_collisions`), so a ref's edge endpoint is never a node of the file.
 """
 
 from __future__ import annotations
@@ -106,7 +111,9 @@ def parse_python_source(path, project=None) -> ExtractionResult:
 def _merge(*results: ExtractionResult) -> ExtractionResult:
     merged = ExtractionResult()
     seen: set[tuple[str | None, str]] = set()  # ids are unique per graph (D33), not per file
+    ref_names = {ref.name for result in results for ref in result.agent_refs}
     for result in results:
+        _rename_ref_collisions(result, ref_names)
         for node in result.nodes:
             if (node.graph, node.id) not in seen:
                 seen.add((node.graph, node.id))
@@ -114,4 +121,44 @@ def _merge(*results: ExtractionResult) -> ExtractionResult:
         merged.edges.extend(result.edges)
         # Two parsers can report the same construct (e.g. both scan one tool body); keep one.
         merged.unresolved.extend(u for u in result.unresolved if u not in merged.unresolved)
+        # D35: one ref per imported name (the first parser's, in registry order); a variable's
+        # agents are the union of every parser's, order-stable.
+        kept = {ref.name: ref for ref in merged.agent_refs}
+        for ref in result.agent_refs:
+            if ref.name not in kept:
+                kept[ref.name] = ref
+                merged.agent_refs.append(ref)
+            else:  # a name some parser refers to strongly is a strong ref (AgentRef.weak)
+                kept[ref.name].weak = kept[ref.name].weak and ref.weak
+        for var, node_ids in result.agents.items():
+            listed = merged.agents.setdefault(var, [])
+            listed.extend(i for i in node_ids if i not in listed)
     return merged
+
+
+def _rename_ref_collisions(result: ExtractionResult, ref_names: set[str]) -> None:
+    """D35: a ref's edge endpoint never shares an id with a node of the same file outside any
+    LangGraph graph. A node one parser declares (graph None) under the name another parser records
+    as an imported agent is renamed `id@line`, with that parser's edges to it; the pipeline then
+    reads every graph-None endpoint named like a ref as the ref.
+
+    Only another parser's refs are handled here: within one parser, an edge to a name that is both
+    could not be told apart afterwards, so each parser keeps its own node ids off its refs'
+    names when it creates them (`_is_import_name`)."""
+    own = {ref.name for ref in result.agent_refs}
+    renames = {
+        node.id: f"{node.id}@{node.provenance.line}"
+        for node in result.nodes
+        if node.graph is None and node.id in ref_names and node.id not in own
+    }
+    if not renames:
+        return
+    for node in result.nodes:
+        if node.graph is None and node.id in renames:
+            node.id = renames[node.id]
+    for edge in result.edges:
+        if edge.graph is None:
+            edge.source = renames.get(edge.source, edge.source)
+            edge.target = renames.get(edge.target, edge.target)
+    for var, node_ids in result.agents.items():
+        result.agents[var] = [renames.get(i, i) for i in node_ids]

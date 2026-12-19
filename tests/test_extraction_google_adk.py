@@ -138,10 +138,17 @@ root_agent = LlmAgent(name="root", model="m", sub_agents=[planner])
     assert not [f for f in scan_path(p).findings if f.rule_id == "cyclic-delegation"]
 
 
-def test_sub_agent_imported_from_another_file_is_reported_as_cross_file(tmp_path):
+def test_sub_agent_imported_from_another_file_is_an_agent_ref(tmp_path):
+    # D35: no longer a `cross_file_agent` gap at extraction; the pipeline resolves the ref and
+    # reports `cross_file_agent` only when that fails.
     result = parse_python_source(_write(tmp_path, '''
 from .sub_agents.research import research_agent
 root_agent = Agent(name="root", model="m", sub_agents=[research_agent],
                    tools=[AgentTool(agent=research_agent)])
 '''))
-    assert sorted(u.kind for u in result.unresolved) == ["cross_file_agent", "cross_file_agent"]
+    assert result.unresolved == []
+    assert [r.name for r in result.agent_refs] == ["research_agent"]
+    assert {(e.source, e.target, e.kind.value) for e in result.edges} == {
+        ("root_agent", "research_agent", "DELEGATION"),
+        ("root_agent", "research_agent", "CALL"),
+    }

@@ -58,6 +58,13 @@ VULNERABLE = {
     "langgraph_subgraph_imported": "confused-deputy",
     "langgraph_subgraph_invoke.py": "confused-deputy",
     "langgraph_subgraph_ts": "confused-deputy",
+    # Imported agents (Phase 6c, D35): a fetched ticket reaches a shell tool of an agent defined in
+    # another file, through a handoff, a sub-agent, a crew coworker, a team, or an agent run.
+    "imported_agents_openai": "confused-deputy",
+    "imported_agents_adk": "confused-deputy",
+    "imported_agents_crewai": "confused-deputy",
+    "imported_agents_autogen": "confused-deputy",
+    "imported_agents_pydantic_ai": "confused-deputy",
 }
 
 SAFE = [
@@ -79,6 +86,7 @@ SAFE = [
     "raw_loop_input_approval.py",  # input() confirmation before every dispatch (D30)
     "langgraph_two_graphs.py",  # two unrelated graphs in one file: no lethal trifecta (D33)
     "langgraph_subgraph_approved.py",  # interrupt_before on the subgraph's own builder (D34)
+    "imported_agents_shared_tool",  # both agents use one approval-gated tools.py tool (D35, D19)
 ]
 
 

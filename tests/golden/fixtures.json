@@ -54,6 +54,24 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/imported_agents_shared_tool/ops_agents.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "safe/imported_agents_shared_tool/support_desk.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "safe/imported_agents_shared_tool/tools.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/interrupt_before_langgraph.py": {
     "findings": [],
     "notes": [],
@@ -1115,6 +1133,597 @@
         ],
         "suppressed_by": [],
         "title": "Only control on an untrusted->privileged path is a bypassable guard"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_adk/coordinator.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_adk/ops_agents.py",
+        "line": 13,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'run_diagnostic' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> coordinator -> ops -> run_diagnostic.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "root_agent",
+          "ops_agent",
+          "run_diagnostic"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_diagnostic': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_adk/ops_agents.py",
+        "line": 13,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/imported_agents_adk/coordinator.py",
+        "line": 18,
+        "message": "Tool 'fetch_ticket' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_ticket"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_ticket",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_adk/ops_agents.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_adk/ops_agents.py",
+        "line": 13,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_autogen/ops_agents.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_autogen/ops_agents.py",
+        "line": 14,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_autogen/support_team.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_autogen/ops_agents.py",
+        "line": 14,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'run_diagnostic' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> triage -> ops -> run_diagnostic.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "triage",
+          "ops_agent",
+          "run_diagnostic"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_diagnostic': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_autogen/ops_agents.py",
+        "line": 14,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/imported_agents_autogen/support_team.py",
+        "line": 24,
+        "message": "Tool 'fetch_ticket' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_ticket"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_ticket",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_crewai/ops_agents.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_crewai/ops_agents.py",
+        "line": 15,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_crewai/support_crew.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_crewai/ops_agents.py",
+        "line": 15,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'run_diagnostic' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> Support lead -> Ops engineer -> run_diagnostic.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "lead",
+          "ops_engineer",
+          "run_diagnostic"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_diagnostic': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_crewai/ops_agents.py",
+        "line": 15,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/imported_agents_crewai/support_crew.py",
+        "line": 21,
+        "message": "Tool 'fetch_ticket' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_ticket"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_ticket",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_openai/ops_agents.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_openai/ops_agents.py",
+        "line": 14,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_openai/support_desk.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_openai/ops_agents.py",
+        "line": 14,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'run_diagnostic' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> Triage -> Ops -> run_diagnostic.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "triage",
+          "ops_agent",
+          "run_diagnostic"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_diagnostic': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_openai/ops_agents.py",
+        "line": 14,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/imported_agents_openai/support_desk.py",
+        "line": 20,
+        "message": "Tool 'fetch_ticket' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_ticket"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_ticket",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_pydantic_ai/assistant.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_pydantic_ai/ops_agents.py",
+        "line": 11,
+        "message": "Untrusted data (from: fetch_ticket) can reach privileged sink 'run_diagnostic' (CODE_EXEC) with no trust boundary in between. Example path: fetch_ticket -> support -> escalate_to_ops -> ops_agent -> run_diagnostic.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_ticket",
+          "support",
+          "escalate_to_ops",
+          "ops_agent",
+          "run_diagnostic"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_diagnostic': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": "fetch_ticket",
+        "sources": [
+          "fetch_ticket"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_pydantic_ai/ops_agents.py",
+        "line": 11,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_ticket: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/imported_agents_pydantic_ai/assistant.py",
+        "line": 16,
+        "message": "Tool 'fetch_ticket' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_ticket"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_ticket",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/imported_agents_pydantic_ai/ops_agents.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/imported_agents_pydantic_ai/ops_agents.py",
+        "line": 11,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
     "notes": [],

@@ -514,6 +514,65 @@ internal id (JSON/SARIF keep the stable id).
     defining it shares the defining file's pause marks.
   - **Shared tools:** a tool shared by a subgraph and another graph of one file is reported twice
     by tool-injection.
+- **Imported agents (roadmap Phase 6c, D35).** Python agents referenced from another scanned file
+  are pulled into the referencing file's graph, as the TypeScript parsers already did. Positions:
+  - OpenAI Agents `handoffs` (also `handoff(x)`, and `x.handoffs = / .append / .extend /
+    .insert`) and `x.as_tool(...)`;
+  - Google ADK `sub_agents` and `AgentTool(x)`;
+  - AutoGen team participants and `DiGraphBuilder().add_edge`;
+  - CrewAI `Crew(agents=...)`;
+  - Pydantic AI: a tool body calling `x.run` / `run_sync` / `run_stream` on an imported agent.
+
+  How it works:
+  - **References:** each parser records an imported name in those positions
+    (`ExtractionResult.agent_refs`: `from m import x [as y]`, `m.x` through an imported module, or
+    a name a `from m import *` may supply) and which module-level variables made which agents
+    (`agents`: every binding, so an agent bound in `if` / `else` branches is pulled from each).
+  - **Resolution:** the pipeline resolves the name through the imports
+    (`ProjectIndex.resolve_binding`: re-exports, `__init__`, star imports, up to 5 hops,
+    cycle-guarded).
+  - **Content:** it copies in the agent and everything the defining file wires to it (tools,
+    handoffs, sub-agents, team members, every edge kind), keeping the defining file's ids, then
+    follows that file's own references breadth first, up to 5 pulls deep. An agent already pulled
+    into the graph is wired, not copied again, so a cross-file cycle reaches cyclic-delegation.
+  - **Shared and colliding nodes:** a node that is the same definition as one already in the graph
+    (same id, file and line, e.g. a tool both files import) is one node: its approvals and
+    guardrails hold only if both sides have them (D19), and `wiring_inferred` is kept (D3). A
+    different node with the same id gets `@<file relative to the scan root>` (D36).
+  - **Only the reference is rewired:** an edge of a LangGraph builder, or one ending at a node the
+    file itself declares, is never taken for the imported name.
+  - **Reach:** a single-file scan reads a file it did not scan for the agent only, within its
+    directory tree (D2), and never test code unless `--include-tests` (subgraphs too).
+  - **The defining file:** it is still analyzed on its own, since an agent module can be an entry
+    point. Identical findings from both are merged.
+  - **Failures:** exactly one `cross_file_agent` per failed reference, at the reference, with no
+    `undeclared_node` beside it:
+    - a module outside the scanned code;
+    - a binding that is not an agent the scanner recognizes (a factory call, `.clone()`);
+    - a file not analyzed (test code, a parse error);
+    - nesting deeper than 5;
+    - or an `ambiguous_import` / `unresolved_import`.
+
+    A Pydantic AI `x.run(...)` receiver may well not be an agent (`conn.run(sql)`), so its failure
+    is reported only when the name resolves into the scanned code.
+  - **Imported tool wrappers:** `diag = FunctionTool(fn, ...)` / `Tool(fn, ...)` defined in another
+    file is now read from its body there, approval included. One that cannot be followed is
+    `unresolved_tool`.
+  - **Imported tool marks:** an OpenAI Agents tool imported from another file keeps its
+    `needs_approval` and tool guardrails, which are read from the defining file.
+
+  CrewAI and AutoGen members, and other elements the parsers used to drop silently, are now
+  reported (`dynamic_crew_agent(s)`, `dynamic_participant(s)`, `dynamic_graph_edge`). A variable
+  bound to several agents in one file keeps each binding as `var@line`. Known limitations:
+  - **CrewAI over-approximation (false positives):**
+    - an imported crew member's `allow_delegation` is in another file, so it is assumed to
+      delegate to its new coworkers;
+    - its own file's other crews' members come along with it.
+  - **Not followed:** agents built in factories or class bodies (`@CrewBase`), cloned
+    (`x.clone(...)`), or rebound locally from the import (`worker = Agent(handoffs=[worker])`);
+    CrewAI `manager_agent`; Pydantic AI delegation inside a helper the tool calls.
+  - **Dense graphs:** 60 files all referencing each other take about 4 s, against 0.3 s with no
+    pulls (each file's graph holds the whole application).
 - **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
   parser: one graph per builder (D33); conditional edges without a literal path map, computed node names
   and edges are reported, not guessed. Node functions, tools and tool lists returned by a function
@@ -646,7 +705,7 @@ internal id (JSON/SARIF keep the stable id).
   server. Python `.tool` decorators on an untraced receiver are taken as FastMCP tools only when
   the name is assigned a `FastMCP(...)` somewhere in the file or is a parameter annotated
   `FastMCP`. Agent graphs are one per LangGraph builder, else one per file (Phase 6a, D33);
-  agents wired across files are roadmap Phase 6c.
+  agents imported from other files are pulled in (Phase 6c, D35).
 - **Guards (D18).** `.validate()`, a regex check with a rejection, and an `in` check on part of a
   LangGraph state still clear the node as a whole. A host allowlist on a URL is treated as
   checking the URL for every later use, not only for requests.
@@ -783,7 +842,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (1182 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (1339 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with
@@ -804,8 +863,6 @@ Still open:
 
 - AG2 (the AutoGen fork's new 1.x `ag2` API, decision D12); cross-framework delegation tracing.
 - Hand-rolled agent loops in TypeScript (Python ones are read since 5b, the SDKs' tool runners since 5a), loops dispatching in another module, swarm's `Agent(functions=[...])`; LangGraph.js swarm / supervisor packages; MCP servers using the `fastmcp` npm package (`addTool`).
-- Joining an agent's graph with sub-agents imported from other files (`cross_file_agent`, common in
-  ADK projects: 17 in google/adk-samples) — roadmap Phase 6.
 - Calls on receivers other than `self`/`cls` (`obj.foo()`, needs type inference).
 - MCP resources and prompts as untrusted sources.
 - Full argument-level inter-node dataflow (deliberately deferred; see §5a and §7).

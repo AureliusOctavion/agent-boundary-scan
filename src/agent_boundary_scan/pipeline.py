@@ -25,6 +25,16 @@ A compiled LangGraph graph used as a node, or run from a node's body, is inlined
 that uses it (D34): its nodes are copied under ids `<node>/<inner>` (D36: plus `@<file>` relative to
 the scan root on a collision), the node itself staying as a pass-through into the copy, and it is no
 longer analyzed on its own unless nothing else holds it.
+
+An agent imported from another scanned Python file and named by an edge (a handoff, a sub-agent, a
+team member, an agent run from a tool's body) is pulled into the graph that names it (D35): the
+agent, its tools and its own imported agents, up to 5 pulls deep, keeping their ids (D36 suffix on a
+collision). The defining file is still analyzed on its own too, since an agent module can be an
+entry point. A reference that cannot be followed is reported as `cross_file_agent` (a weak one, a
+Pydantic AI `x.run(...)` receiver, only when it leads into the scanned code). Only a file-level
+edge's end that no file-level node of that file declares is the reference: a LangGraph builder's
+node or a local node of the same name is never retargeted. A variable bound to agents in several
+branches is every one of them: the edges naming it are wired to each.
 """
 
 from __future__ import annotations
@@ -38,11 +48,12 @@ from pydantic import BaseModel, Field
 
 from agent_boundary_scan.config import Config
 from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source, typescript
-from agent_boundary_scan.extraction.project import ProjectIndex
+from agent_boundary_scan.extraction.project import _MAX_HOPS, ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
 from agent_boundary_scan.ir import (
     END_ID,
     START_ID,
+    AgentRef,
     Edge,
     EdgeKind,
     ExtractionResult,
@@ -108,7 +119,8 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     scanned = {Path(f).resolve() for f in result.files_scanned}
     on_demand = _OnDemand(p, config, project, js_project, scanned)
     root = p if p.is_dir() else p.parent
-    for unit in _graph_units(extractions, result.unresolved, root=root, fetch=on_demand.extract):
+    for unit in _graph_units(extractions, result.unresolved, root=root, fetch=on_demand.extract,
+                             project=project):
         graph = build_graph(unit)
         boundaries = detect_boundaries(graph, config)
         taint = enumerate_taint_paths(graph, boundaries)
@@ -144,6 +156,7 @@ def _graph_units(
     unresolved: list[Unresolved],
     root: Path | None = None,
     fetch: Callable[[str], ExtractionResult | None] | None = None,
+    project: ProjectIndex | None = None,
 ) -> list[ExtractionResult]:
     """What to analyze as one graph each.
 
@@ -157,13 +170,16 @@ def _graph_units(
     No edge is ever cut: a graph with an edge naming a node that only another graph of the same
     file declares (a builder passed to a helper that adds its edges, a node routing to its parent
     graph) is joined with that graph. Then compiled subgraphs are inlined into the graphs that use
-    them (D34, `_inline_subgraphs`), and every edge endpoint still undeclared is reported as
-    `undeclared_node` (D32). `root` is the scan root, for the D36 id suffix and for keys in gap
-    details; `fetch` extracts a file the scan did not, for a subgraph only (see `_OnDemand`).
+    them (D34, `_inline_subgraphs`), agents imported from other files are pulled into the graphs
+    whose edges name them (D35, `_ImportedAgents`, resolved through `project`), and every edge
+    endpoint still undeclared is reported as `undeclared_node` (D32). `root` is the scan root, for
+    the D36 id suffix and for keys in gap details; `fetch` extracts a file the scan did not, for a
+    subgraph's or an imported agent's content only (see `_OnDemand`).
     """
     servers: dict[str, list[Node]] = defaultdict(list)
     groups: dict[_Group, tuple[dict[str, Node], list[tuple[str, Edge]]]] = {}
     declared: dict[str, dict[str, set[_Group]]] = defaultdict(lambda: defaultdict(set))
+    refs = {path: _live_refs(extraction) for path, extraction in extractions}
     for path, extraction in extractions:
         wired = {e.source for e in extraction.edges} | {e.target for e in extraction.edges}
         for node in extraction.nodes:
@@ -190,6 +206,8 @@ def _graph_units(
             for end in (edge.source, edge.target):
                 if end in nodes or end in _CONTROL_IDS:
                     continue
+                if edge.graph is None and end in refs[path]:
+                    continue  # an imported agent (D35), not a builder's node of the same name
                 for other in sorted(declared[path].get(end, ())):
                     a, b = find(key), find(other)
                     if a != b:
@@ -223,6 +241,7 @@ def _graph_units(
                 continue
             tools[node.id] = node
         units.append((ExtractionResult(nodes=list(tools.values())), []))
+    units = _ImportedAgents(extractions, unresolved, root, fetch, project).pull(units)
     unresolved.extend(_undeclared(units))
     return [unit for unit, _ in units]
 
@@ -535,6 +554,299 @@ def _relative(path: str, root: Path | None) -> str:
         return Path(path).as_posix()
 
 
+# --------------------------------------------------------------------------- D35: imported agents
+
+# A node both files define is approved only if every side approves it (D19); its wiring is inferred
+# if either side's is (D3).
+_BOUNDARY_FLAGS = ("is_interrupt_point", "has_sdk_guardrail", "confirmed_by_input",
+                   "has_rejection", "has_allowlist_check")
+
+
+@dataclass
+class _Target:
+    """A resolved agent reference: the defining file, as its extraction is keyed, and its agent."""
+
+    file: str
+    extraction: ExtractionResult
+    agent: str
+
+
+class _ImportedAgents:
+    """D35: a file-level edge naming an `AgentRef` of its file (an agent another file defines,
+    imported; never a name a file-level node of that file declares, `_live_refs`) is retargeted
+    to a copy of that agent (one edge per agent, when the variable is bound to several in
+    branches), pulled into the unit with everything it reaches over its
+    file's own edges of every kind (its tools, handoffs, sub-agents, teams). Pulled nodes keep their
+    ids; one that is the same definition as a node already in the unit (same provenance file and
+    line) is merged into it, a different one becomes `<id>@<file>` (D36), and a second collision is
+    `duplicate_node_name`. The pulled agent's own references are followed breadth first, so each
+    agent is pulled at its shallowest depth, up to `_MAX_HOPS` pulls deep; one already in the unit
+    is wired to, never copied twice (a cross-file cycle stays a cycle).
+
+    A reference that cannot be followed is one `cross_file_agent` gap (or the `ambiguous_import` /
+    `unresolved_import` its import gave), and the edges naming it are dropped: the gap stands in for
+    them, so no `undeclared_node` is reported for it. A weak reference (`AgentRef.weak`) that
+    leads outside the scanned code is silent: its edges are dropped with no gap. Resolutions and
+    contents are cached per scan.
+    """
+
+    def __init__(
+        self,
+        extractions: list[tuple[str, ExtractionResult]],
+        unresolved: list[Unresolved],
+        root: Path | None,
+        fetch: Callable[[str], ExtractionResult | None] | None,
+        project: ProjectIndex | None,
+    ) -> None:
+        self._unresolved = unresolved
+        self._root = root
+        self._fetch = fetch
+        self._project = project
+        self._files: dict[Path, tuple[str, ExtractionResult]] = {}
+        self._refs: dict[str, dict[str, AgentRef]] = {}
+        for path, extraction in extractions:
+            self._add(path, extraction)
+        self._resolved: dict[tuple[str, str], list[_Target]] = {}
+        self._declared: dict[str, dict[str, Node]] = {}
+        self._contents: dict[tuple[str, str], tuple[list[Node], list[Edge]]] = {}
+
+    def _add(self, path: str, extraction: ExtractionResult) -> tuple[str, ExtractionResult]:
+        entry = self._files.setdefault(Path(path).resolve(), (path, extraction))
+        self._refs.setdefault(entry[0], _live_refs(entry[1]))
+        return entry
+
+    def _is_ref(self, path: str, edge: Edge, end: str) -> bool:
+        """C1: only an end of a file-level edge (not a LangGraph builder's) can be a reference,
+        and `_live_refs` already left out every name a file-level node of that file declares."""
+        return edge.graph is None and end in self._refs.get(path, ())
+
+    def pull(self, units: list[_Unit]) -> list[_Unit]:
+        return [self._pull_unit(unit, edges) for unit, edges in units]
+
+    def _pull_unit(self, unit: ExtractionResult, edges: list[tuple[str, Edge]]) -> _Unit:
+        named = sorted({(path, end) for path, e in edges for end in (e.source, e.target)
+                        if self._is_ref(path, e, end)})
+        if not named:
+            return unit, edges
+        nodes = {n.id: n for n in unit.nodes}
+        # (file, ref) -> the ids here of every agent it may be (C2: a variable bound in branches);
+        # empty when none could be pulled.
+        ids: dict[tuple[str, str], list[str]] = {}
+        pulled: dict[tuple[str, str], str | None] = {}  # (defining file, agent) -> its id here
+        added: list[tuple[str, Edge]] = []
+        queue = deque((path, name, 1) for path, name in named)
+        while queue:
+            path, name, depth = queue.popleft()
+            if (path, name) in ids:
+                continue
+            found: list[str] = []
+            for target in self._resolve(path, name):
+                agent_key = (target.file, target.agent)
+                if agent_key in pulled:
+                    here = pulled[agent_key]
+                elif depth > _MAX_HOPS:
+                    self._fail(path, name, f"imported agents nested deeper than {_MAX_HOPS}")
+                    continue
+                else:
+                    mapping, copied = self._copy(target, nodes)
+                    here = pulled[agent_key] = mapping.get(target.agent)
+                    for e in copied:  # file-level edges, as `_content` takes them
+                        for end in (e.source, e.target):
+                            if self._is_ref(target.file, e, end):
+                                queue.append((target.file, end, depth + 1))
+                        added.append((target.file, e))
+                if here is not None and here not in found:
+                    found.append(here)
+            ids[(path, name)] = found
+
+        def ends(path: str, e: Edge, node_id: str) -> list[str]:
+            return ids[(path, node_id)] if self._is_ref(path, e, node_id) else [node_id]
+
+        final: list[tuple[str, Edge]] = []
+        present: set[tuple[str, str, EdgeKind, str | None]] = set()
+        for index, (path, e) in enumerate([*edges, *added]):
+            # One edge per agent each end may be; none for a reference that failed (its gap
+            # stands in for the edge).
+            for source in ends(path, e, e.source):
+                for target_id in ends(path, e, e.target):
+                    key = (source, target_id, e.kind, e.graph)
+                    if index >= len(edges) and key in present:
+                        continue  # a pulled edge the unit already has (pulled back into its file)
+                    present.add(key)
+                    if (source, target_id) != (e.source, e.target):
+                        final.append((path, Edge(source=source, target=target_id, kind=e.kind,
+                                                 graph=e.graph)))
+                    else:
+                        final.append((path, e))
+        return ExtractionResult(nodes=list(nodes.values()), edges=[e for _, e in final]), final
+
+    def _copy(self, target: _Target, nodes: dict[str, Node]) -> tuple[dict[str, str], list[Edge]]:
+        """Copy the agent's content into `nodes`. Returns (content id -> id in the unit, the
+        content's edges renamed; ends that are references of the defining file keep their name)."""
+        content_nodes, content_edges = self._content(target)
+        suffix = f"@{_relative(target.file, self._root)}"
+        mapping: dict[str, str] = {}
+        for node in content_nodes:
+            for candidate in (node.id, node.id + suffix):
+                existing = nodes.get(candidate)
+                if existing is None:  # a copy: graph building classifies its unit's nodes in place
+                    nodes[candidate] = node.model_copy(deep=True, update={"id": candidate})
+                    mapping[node.id] = candidate
+                    break
+                if _same_definition(existing, node):
+                    nodes[candidate] = _merged(existing, node)
+                    mapping[node.id] = candidate
+                    break
+            else:
+                self._gap(Unresolved(kind="duplicate_node_name", detail=node.id + suffix,
+                                     file=node.provenance.file, line=node.provenance.line))
+        declared = self._declared_in(target.file, target.extraction)
+
+        def lost(node_id: str) -> bool:  # a node lost to a duplicate name: reported above
+            return node_id in declared and node_id not in mapping
+
+        copied = []
+        for e in content_edges:
+            if lost(e.source) or lost(e.target):
+                continue
+            copied.append(Edge(source=mapping.get(e.source, e.source),
+                               target=mapping.get(e.target, e.target), kind=e.kind, graph=e.graph))
+        return mapping, copied
+
+    def _content(self, target: _Target) -> tuple[list[Node], list[Edge]]:
+        """The nodes of the defining file's own graph forward reachable from the agent over that
+        graph's edges of every kind, references included (an imported team member's edges to the
+        others), and the edges leaving them."""
+        key = (target.file, target.agent)
+        if key not in self._contents:
+            declared = self._declared_in(target.file, target.extraction)
+            refs = self._refs[target.file]
+            edges = [e for e in target.extraction.edges if e.graph is None]
+            outgoing: dict[str, list[Edge]] = defaultdict(list)
+            for e in edges:
+                outgoing[e.source].append(e)
+            reached = {target.agent}
+            queue = deque([target.agent])
+            while queue:
+                for e in outgoing[queue.popleft()]:
+                    if e.target not in reached and (e.target in refs or e.target in declared):
+                        reached.add(e.target)
+                        queue.append(e.target)
+            self._contents[key] = (  # a declared node is never a reference (`_live_refs`)
+                [declared[i] for i in sorted(reached) if i in declared],
+                [e for e in edges if e.source in reached],
+            )
+        return self._contents[key]
+
+    def _declared_in(self, file: str, extraction: ExtractionResult) -> dict[str, Node]:
+        """The nodes of a file's own graph (not a LangGraph builder's): where its agents are."""
+        if file not in self._declared:
+            declared: dict[str, Node] = {}
+            for n in extraction.nodes:
+                if n.graph is None:
+                    declared.setdefault(n.id, n)
+            self._declared[file] = declared
+        return self._declared[file]
+
+    def _resolve(self, path: str, name: str) -> list[_Target]:
+        """Every agent the reference `name` of file `path` may be (C2: each module-level binding
+        of the variable that is an agent, in source order), or none (its gap reported once).
+
+        A weak reference (C3, `AgentRef.weak`) that leads outside the scanned code is silent, the
+        edges naming it dropped: the name may well not be an agent at all."""
+        key = (path, name)
+        if key in self._resolved:
+            return self._resolved[key]
+        ref = self._refs.get(path, {}).get(name)
+        weak = ref is not None and ref.weak
+        targets: list[_Target] = []
+        outside = "defined outside the scanned code"
+        reason: str | None = outside
+        binding = None
+        if self._project is not None:
+            # The index records import gaps for the file being extracted; keep this lookup's apart.
+            saved, self._project.gaps = self._project.gaps, []
+            try:
+                binding = self._project.resolve_binding(self._project.symbols(Path(path)), name)
+            finally:
+                gaps, self._project.gaps = self._project.gaps, saved
+            # The name neither bound nor imported by its own module: for a weak reference that
+            # is outside the scanned code too (a local object, `conn.run(sql)`), not a gap.
+            unbound = Unresolved(kind="unresolved_import", detail=name, file=str(Path(path)))
+            for gap in gaps:  # an ambiguous or unresolved import is this reference's gap
+                if weak and gap == unbound:
+                    continue
+                self._gap(gap)
+                reason = None
+        if binding is not None:
+            defining, variable = binding
+            shown = _relative(str(defining), self._root)
+            entry = self._extraction_of(defining)
+            if entry is None:
+                reason = f"{shown} is not analyzed (skipped test code, or not parseable)"
+            else:
+                declared = self._declared_in(*entry)
+                listed = list(dict.fromkeys(entry[1].agents.get(variable, [])))
+                targets = [_Target(file=entry[0], extraction=entry[1], agent=agent)
+                           for agent in listed if agent in declared]
+                reason = None
+                if not targets:
+                    reason = f"{shown}:{variable} is not an agent the scanner recognizes"
+                for agent in listed:  # a binding named but never declared, beside real ones
+                    if targets and agent not in declared:
+                        self._fail(path, name, f"{shown}:{variable} ({agent}) is not an agent "
+                                               "the scanner recognizes")
+        if reason is not None and not (weak and reason == outside):
+            self._fail(path, name, reason)
+        self._resolved[key] = targets
+        return targets
+
+    def _extraction_of(self, defining: Path) -> tuple[str, ExtractionResult] | None:
+        """The scan's extraction of a file, else one fetched on demand (never a skipped test file
+        or an unparseable one; its own gaps are not reported)."""
+        entry = self._files.get(defining.resolve())
+        if entry is None and self._fetch is not None:
+            extraction = self._fetch(str(defining))
+            if extraction is not None:
+                entry = self._add(str(defining), extraction)
+        return entry
+
+    def _fail(self, path: str, name: str, reason: str) -> None:
+        ref = self._refs.get(path, {}).get(name)
+        self._gap(Unresolved(kind="cross_file_agent", detail=f"{name}: {reason}", file=path,
+                             line=ref.line if ref else None))
+
+    def _gap(self, gap: Unresolved) -> None:
+        if gap not in self._unresolved:
+            self._unresolved.append(gap)
+
+
+def _live_refs(extraction: ExtractionResult) -> dict[str, AgentRef]:
+    """C1: a file's agent references by name (the first of a name kept), minus every name a
+    file-level node of that file declares: an edge end of that name is that node, never the
+    import (the parser renames a local node it would collide with, P2)."""
+    local = {n.id for n in extraction.nodes if n.graph is None}
+    refs: dict[str, AgentRef] = {}
+    for r in extraction.agent_refs:
+        if r.name not in local:
+            refs.setdefault(r.name, r)
+    return refs
+
+
+def _same_definition(a: Node, b: Node) -> bool:
+    return (a.provenance.file is not None and a.provenance.file == b.provenance.file
+            and a.provenance.line == b.provenance.line)
+
+
+def _merged(existing: Node, pulled: Node) -> Node:
+    update: dict[str, bool] = {f: getattr(existing, f) and getattr(pulled, f)
+                               for f in _BOUNDARY_FLAGS}
+    update["wiring_inferred"] = existing.wiring_inferred or pulled.wiring_inferred
+    if all(getattr(existing, f) == value for f, value in update.items()):
+        return existing
+    return existing.model_copy(deep=True, update=update)
+
+
 def _undeclared(
     units: list[tuple[ExtractionResult, list[tuple[str, Edge]]]],
 ) -> list[Unresolved]:
@@ -558,11 +870,13 @@ def _undeclared(
 
 
 class _OnDemand:
-    """Extracts, for a subgraph's content only (D34), a file the scan did not: within the import
-    reach (D2: the project index, or the JS project) but not among the scanned files, e.g. the
-    file a single-file scan imports its subgraph from. Each file is extracted at most once. A file
-    the scan deliberately skipped (a directory scan's test code) or could not parse is never
-    extracted here, so its subgraph stays a `not found` gap."""
+    """Extracts, for a subgraph's (D34) or an imported agent's (D35) content only, a file the scan
+    did not: within the import reach (D2: the project index, or the JS project) but not among the
+    scanned files, e.g. the file a single-file scan imports its subgraph or agent from. Each file is
+    extracted at most once. A file the scan deliberately skipped (a directory scan's test code) or
+    could not parse is never extracted here, so its subgraph or agent stays a gap. Test code
+    (relative to the scan root) is refused in single-file mode too, unless `--include-tests`, so a
+    single-file scan pulls in exactly what a scan of its directory would (C4)."""
 
     def __init__(self, target: Path, config: Config, project: ProjectIndex,
                  js_project, scanned: set[Path]) -> None:
@@ -591,9 +905,12 @@ class _OnDemand:
 
     def _extract(self, path: Path, resolved: Path) -> ExtractionResult | None:
         kind = _kind_of(path)
-        if self._target.is_dir() and not self._config.include_tests:
+        if not self._config.include_tests:
+            # C4: test code relative to the scan root (a single file's own directory in
+            # single-file mode), as a directory scan of that root would skip it.
+            root = self._target if self._target.is_dir() else self._target.parent
             try:
-                if _is_test_path(resolved.relative_to(self._target.resolve())):
+                if _is_test_path(resolved.relative_to(root.resolve())):
                     return None
             except ValueError:
                 return None

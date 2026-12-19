@@ -212,9 +212,28 @@ class Unresolved(BaseModel):
     line: int | None = None
 
 
+class AgentRef(BaseModel):
+    """D35: a reference to an agent this file does not define, through an import: `name` as
+    written (`worker`, or `mod.worker` for an imported module's attribute). Edges of this file name
+    it by `name`; the pipeline resolves it to the defining file's agent and pulls that agent in."""
+
+    name: str
+    line: int | None = None
+    # A position where the name may well not be an agent (Pydantic AI `x.run(...)` in a tool body:
+    # `conn.run(sql)` is common). Its failure is reported only when the name resolves into the
+    # scanned code; an object from outside it stays silent, like an unresolved helper call.
+    weak: bool = False
+
+
 class ExtractionResult(BaseModel):
     """The complete output of extracting one input file."""
 
     nodes: list[Node] = Field(default_factory=list)
     edges: list[Edge] = Field(default_factory=list)
     unresolved: list[Unresolved] = Field(default_factory=list)
+    # D35: imported agents this file's edges name (see AgentRef).
+    agent_refs: list[AgentRef] = Field(default_factory=list)
+    # D35: module-level variable -> the AGENT node ids its module-level bindings produced (several
+    # when it is bound in branches: `if x: a = Agent(...) else: a = Agent(...)`), so another file
+    # importing the variable can find every agent it may be.
+    agents: dict[str, list[str]] = Field(default_factory=dict)

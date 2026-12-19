@@ -11,6 +11,10 @@ Resolution rules, chosen so the analyzer never guesses:
   - more than one such file is `ambiguous_import`; a name its project module does not define (after
     following up to `_MAX_HOPS` re-exports, with a cycle guard) is `unresolved_import`;
   - a module that is not part of the project (third-party, stdlib) is silent, as before.
+
+`resolve_name` finds the function def a name refers to (a tool body); `resolve_binding` finds the
+module-level binding itself, whatever it is (D35: the variable an imported agent is assigned to),
+following re-exports, `import *` included, under the same rules.
 """
 
 from __future__ import annotations
@@ -24,6 +28,11 @@ from agent_boundary_scan.ir import Unresolved
 
 _MAX_HOPS = 5  # re-export chain length (`__init__` re-exporting a submodule's name, and so on)
 
+# `_binding` outcomes other than a hit: the name leads out of the project (silent); the project
+# module looked in does not bind it (the caller that followed an import there reports it); or a gap
+# was already reported further down the chain.
+_OUTSIDE, _MISSING, _REPORTED = "outside", "missing", "reported"
+
 
 class ProjectIndex:
     def __init__(self, root: Path, files: list[Path]) -> None:
@@ -31,6 +40,8 @@ class ProjectIndex:
         self._files = set(files)
         self._modules: dict[Path, PyModule | None] = {}
         self._symbols: dict[Path, Symbols] = {}
+        # `from m import *` of each module: (m, level, line)
+        self._stars: dict[Path, list[tuple[str, int, int]]] = {}
         self.owner: dict[int, Symbols] = {}  # id(function def) -> its module's symbols
         self.gaps: list[Unresolved] = []  # collected while one file is being extracted
         self._full: dict[str, Path] = {}
@@ -70,6 +81,11 @@ class ProjectIndex:
         sym.path, sym.project = path, self
         sym.imports, sym.module_aliases = _imports_of(tree)
         sym.bound, sym.star_import = _top_level_bindings(tree)
+        self._stars[path] = [
+            (node.module or "", node.level, node.lineno)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
+        ]
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.owner[id(node)] = sym
@@ -136,6 +152,103 @@ class ProjectIndex:
             self._gap(
                 "unresolved_import", f"{module}.{original}" if module else original, sym.path, line
             )
+        return found
+
+    def resolve_binding(self, sym: Symbols, name: str) -> tuple[Path, str] | None:
+        """D35: (project file, name in it) of the module-level binding that `name` (a local name,
+        or dotted `mod.attr`) refers to in module `sym`, following `from x import y` re-exports and
+        `import *` across up to `_MAX_HOPS` imports, with a cycle guard. Whatever the binding is
+        (an agent, a factory call's result): the caller decides.
+
+        None when the name leads out of the project (silent, like `resolve_name`) or cannot be
+        followed, which is recorded in `gaps`: a module more than one project file could be is
+        `ambiguous_import`; a project module that does not bind the name (a re-export cycle and a
+        chain longer than `_MAX_HOPS` included) is `unresolved_import`.
+        """
+        found = self._binding(sym, name, _MAX_HOPS, set())
+        if found == _MISSING:  # the module itself neither binds nor imports the name
+            self._gap("unresolved_import", name, sym.path, None)
+        return found if isinstance(found, tuple) else None
+
+    def _binding(self, sym: Symbols, name: str, hops: int, seen: set):
+        """(file, name) of the binding, or `_OUTSIDE` / `_MISSING` / `_REPORTED`."""
+        if sym.path is None:
+            return _OUTSIDE
+        if (sym.path, name) in seen or hops < 0:
+            return _MISSING  # a re-export cycle, or a chain too long to follow: binds nothing
+        seen.add((sym.path, name))
+        head, _, rest = name.partition(".")
+        if rest:
+            return self._dotted_binding(sym, head, rest, hops, seen)
+        if name in sym.imports:  # followed first: `try: from m import x / except: x = None`
+            module, level, original, line = sym.imports[name]
+            path = self._locate(module, sym.path, level, line)
+            if not isinstance(path, Path):
+                return path
+            return self._follow(path, original, module, sym.path, line, hops, seen)
+        if name in sym.bound:
+            return (sym.path, name)
+        outcome = _MISSING
+        for module, level, line in self._stars.get(sym.path, []):
+            path = self._locate(module, sym.path, level, line)
+            found = (self._binding(self.symbols(path), name, hops - 1, seen)
+                     if isinstance(path, Path) else path)
+            if isinstance(found, tuple):
+                return found
+            if found != _MISSING:  # it may come from outside the project: not provably missing
+                outcome = _OUTSIDE
+        return outcome
+
+    def _dotted_binding(self, sym: Symbols, head: str, rest: str, hops: int, seen: set):
+        if head in sym.module_aliases:  # `import m [as a]`: `a.rest`
+            module, level, line = sym.module_aliases[head]
+            parts = rest.split(".")
+            # `import pkg.sub` with `pkg` a namespace package (no `__init__.py`): try `pkg.sub`.
+            for i in range(len(parts)):
+                dotted = ".".join([module, *parts[:i]])
+                path = self._locate(dotted, sym.path, level, line)
+                if isinstance(path, Path):
+                    inner = ".".join(parts[i:])
+                    return self._follow(path, inner, dotted, sym.path, line, hops, seen)
+                if path == _REPORTED:
+                    return path
+            return _OUTSIDE
+        if head in sym.imports:
+            module, level, original, line = sym.imports[head]
+            sub = self._find_submodule(module, original, sym.path, level)
+            if sub is not None:  # `from pkg import m`: `m.rest`
+                label = f"{module}.{original}" if module else original
+                return self._follow(sub, rest, label, sym.path, line, hops, seen)
+            found = self._binding(sym, head, hops, seen)  # an imported object's attribute
+            return (found[0], f"{found[1]}.{rest}") if isinstance(found, tuple) else found
+        if sym.path.name == "__init__.py":  # `pkg.sub.x` reached through `import pkg`
+            sub = self._existing(sym.path.parent, [head])
+            if sub is not None:
+                return self._follow(sub, rest, head, sym.path, None, hops, seen)
+        if head in sym.bound:
+            return (sym.path, f"{head}.{rest}")
+        return _MISSING
+
+    def _locate(self, module: str, importer: Path, level: int, line):
+        """The project file `module` is, `_OUTSIDE`, or `_REPORTED` (ambiguous, gap recorded)."""
+        path, ambiguous = self._lookup(module, importer, level)
+        if ambiguous:
+            self._gap("ambiguous_import", module, importer, line)
+            return _REPORTED
+        return _OUTSIDE if path is None else path
+
+    def _follow(self, path: Path, inner: str, label: str, importer: Path, line, hops: int,
+                seen: set):
+        """`inner` looked up in project module `path`, imported by `importer` at `line`."""
+        target = self.symbols(path)
+        if self._modules.get(path, True) is None:
+            # Not valid Python: whether it binds `inner` is unknown, not missing. The caller's
+            # attempt to analyze the file then reports why it could not.
+            return (path, inner)
+        found = self._binding(target, inner, hops - 1, seen)
+        if found == _MISSING:
+            self._gap("unresolved_import", f"{label}.{inner}" if label else inner, importer, line)
+            return _REPORTED
         return found
 
     def _binds(self, sym: Symbols, name: str, hops: int, seen: set) -> bool:

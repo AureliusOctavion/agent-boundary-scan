@@ -328,7 +328,8 @@ def test_an_edge_to_an_undeclared_node_is_reported_once_per_file(tmp_path):
         ("ghost (named by an edge fetch -> ghost)", str(path), _line(path, 'add_node("fetch"'))]
 
 
-def test_a_handoff_to_an_agent_in_another_file_is_reported(tmp_path):
+def test_a_handoff_to_an_agent_in_another_file_is_followed(tmp_path):
+    # 6a reported this as `undeclared_node`; D35 (6c) pulls the imported agent in instead.
     root = _tree(tmp_path, {
         "worker.py": """
             import subprocess
@@ -352,7 +353,11 @@ def test_a_handoff_to_an_agent_in_another_file_is_reported(tmp_path):
             triage = Agent(name="triage", tools=[fetch], handoffs=[worker])
         """,
     })
-    assert _gaps(root, "undeclared_node") == ["worker (named by an edge triage -> worker)"]
+    assert _gaps(root, "undeclared_node") == []
+    result = scan_path(root)
+    assert ["fetch", "triage", "worker", "run_shell"] in [
+        f.path for f in result.findings if f.rule_id == "confused-deputy"
+    ]
 
 
 # --------------------------------------------------------------------------- D32: node actions

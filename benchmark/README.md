@@ -115,6 +115,24 @@ gaps remain outside test code.
 - **Unchanged:** output is deterministic, InjecAgent is unchanged, and scan time is 1.00-1.09x
   of 6a.
 
+**Phase 6c (Python follows imported agents, D35, 2026-12-18), same pins.** Default scan: findings
+194 -> 197, gaps 394 -> 432; with tests 245 -> 261 and 1123 -> 1789. No finding disappeared.
+- **adk-samples:** its 17 `cross_file_agent` gaps all resolve. One new real path, in
+  on-brand-genmedia: user text reaches `generate_images`, which opens a path the model chose.
+- **autogen (autogen-studio gallery):** `FunctionTool` wrappers imported through `tools/__init__`
+  are now read from their bodies (they were empty nodes). That gives 2 new findings: a
+  `google_search` tool that reads an API key and fetches pages, and a lethal-trifecta.
+- **New gaps are mostly silent drops made visible:**
+  - CrewAI members and AutoGen participants the parsers can't follow (`@CrewBase` `self.agents`,
+    factory results, `MultimodalWebSurfer` and other agent classes not modeled);
+  - in test code, agent variables bound in many test functions, now each kept as `var@line`.
+- **Known false positives (test code only):** 6 openai-agents-python test paths join two test
+  functions through a tool both define under one name. That merge already existed; the `var@line`
+  agents expose it.
+- **Unchanged:** output is deterministic (three hash seeds, four repos) and runs at most 1.09x the
+  6b scan time; the slowest repo is 1.42x of 1.5.0, inside the 1.5x gate. InjecAgent was not
+  re-run: it needs network.
+
 **Phase 6a (one graph per builder, no silent nodes, D32, D33, 2026-12-17): five new pins**,
 multi-file agent applications (the repos above are mostly frameworks and SDKs). Default scan; with
 `--include-tests` the findings are the same.

@@ -2,6 +2,40 @@
 
 ## Unreleased (roadmap Phase 6)
 
+### Added: Python follows imported agents (Phase 6c; D35)
+- An agent imported from another scanned file is pulled into the importing file's graph, with
+  its tools and its own references (breadth first, up to 5 pulls, cycle-guarded). This covers:
+  - OpenAI Agents handoffs and `as_tool`;
+  - Google ADK `sub_agents` and `AgentTool`;
+  - AutoGen team participants and `DiGraphBuilder` edges;
+  - CrewAI `Crew(agents=...)`;
+  - Pydantic AI tool bodies running `x.run` / `run_sync` / `run_stream`.
+
+  Import forms followed: aliases, `mod.x`, re-exports through `__init__`, star imports, and agents
+  bound in branches. A cross-file handoff cycle is reported by cyclic-delegation.
+- `cross_file_agent` is now reported only when the agent can't be followed:
+  - outside the scan;
+  - not an agent the scanner recognizes;
+  - in a file not analyzed;
+  - nested deeper than 5.
+
+  There is exactly one gap per reference. The 17 `cross_file_agent` gaps in adk-samples all
+  resolve.
+- Fixed silent misses:
+  - CrewAI crew members and AutoGen team participants that weren't local agents were dropped;
+    they are now followed or reported (`dynamic_crew_agent(s)`, `dynamic_participant(s)`,
+    `dynamic_graph_edge`);
+  - a variable bound to several agents kept only the first;
+  - tool wrappers (`FunctionTool(fn, ...)`, Pydantic AI `Tool(fn, ...)`) imported from another
+    file had no body; they are now read there, or reported as `unresolved_tool`;
+  - a Pydantic AI `t = Tool(fn, ...)` held in a local variable was not unwrapped.
+- Fixed false positive: an OpenAI Agents tool imported from another file lost its
+  `needs_approval` and tool guardrails.
+- Single-file scans no longer read test code for an imported agent or subgraph unless
+  `--include-tests`, matching directory scans.
+- Fixtures: `vulnerable/imported_agents_{openai,adk,crewai,autogen,pydantic_ai}/`,
+  `safe/imported_agents_shared_tool/`.
+
 ### Added: LangGraph subgraphs are inlined (Phase 6b; D34, D36)
 - A compiled graph used as a node (inline `b.compile()`, a variable, an import, `mod.attr`, or a
   function returning `b.compile()`), in Python and TypeScript, is inlined under ids

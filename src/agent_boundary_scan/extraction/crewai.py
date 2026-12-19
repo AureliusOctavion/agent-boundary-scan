@@ -8,6 +8,17 @@ a crew, that collaborate via delegation.
     interprocedurally; built-in tool *classes* classified by the known-tool-class registry).
   - `Crew(agents=[a, b, c], ...)` groups agents. Each agent with `allow_delegation=True` gets
     agent-to-agent CALL edges to its coworkers in the same crew (CrewAI's delegate-to-coworker).
+    A list held in a variable is followed; a member that cannot be (an inline `Agent(...)`, the
+    `self.agents` of a `@CrewBase` class, `Crew(**config)`) is reported as `dynamic_crew_agent(s)`.
+  - Imported members (D35): a member that is an imported name (`worker`, `w` for
+    `import ... as w`, `mod.worker`) is recorded as an AgentRef and takes part in the coworker
+    edges under the name as written; the pipeline pulls the defining file's agent in. Its
+    `allow_delegation` is set in a file this parser cannot read, so it is over-approximated both
+    ways: the crew's delegating agents get CALL -> it, AND it gets CALL -> every other member.
+    With a `from m import *`, a bare name the module never binds counts as imported.
+    `ExtractionResult.agents` maps each module-level agent variable to the node ids it may hold
+    (see `common.AgentVars`); a variable bound to an agent more than once keeps every agent
+    (later ones as `var@line`), references by name reaching the first.
 
 `Agent(...)` is ambiguous across frameworks, so this parser only activates on a file that imports
 from `crewai`. Task/context data-flow chaining is out of scope for v1.
@@ -23,10 +34,15 @@ import ast
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
+    ImportTables,
+    ListIndex,
     PyModule,
     _add_node,
+    _agent_target,
     _as_module,
-    _find_agent_vars,
+    _find_agent_bindings,
+    _flatten_tool_exprs,
+    _import_tables,
     _index_list_vars,
     _kwarg,
     _last_name,
@@ -41,6 +57,7 @@ from agent_boundary_scan.ir import (
     Node,
     NodeKind,
     Provenance,
+    Unresolved,
 )
 
 _ORIGIN = "crewai"
@@ -54,34 +71,41 @@ def parse_crewai_source(path: str | Path | PyModule) -> ExtractionResult:
     if not _imports_crewai(tree):
         return ExtractionResult()
 
-    agent_vars = _find_agent_vars(tree)
-    if not agent_vars:
-        return ExtractionResult()
+    found = _find_agent_bindings(tree, {"Agent"})
+    agent_vars = found.first
+    crews = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and _last_name(node.func) == "Crew"]
+    if not agent_vars and not crews:
+        return ExtractionResult()  # a crew of imported agents still has edges (D35)
 
     funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
-    result = ExtractionResult()
+    result = ExtractionResult(agents=found.module)
     node_ids: set[str] = set()
 
-    for var, call in agent_vars.items():
+    for agent_id, var, call in found.bindings:
         name = _str_kwarg(call, "role") or var
         _add_node(
             result,
             node_ids,
             Node(
-                id=var,
+                id=agent_id,
                 kind=NodeKind.AGENT,
                 name=name,
                 provenance=Provenance(origin=_ORIGIN, file=str(p), line=call.lineno),
             ),
         )
 
-    for var, call in agent_vars.items():
+    for agent_id, _, call in found.bindings:
         _link_tools(
-            var, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno, lists
+            agent_id, _kwarg(call, "tools"), funcdefs, result, node_ids, p, call.lineno, lists
         )
 
-    _link_delegation(tree, agent_vars, result)
+    imports = _import_tables(tree)
+    delegating = {var for var, call in agent_vars.items() if _bool_kwarg(call, "allow_delegation")}
+    for crew in crews:
+        local, imported = _crew_members(crew, agent_vars, imports, lists, result, p)
+        _link_delegation(local, imported, delegating, result)
 
     for node in result.nodes:
         node.provenance.origin = _ORIGIN
@@ -89,40 +113,49 @@ def parse_crewai_source(path: str | Path | PyModule) -> ExtractionResult:
     return result
 
 
-def _link_delegation(
-    tree: ast.AST, agent_vars: dict[str, ast.Call], result: ExtractionResult
-) -> None:
-    """Agents with allow_delegation=True delegate to their coworkers in the same crew."""
-    delegating = {var for var, call in agent_vars.items() if _bool_kwarg(call, "allow_delegation")}
-    if not delegating:
-        return
-    for crew_agents in _find_crew_agent_groups(tree, agent_vars):
-        for source in crew_agents:
-            if source not in delegating:
-                continue
-            for target in crew_agents:
+def _link_delegation(local: list[str], imported: list[str], delegating: set[str],
+                     result: ExtractionResult) -> None:
+    """Agents with allow_delegation=True delegate to their coworkers in the same crew. An
+    imported member's `allow_delegation` is set in a file this parser cannot read, so it is taken
+    to delegate (an over-approximation, D35)."""
+    members = local + imported
+    for source in members:
+        if source in delegating or source in imported:
+            for target in members:
                 if target != source:
                     result.edges.append(Edge(source=source, target=target, kind=EdgeKind.CALL))
 
 
-def _find_crew_agent_groups(
-    tree: ast.AST, agent_vars: dict[str, ast.Call]
-) -> list[list[str]]:
-    groups: list[list[str]] = []
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and _last_name(node.func) == "Crew"):
-            continue
-        agents_expr = _kwarg(node, "agents")
-        if not isinstance(agents_expr, (ast.List, ast.Tuple)):
-            continue
-        members = [
-            element.id
-            for element in agents_expr.elts
-            if isinstance(element, ast.Name) and element.id in agent_vars
-        ]
-        if members:
-            groups.append(members)
-    return groups
+def _crew_members(crew: ast.Call, agent_vars: dict[str, ast.Call], imports: ImportTables,
+                  lists: ListIndex, result: ExtractionResult, p: Path
+                  ) -> tuple[list[str], list[str]]:
+    """(local agent ids, imported names) of a `Crew(agents=[...])`; a list held in a variable is
+    followed. A member that is neither (an inline `Agent(...)`, `self.agents` of a `@CrewBase`
+    class) is reported: `dynamic_crew_agents` for the list, `dynamic_crew_agent` for an element."""
+    expr = _kwarg(crew, "agents")
+    if expr is None:
+        if any(kw.arg is None for kw in crew.keywords):  # Crew(**config)
+            _report(result, "dynamic_crew_agents", ast.unparse(crew), p, crew.lineno)
+        return [], []
+    elements, dynamic = _flatten_tool_exprs(expr, lists)
+    for detail in dynamic:
+        _report(result, "dynamic_crew_agents", detail, p, crew.lineno)
+    local: list[str] = []
+    imported: list[str] = []
+    for element in elements:
+        target = _agent_target(element, agent_vars, imports, result)
+        if target is None:
+            _report(result, "dynamic_crew_agent", ast.unparse(element), p, crew.lineno)
+        elif target in agent_vars:
+            if target not in local:
+                local.append(target)
+        elif target not in imported:
+            imported.append(target)
+    return local, imported
+
+
+def _report(result: ExtractionResult, kind: str, detail: str, p: Path, line: int) -> None:
+    result.unresolved.append(Unresolved(kind=kind, detail=detail[:120], file=str(p), line=line))
 
 
 def _imports_crewai(tree: ast.AST) -> bool:
