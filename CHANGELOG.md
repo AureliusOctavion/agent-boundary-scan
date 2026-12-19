@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (roadmap Phase 7; planned as 1.7.0)
+## 1.7.0 (roadmap Phase 7)
 
 ### Changed: cyclic delegation through agents that have tools (D38)
 - Agents that have tools now take part in cycle detection. Up to 1.6.0 every agent that delegated

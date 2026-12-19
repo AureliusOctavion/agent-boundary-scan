@@ -517,7 +517,7 @@ fix round.
   - **AutoGen:** `MultimodalWebSurfer` and other agent classes are not modeled (now visible as
     gaps).
 
-### Phase 7 — Cyclic delegation through agents with tools (D38)  *(design approved 2026-12-19: D38 option (b), version 1.7.0; implemented 2026-12-19; awaiting review)*
+### Phase 7 — Cyclic delegation through agents with tools (D38)  *(design approved 2026-12-19: D38 option (b), refined after review; done 2026-12-19, commit 8806354; reviewed 2026-12-19; version 1.7.0)*
 - **Measurement (2026-12-19, before any code; 27 pinned repos, 1.6.0 code with the rule
   patched in-process):**
   - 1112 of 2016 agents are left out of cycle detection today only for having tools.
@@ -571,8 +571,7 @@ fix round.
     measured), gaps unchanged, all labelled in `benchmark/README.md`.
   - **Determinism:** identical across three hash seeds (fixtures, openai-cs-agents-demo,
     openai-agents-python). **Time:** 0.97x of 6c. InjecAgent not re-run (no cycle is read there).
-  - **Version:** left at 1.6.0 for the release commit, as in Phase 6; CHANGELOG has the entry
-    under "Unreleased (planned as 1.7.0)".
+  - **Version:** bumped to 1.7.0 in the release commit, after review.
 - **Independent review (2026-12-19), probes in the session scratchpad:**
   - Docs claimed ADK and Pydantic AI loops are now found. They delegate through a tool
     (`agent -> TOOL -> agent`), which the rule never follows. The claims were narrowed; following
