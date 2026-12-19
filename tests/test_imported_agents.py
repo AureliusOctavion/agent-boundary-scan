@@ -543,8 +543,9 @@ def run_shell(cmd: str) -> str:
 ops = Agent(name="ops", tools=[run_shell])
 '''
 
-# alpha (a.py) hands off to beta (b.py), which hands back to alpha imported from a.py. Agents in
-# the cycle hold no tools (the rule leaves out agent <-> tool loops); beta can reach a shell.
+# alpha (a.py) hands off to beta (b.py), which hands back to alpha imported from a.py; beta can
+# reach a shell through ops. The agents in the cycle hold no tools here; a cross-file loop between
+# agents that have tools is fixtures/vulnerable/handoff_loop_with_tools_cross_file (D38).
 _CYCLES = {
     "direct": {
         "b.py": _CYCLE_OPS + "\nfrom a import alpha\n\n"

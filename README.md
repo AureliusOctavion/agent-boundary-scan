@@ -349,8 +349,8 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   results or comprehensions are reported as "NOT analyzed" but the exit code stays `0`.
 - **MCP manifests flag generously.** The synthesized client hub counts as a user-input source, so
   an MCP server exposing any write-type tool gets a (usually low/medium-confidence) finding.
-- **Cyclic-delegation** deliberately excludes agent↔tool ReAct loops (can miss a cycle through an
-  agent that also wraps tools).
+- **Cyclic-delegation** deliberately drops two-node LangGraph ReAct loops (`agent <-> tools`), so a
+  LangGraph supervisor with no tools and a single tool-using worker is missed (D38).
 
 ## Prior art
 
@@ -395,7 +395,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 1339 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 1353 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

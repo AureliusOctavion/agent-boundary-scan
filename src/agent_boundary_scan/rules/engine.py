@@ -5,7 +5,7 @@ Turns the taint analysis and graph structure into scored Finding objects for the
   1. confused-deputy   - an unmitigated source->sink path with no control at all
   2. lethal-trifecta   - one weakly-connected subgraph holds untrusted input + private data +
                          external egress simultaneously (a co-occurrence check, not a path check)
-  3. cyclic-delegation - an agent-to-agent delegation cycle (excludes agent<->tool ReAct loops)
+  3. cyclic-delegation - an agent-to-agent delegation cycle (drops LangGraph ReAct loops, D38)
   4. guardrail-only    - an unmitigated source->sink path whose only "control" is a guard-named or
                          sanitizer node that is NOT a real §3 boundary (bypassable)
 
@@ -417,10 +417,10 @@ def _cyclic_delegation(
     graph: nx.DiGraph, boundaries: dict[str, BoundaryInfo]
 ) -> list[Finding]:
     agent_ids = [n for n in graph.nodes if get_node(graph, n).kind is NodeKind.AGENT]
-    # Exclude tool-executors (ReAct tool loops) and trust-boundary nodes (e.g. human-approval
-    # interrupts): a cycle through those is a tool/approval loop, not delegation abuse.
-    excluded = {n for n in agent_ids if _delegates_to_tool(graph, n) or n in boundaries}
-    candidates = set(agent_ids) - excluded
+    # Exclude trust-boundary nodes (e.g. human-approval interrupts): a cycle through one is an
+    # approval loop, not delegation abuse. Agents that have tools take part (D38); ReAct tool loops
+    # are dropped per group below.
+    candidates = {n for n in agent_ids if n not in boundaries}
     # Only delegation counts (DESIGN.md rule 3): CALL / DELEGATION edges. A DATA_FLOW edge is a
     # result returning to its caller or shared context (a team conversation, the MCP hub), and
     # following it would turn every parent/sub-agent pair into a "cycle".
@@ -440,6 +440,8 @@ def _cyclic_delegation(
 
     findings: list[Finding] = []
     for members in groups:
+        if _is_react_tool_loop(graph, members):
+            continue
         cycle = _example_cycle(subgraph, members[0])
         severity, sinks = _cycle_severity(graph, members)
         if not sinks:
@@ -551,13 +553,33 @@ def _example_cycle(subgraph: nx.DiGraph, start: str) -> list[str]:
     raise AssertionError(f"{start} is in a strongly connected component but has no cycle")
 
 
-def _delegates_to_tool(graph: nx.DiGraph, node_id: str) -> bool:
-    for _, target, data in graph.out_edges(node_id, data=True):
-        if data.get("kind") is EdgeKind.DELEGATION and (
-            get_node(graph, target).kind is NodeKind.TOOL
-        ):
-            return True
-    return False
+def _is_react_tool_loop(graph: nx.DiGraph, members: list[str]) -> bool:
+    """D38: is this group a LangGraph ReAct loop (`agent <-> tools`) rather than delegation?
+
+    The shape is two LangGraph nodes, one of which runs the tools (a `ToolNode` or a hand-written
+    executor). Either the other node has no tools of its own, or it has bound some of the same
+    tools (`bind_tools`). Two nodes with different tools (a researcher and a coder handing off to
+    each other) are peers, and their loop is reported. Agent SDKs keep an agent's tools on the agent
+    itself, so there a loop between agents with tools is a handoff loop and is reported. A
+    LangGraph supervisor with no tools and a single tool-using worker has the ReAct shape and is
+    missed; with two or more workers the group is larger and is reported.
+    """
+    if len(members) != 2:
+        return False
+    if not all(get_node(graph, n).provenance.origin == "langgraph" for n in members):
+        return False
+    first, second = (_tools_of(graph, n) for n in members)
+    if not first and not second:
+        return False
+    return not first or not second or bool(first & second)
+
+
+def _tools_of(graph: nx.DiGraph, node_id: str) -> set[str]:
+    """The TOOL nodes this node delegates to."""
+    return {
+        target for _, target, data in graph.out_edges(node_id, data=True)
+        if data.get("kind") is EdgeKind.DELEGATION and get_node(graph, target).kind is NodeKind.TOOL
+    }
 
 
 def _cycle_severity(graph: nx.DiGraph, cycle: list[str]) -> tuple[Severity, list[str]]:

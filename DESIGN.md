@@ -722,20 +722,31 @@ internal id (JSON/SARIF keep the stable id).
 - Cross-framework delegation (a LangGraph node handing off to a CrewAI/AutoGen/ADK agent) is not
   traced and will appear as an `AGENT_DELEGATION` sink with no further visibility into the
   receiving side.
-- **Rule 3 (cyclic delegation) is filtered to reduce ReAct-loop noise (can under-flag).** A normal
-  ReAct agent is an `agent -> tools -> agent` cycle; flagging every cycle would fire on nearly every
-  real LangGraph app (the real-corpus benchmark produced 24 such findings on LangGraph, mostly
-  `agent <-> action` loops). Three filters apply: cycle detection runs on the AGENT-node subgraph
-  with tool-executor nodes (agents that delegate to TOOL nodes) removed; trust-boundary/HITL nodes
-  are excluded (an approval loop is not delegation abuse); and a cycle is only reported if a
-  dangerous sink is reachable from it (no reachable privilege → nothing to bypass to). Agents that
-  can delegate around in loops are reported once per strongly connected component, with one
-  shortest example cycle and every member listed (linear time; up to 1.2 every elementary cycle was
-  enumerated, a fully connected 12-agent graph did not finish in 100s, and only the first 50 cycles
-  were kept without saying so). The trade is
-  that a genuine cycle whose only tool-executor also participates, or one with no *statically*
-  reachable sink, is missed — the one place the tool deliberately favors fewer false positives over
-  the usual false-negative-aversion, because cycles are inherently ambiguous.
+- **Rule 3 (cyclic delegation) drops two-node LangGraph tool loops (D38; can under-flag).** A
+  ReAct agent is an `agent -> tools -> agent` loop between two LangGraph nodes, one of which runs
+  the tools (`ToolNode` or a hand-written executor); flagging those fired on nearly every LangGraph
+  app (the real-corpus benchmark produced 24 such findings on LangGraph, mostly `agent <-> action`
+  loops). A strongly connected component is therefore dropped when it has exactly two members,
+  both LangGraph nodes (Python or JS), at least one delegates to a TOOL, and either the other has
+  no tools or the two share a tool. Two LangGraph nodes with different tools (a researcher and a
+  coder handing off with `Command(goto=...)`) are peers, and their loop is reported. Two more filters apply:
+  trust-boundary/HITL nodes are left out (an approval loop is not delegation abuse), and a cycle is
+  only reported if a dangerous sink is reachable from it (no reachable privilege -> nothing to
+  bypass to). Agents with tools otherwise take part: up to 1.6.0 every agent that delegated to a
+  TOOL was left out, which hid handoff loops between agents with tools (OpenAI Agents handoffs,
+  CrewAI coworkers, AutoGen teams; 6 in the pinned corpus, all OpenAI Agents customer-service
+  setups) and LangGraph supervisors whose workers have tools. Delegation through a tool (OpenAI
+  Agents `as_tool`, ADK `AgentTool`, a Pydantic AI tool running another agent) is
+  `agent -> TOOL -> agent` and is not followed: the rule reads agent-to-agent edges only. Agents that can delegate around in loops are reported once per strongly
+  connected component, with one shortest example cycle and every member listed (linear time; up
+  to 1.2 every elementary cycle was enumerated, a fully connected 12-agent graph did not finish in
+  100s, and only the first 50 cycles were kept without saying so). The trades: a LangGraph
+  supervisor with no tools and a single tool-using worker has the same two-node shape and is
+  missed; a ReAct
+  loop with a third step (agent -> tools -> reflect -> agent) is reported; and a cycle with no
+  *statically* reachable sink is missed. This is the one place the tool deliberately favors fewer
+  false positives over the usual false-negative-aversion, because cycles are inherently
+  ambiguous.
 - **Rule 4 (guardrail-only) is detected structurally, not by reading prompts.** The tool does not
   model prompt text, so it cannot literally see "the prompt says don't do X." It detects the pattern
   as: an unmitigated path whose only intermediate control is a node that *looks like* a guard (a
@@ -842,7 +853,7 @@ internal id (JSON/SARIF keep the stable id).
 `fixtures/vulnerable/` recreates the *pattern* (not verbatim code) of one or more scenarios per rule
 and per supported framework, inspired by pajaMAS/InjecAgent/AgentDojo scenario descriptions. `fixtures/safe/` provides the same
 shapes but with a real human-approval or deterministic-validator boundary in place, to check for
-false positives. `tests/` (1339 tests) asserts the tool flags every vulnerable fixture's known rule and does
+false positives. `tests/` (1353 tests) asserts the tool flags every vulnerable fixture's known rule and does
 **not** flag any safe fixture; a guard test fails if a fixture file is added without being
 referenced. A golden snapshot (`tests/golden/fixtures.json`, `tests/test_golden.py`) pins every
 fixture's full output, so any change to what is reported must be deliberate (regenerate with

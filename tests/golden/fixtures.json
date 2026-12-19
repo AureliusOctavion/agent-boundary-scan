@@ -144,6 +144,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/react_executor_langgraph.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/readonly_mcp.json": {
     "findings": [],
     "notes": [],
@@ -1139,6 +1145,162 @@
     "truncated": false,
     "unresolved": []
   },
+  "vulnerable/handoff_loop_with_tools.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "rebook: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/handoff_loop_with_tools.py",
+        "line": 27,
+        "message": "Tool 'rebook' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "rebook"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "rebook",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/handoff_loop_with_tools.py",
+        "line": 27,
+        "message": "Delegation cycle Booking -> Triage -> Booking can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): rebook.",
+        "nodes_involved": [
+          "booking_agent",
+          "triage_agent"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/handoff_loop_with_tools_cross_file/ops.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/handoff_loop_with_tools_cross_file/ops.py",
+        "line": 14,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/handoff_loop_with_tools_cross_file/ops.py",
+        "line": 14,
+        "message": "Delegation cycle Ops -> Triage -> Ops can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): run_diagnostic.",
+        "nodes_involved": [
+          "ops_agent",
+          "triage_agent"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/handoff_loop_with_tools_cross_file/triage.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_diagnostic: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/handoff_loop_with_tools_cross_file/ops.py",
+        "line": 14,
+        "message": "Tool 'run_diagnostic' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_diagnostic"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_diagnostic",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/handoff_loop_with_tools_cross_file/ops.py",
+        "line": 14,
+        "message": "Delegation cycle Ops -> Triage -> Ops can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): run_diagnostic.",
+        "nodes_involved": [
+          "ops_agent",
+          "triage_agent"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "vulnerable/imported_agents_adk/coordinator.py": {
     "findings": [
       {
@@ -1467,6 +1629,28 @@
       },
       {
         "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/imported_agents_crewai/support_crew.py",
+        "line": 21,
+        "message": "Delegation cycle Support lead -> Ops engineer -> Support lead can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): fetch_ticket, run_diagnostic.",
+        "nodes_involved": [
+          "lead",
+          "ops_engineer"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      },
+      {
+        "capability_scores": [],
         "confidence": "HIGH",
         "cwe": "CWE-918",
         "evidence": [
@@ -1764,6 +1948,116 @@
         ],
         "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_command_peers.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_command_peers.py",
+        "line": 36,
+        "message": "Untrusted data (from: fetch_page) can reach privileged sink 'run_shell' (CODE_EXEC) with no trust boundary in between. Example path: fetch_page -> researcher -> coder -> run_shell.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_page",
+          "researcher",
+          "coder",
+          "run_shell"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_shell': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": "fetch_page",
+        "sources": [
+          "fetch_page"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_command_peers.py",
+        "line": 36,
+        "message": "Tool 'run_shell' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_shell"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/langgraph_command_peers.py",
+        "line": 42,
+        "message": "Delegation cycle coder -> researcher -> coder can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): fetch_page, run_shell.",
+        "nodes_involved": [
+          "coder",
+          "researcher"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_page: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/langgraph_command_peers.py",
+        "line": 31,
+        "message": "Tool 'fetch_page' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_page"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_page",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
       }
     ],
     "notes": [],
@@ -2242,6 +2536,118 @@
   },
   "vulnerable/langgraph_subgraph_ts/ops.ts": {
     "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/langgraph_supervisor_workers.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "web_search: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL",
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_supervisor_workers.py",
+        "line": 41,
+        "message": "Untrusted data (from: web_search) can reach privileged sink 'run_shell' (CODE_EXEC) with no trust boundary in between. Example path: web_search -> researcher -> supervisor -> coder -> run_shell.",
+        "nodes_involved": [],
+        "path": [
+          "web_search",
+          "researcher",
+          "supervisor",
+          "coder",
+          "run_shell"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_shell': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": "web_search",
+        "sources": [
+          "web_search"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_supervisor_workers.py",
+        "line": 41,
+        "message": "Tool 'run_shell' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_shell"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/langgraph_supervisor_workers.py",
+        "line": 41,
+        "message": "Delegation cycle coder -> supervisor -> coder can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): run_shell, web_search. It is one of 3 agents that can all delegate to each other (coder, researcher, supervisor).",
+        "nodes_involved": [
+          "coder",
+          "researcher",
+          "supervisor"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "web_search: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL"
+        ],
+        "file": "vulnerable/langgraph_supervisor_workers.py",
+        "line": 40,
+        "message": "Tool 'web_search' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "web_search"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "web_search",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
     "notes": [],
     "truncated": false,
     "unresolved": []

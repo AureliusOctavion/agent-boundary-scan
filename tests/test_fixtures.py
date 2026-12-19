@@ -65,6 +65,13 @@ VULNERABLE = {
     "imported_agents_crewai": "confused-deputy",
     "imported_agents_autogen": "confused-deputy",
     "imported_agents_pydantic_ai": "confused-deputy",
+    # Cycles through agents that have tools (Phase 7, D38): an OpenAI Agents handoff loop, the
+    # same across two files, a LangGraph supervisor with two tool-using workers, and two LangGraph
+    # peers with different tools.
+    "handoff_loop_with_tools.py": "cyclic-delegation",
+    "handoff_loop_with_tools_cross_file": "cyclic-delegation",
+    "langgraph_supervisor_workers.py": "cyclic-delegation",
+    "langgraph_command_peers.py": "cyclic-delegation",  # peers with different tools, Command goto
 }
 
 SAFE = [
@@ -87,6 +94,7 @@ SAFE = [
     "langgraph_two_graphs.py",  # two unrelated graphs in one file: no lethal trifecta (D33)
     "langgraph_subgraph_approved.py",  # interrupt_before on the subgraph's own builder (D34)
     "imported_agents_shared_tool",  # both agents use one approval-gated tools.py tool (D35, D19)
+    "react_executor_langgraph.py",  # ReAct loops (ToolNode, own executor) reaching a sink (D38)
 ]
 
 

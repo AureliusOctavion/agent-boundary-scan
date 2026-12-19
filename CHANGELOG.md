@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased (roadmap Phase 7; planned as 1.7.0)
+
+### Changed: cyclic delegation through agents that have tools (D38)
+- Agents that have tools now take part in cycle detection. Up to 1.6.0 every agent that delegated
+  to a tool was left out, to skip LangGraph's ReAct `agent <-> tools` loop. That also hid:
+  - handoff loops between agents with tools (OpenAI Agents handoffs, CrewAI coworkers, AutoGen
+    teams), such as triage <-> specialist customer-service setups;
+  - LangGraph supervisors whose workers have tools.
+- Only a two-node LangGraph loop of a model node and its tool executor (a `ToolNode` or a
+  hand-written one) is now dropped as a ReAct loop: one of the two has tools, and the other has
+  none or shares one. Two LangGraph agents with different tools handing off to each other are
+  reported.
+- **New findings can fail CI**: on the pinned corpus, 6 new cyclic-delegation findings, all HIGH
+  with LOW confidence, which the default `--fail-on HIGH --min-confidence LOW` counts.
+- Known trades: a LangGraph supervisor with no tools and a single tool-using worker has the
+  ReAct shape and is still missed; a ReAct loop with a third step is reported.
+- The CrewAI imported-member over-approximation (D35) now also yields a cycle: in the
+  `imported_agents_crewai` fixture, `Support lead <-> Ops engineer`.
+- Severity, confidence and the reachable-sink requirement are unchanged.
+- Still not covered: a loop through an agent used as a tool (OpenAI Agents `as_tool`, ADK
+  `AgentTool`, a Pydantic AI tool running another agent); the rule follows agent-to-agent edges
+  only, as before.
+
 ## 1.6.0 (roadmap Phase 6)
 
 ### Added: Python follows imported agents (Phase 6c; D35)

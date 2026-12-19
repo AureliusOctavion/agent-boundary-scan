@@ -115,6 +115,24 @@ gaps remain outside test code.
 - **Unchanged:** output is deterministic, InjecAgent is unchanged, and scan time is 1.00-1.09x
   of 6a.
 
+**Phase 7 (cyclic delegation through agents with tools, D38, 2026-12-19), same pins.** Default
+scan: findings 197 -> 203, gaps unchanged (432); with tests 261 -> 269, gaps unchanged (1789). No
+finding disappeared except one test-code cycle merged into a larger one.
+- **6 new, all cyclic-delegation, HIGH / LOW, true positives by the rule's definition:** handoff
+  loops between OpenAI Agents SDK agents that have tools, in customer-service setups where triage
+  hands off to specialists that hand back:
+  - openai-cs-agents-demo (6 agents; reaches `book_new_flight`, `update_seat`);
+  - openai-agents-js `examples/customer-service`, `examples/realtime-twilio-sip`;
+  - openai-agents-python `examples/customer_service`, `examples/realtime/app`,
+    `examples/realtime/twilio_sip` (reaching `update_seat` / `update_customer_record`).
+- **ReAct loops stay quiet:** without any filter, 4 two-node LangGraph `agent <-> tools` loops
+  would be reported (open_deep_research, agents-from-scratch-ts, langgraphjs x2); D38 drops them.
+- **Test code (`--include-tests`):** 3 more in openai-agents-python `tests/sandbox/test_runtime.py`,
+  and the existing `first <-> root` cycle merges into a 5-agent one. These come from the known
+  merge of same-named agents across test functions (false positives, test code only).
+- **Unchanged:** output is deterministic (three hash seeds, three targets); scan time 0.97x of 6c.
+  InjecAgent is not affected (no cycle is read there) and was not re-run.
+
 **Phase 6c (Python follows imported agents, D35, 2026-12-18), same pins.** Default scan: findings
 194 -> 197, gaps 394 -> 432; with tests 245 -> 261 and 1123 -> 1789. No finding disappeared.
 - **adk-samples:** its 17 `cross_file_agent` gaps all resolve. One new real path, in

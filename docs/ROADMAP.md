@@ -46,6 +46,7 @@ once they ship; this file tracks the plan and its status.
 | D35 | Python follows imported agents (approved 2026-12-17; Phase 6c; departures approved 2026-12-19 at the 6c review: Pydantic AI `x.run()` delegation as a weak reference, CrewAI imported members assumed to delegate, the defining file still analyzed alone, shared tools approved only if both sides approve, every binding of a rebound agent variable kept as `var@line`, single-file scans never read test code) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
 | D36 | Node ids on collision (approved 2026-12-17; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
 | D37 | Agent to in-repo MCP server (2026-12-17: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
+| D38 | Cyclic delegation through agents that have tools (approved 2026-12-19: option (b), refined the same day after review; Phase 7, version 1.7.0) | An agent is no longer left out of cycle detection for having tools; only trust-boundary nodes are. Instead, a strongly connected component is dropped as a ReAct tool loop only when it has exactly two members, both LangGraph nodes (Python or JS), and at least one of them delegates to a TOOL, where either the other has no tools or the two share a tool (the `agent <-> tools` shape: a model node and a `ToolNode` or hand-written executor). Two LangGraph nodes with different tools are peers, and their loop is reported. Every other cycle that reaches a sink is reported, so handoff loops between agents with tools (OpenAI Agents handoffs, CrewAI coworkers, AutoGen teams) and LangGraph supervisors with two or more tool-using workers are found. Severity, confidence and the sink requirement are unchanged. Known trade: a LangGraph supervisor with no tools and a single tool-using worker has the ReAct shape and is still missed; a ReAct loop with a third step (agent -> tools -> reflect -> agent) is reported. Not covered: delegation through a tool (OpenAI Agents `as_tool`, ADK `AgentTool`, a Pydantic AI tool running another agent) is `agent -> TOOL -> agent`, and the rule only follows agent-to-agent edges, as before. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -499,7 +500,7 @@ fix round.
   - **cyclic-delegation skips agents that have tools** (its ReAct-loop exclusion): a handoff loop
     between agents that each have tools is never reported. This is a rule question, so it is not
     changed. **Decided at the review: after 1.6.0**, as its own change, measured on the corpus
-    first.
+    first. Taken up as D38 (Phase 7).
   - **Test-code false positives:** two different local tools with one name in separate test
     functions merge into one node (pre-existing; now visible through `var@line` agents).
   - **CrewAI:** a pulled member's coworkers from another crew in its own file come along (false
@@ -515,3 +516,77 @@ fix round.
     identical units once would help but changes which example path is reported.
   - **AutoGen:** `MultimodalWebSurfer` and other agent classes are not modeled (now visible as
     gaps).
+
+### Phase 7 — Cyclic delegation through agents with tools (D38)  *(design approved 2026-12-19: D38 option (b), version 1.7.0; implemented 2026-12-19; awaiting review)*
+- **Measurement (2026-12-19, before any code; 27 pinned repos, 1.6.0 code with the rule
+  patched in-process):**
+  - 1112 of 2016 agents are left out of cycle detection today only for having tools.
+  - With no exclusion, findings go from 5 to 15. The 10 new ones:
+    - 6 handoff loops in OpenAI Agents SDK customer-service examples (openai-cs-agents-demo,
+      openai-agents-js x2, openai-agents-python x3): triage hands off to specialists that hand
+      back, reaching `update_seat`, `book_new_flight` or `update_customer_record`. True positives
+      by the rule's definition; HIGH, LOW confidence.
+    - 4 two-node LangGraph ReAct loops (open_deep_research, agents-from-scratch-ts, langgraphjs
+      x2), two of them with a hand-written executor rather than `ToolNode`: noise.
+  - Option (a), keeping the exclusion for LangGraph nodes only, and option (b), D38, both give
+    5 -> 11 (the 6 handoff loops, none of the 4 ReAct loops), and every existing finding is
+    kept. They differ on a probe: a LangGraph supervisor routing to two `create_react_agent`
+    workers, one with a shell tool, is CRITICAL under (b) and missed under (a).
+  - `--include-tests`: 3 more in openai-agents-python `tests/sandbox/test_runtime.py`, and one
+    existing cycle merges into a 5-agent one. These come from the known test-code merge of
+    same-named agents across test functions; not a new defect.
+  - Fixtures: `vulnerable/imported_agents_crewai` gains `Support lead <-> Ops engineer`, from
+    D35's assumption that an imported crew member delegates (documented over-approximation).
+- **Change:** `rules/engine.py` `_cyclic_delegation` only. Candidates are every AGENT node that
+  is not a trust boundary; after the SCCs are found, a group is skipped when it has two members,
+  both `provenance.origin == "langgraph"`, at least one delegates to a TOOL, and either one has no
+  tools or the two share one (`_is_react_tool_loop`, `_tools_of`; the last condition added after
+  the review). No IR, extraction, scoring or output-schema change.
+- **Tests and fixtures:**
+  - vulnerable: an OpenAI Agents handoff loop where both agents have tools; a LangGraph
+    supervisor with two tool-using `create_react_agent` workers; a cross-file handoff loop with
+    tools on both sides (CHANGELOG 1.6.0 claims cross-file cycles are reported, which today holds
+    only without tools);
+  - safe: a LangGraph ReAct `agent <-> ToolNode` loop and one with a hand-written executor (no
+    cyclic-delegation finding);
+  - boundary unit tests: a 2-node LangGraph loop with no tools is still reported; a 2-node
+    non-LangGraph loop with tools is reported; a mixed-origin 2-node loop is reported.
+- **Gates:** the standard list. Mutations: restoring the old exclusion, dropping the two-member
+  check, dropping the origin check and dropping the tools check must each fail a test. Golden
+  diff limited to the CrewAI fixture plus the new fixtures. Corpus re-run: exactly the 6 new
+  findings above, each labelled in `benchmark/README.md`. InjecAgent is not affected (no rule
+  there reads cycles) and is re-run only if the network allows.
+- **Docs:** DESIGN.md §7 "Rule 3 ... filtered" bullet rewritten to D38 (what is dropped and the
+  two known trades); README limitations line; CHANGELOG 1.7.0; benchmark/README.md; version
+  bumped in the six usual places.
+- **Results (2026-12-19):**
+  - **Tests and lint:** 1353 tests pass (9 unit tests in `tests/test_cyclic_tools.py`, 5 new
+    fixtures); ruff is clean.
+  - **Mutations:** 8 of 8 caught, each by a unit test: restoring the old exclusion; dropping the
+    two-member, origin, tools-present, peer and shared-tool checks; dropping the ReAct filter; and
+    dropping the boundary exclusion.
+  - **Golden:** only the 5 new fixtures and `Support lead <-> Ops engineer` in
+    `imported_agents_crewai`.
+  - **Corpus:** exactly the 6 measured findings (default 197 -> 203; with tests 261 -> 269, as
+    measured), gaps unchanged, all labelled in `benchmark/README.md`.
+  - **Determinism:** identical across three hash seeds (fixtures, openai-cs-agents-demo,
+    openai-agents-python). **Time:** 0.97x of 6c. InjecAgent not re-run (no cycle is read there).
+  - **Version:** left at 1.6.0 for the release commit, as in Phase 6; CHANGELOG has the entry
+    under "Unreleased (planned as 1.7.0)".
+- **Independent review (2026-12-19), probes in the session scratchpad:**
+  - Docs claimed ADK and Pydantic AI loops are now found. They delegate through a tool
+    (`agent -> TOOL -> agent`), which the rule never follows. The claims were narrowed; following
+    such loops is a separate rule change, not part of D38.
+  - Two LangGraph peers with disjoint tools handing off to each other (`Command(goto=...)`) are
+    dropped as a ReAct loop. That is wider than the documented trade. **Refinement approved
+    2026-12-19:** a pair counts as ReAct only if one side has no tools or the two share a tool.
+    It still drops all 22 ReAct pairs in the corpus and fixtures (in every one, one side has no
+    tools or they share one). Corpus output is unchanged by it; new fixture
+    `vulnerable/langgraph_command_peers.py`.
+  - **Silent misses logged (extraction, not D38):**
+    - ADK `worker.tools.append(AgentTool(agent=boss))` is not read, and no gap is recorded;
+    - langgraph-swarm `create_handoff_tool` becomes one shared TOOL node with DATA_FLOW edges to
+      the agents, so swarm handoffs form no cycle and leave no gap.
+- **Logged during measurement:** LangGraph `add_conditional_edges(src, fn, ["a", "b"])` with a
+  list of destinations is reported as `dynamic_conditional_edges` instead of being read as edges
+  to `a` and `b`. Not part of D38.
