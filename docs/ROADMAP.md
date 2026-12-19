@@ -43,7 +43,7 @@ once they ship; this file tracks the plan and its status.
 | D32 | No silent placeholder nodes (approved 2026-12-17; Phase 6a) | An edge endpoint no extraction declares is reported as `undeclared_node`; a LangGraph node action that cannot be resolved to a body is reported as `unresolved_node_action` (Python as well as TypeScript). Parity fixes in the same step: Python `SandboxAgent`, `ToolNode` held in a variable, `partial(fn, ...)` / `RunnableCallable(fn, ...)` resolve to `fn`. Added at the 6a review (approved 2026-12-17): a Python SandboxAgent's `capabilities` are modeled as in JS (D25). |
 | D33 | One graph per LangGraph builder (approved 2026-12-17; Phase 6a) | Each `StateGraph(...)` builder is its own analysis unit, keyed by where it is created (like D17's server key); START/END no longer join unrelated graphs in one file. Builders join through subgraphs (D34), and (approved 2026-12-17 at the 6a review) a file's graphs also join when an edge names a node declared only in another graph of that file, such as edges added in a helper that takes the builder as a parameter, so no path is cut. |
 | D34 | Subgraphs inlined (approved 2026-12-17; Phase 6b) | A compiled graph given as a node (same file or imported) is inlined under ids `name/inner`: edges into `name` go to its entry nodes, its exit nodes lead to `name`'s successors. Approved at the 6b review (2026-12-18): the container node is kept as a pass-through (so its pauses and `trusted_boundaries` still apply), an inlined builder is not also analyzed on its own unless a copy was cut short or it was joined into another unit, and a builder compiled several times pauses only where every compile pauses. A node body calling `subgraph.invoke(...)` (or `ainvoke`/`stream`) delegates to it: DELEGATION edges to its entries and DATA_FLOW back, like a tool. |
-| D35 | Python follows imported agents (approved 2026-12-17; Phase 6c) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
+| D35 | Python follows imported agents (approved 2026-12-17; Phase 6c; departures approved 2026-12-19 at the 6c review: Pydantic AI `x.run()` delegation as a weak reference, CrewAI imported members assumed to delegate, the defining file still analyzed alone, shared tools approved only if both sides approve, every binding of a rebound agent variable kept as `var@line`, single-file scans never read test code) | Handoffs, `sub_agents`, `AgentTool`, `as_tool`, team participants and `Crew(agents=...)` naming an agent defined in another scanned file pull that agent, its tools and its own references into the referencing file's graph (hop-limited, cycle-guarded), as TypeScript already does. `cross_file_agent` is reported only where resolution fails. |
 | D36 | Node ids on collision (approved 2026-12-17; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
 | D37 | Agent to in-repo MCP server (2026-12-17: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
 
@@ -312,7 +312,7 @@ golden snapshot diff reviewed line by line (Python output will change in 3.5b; t
   come from at least two signals that are not the same call, or veto `read` -> FILE_READ when the
   node's only calls are network calls.
 
-### Phase 6 — Agent applications across files and graphs  *(design approved 2026-12-17: D32-D36, D37 deferred; split into 6a/6b/6c with a review stop after each, then 1.6.0)*
+### Phase 6 — Agent applications across files and graphs  *(design approved 2026-12-17: D32-D36, D37 deferred; split into 6a/6b/6c with a review stop after each; done 2026-12-19; version 1.6.0)*
 - Measure how often real repos split one graph across files, or connect an agent to an in-repo MCP
   server. Write a design and bring it for review. No code until approved.
 - Measured and designed 2026-12-17: [`PHASE6_DESIGN.md`](PHASE6_DESIGN.md) (D32-D36 approved,
@@ -437,7 +437,7 @@ corpus and gates run, then a fix round.
   - **Shared tools:** reported twice by tool-injection when shared by a subgraph and another graph.
   - **D36 nits:** suffix order on nested collisions.
 
-#### Phase 6c — D35  *(implemented 2026-12-18; awaiting review)*
+#### Phase 6c — D35  *(done 2026-12-18, commit 1b6c1ba; reviewed 2026-12-19: the six departures below approved; the cyclic-delegation item logged for after 1.6.0)*
 Built by orchestrated agents, in the same pattern as 6b: core (pipeline and `project.py`), parsers
 (the five Python agent frameworks), and an acceptance suite written from the spec alone
 (`tests/test_imported_agents.py`). Then an adversarial reviewer and a corpus and gates run, then a
@@ -498,7 +498,8 @@ fix round.
 - **Open items, logged here:**
   - **cyclic-delegation skips agents that have tools** (its ReAct-loop exclusion): a handoff loop
     between agents that each have tools is never reported. This is a rule question, so it is not
-    changed.
+    changed. **Decided at the review: after 1.6.0**, as its own change, measured on the corpus
+    first.
   - **Test-code false positives:** two different local tools with one name in separate test
     functions merge into one node (pre-existing; now visible through `var@line` agents).
   - **CrewAI:** a pulled member's coworkers from another crew in its own file come along (false

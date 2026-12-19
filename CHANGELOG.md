@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (roadmap Phase 6)
+## 1.6.0 (roadmap Phase 6)
 
 ### Added: Python follows imported agents (Phase 6c; D35)
 - An agent imported from another scanned file is pulled into the importing file's graph, with
