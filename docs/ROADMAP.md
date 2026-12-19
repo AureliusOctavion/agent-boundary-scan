@@ -589,3 +589,75 @@ fix round.
 - **Logged during measurement:** LangGraph `add_conditional_edges(src, fn, ["a", "b"])` with a
   list of destinations is reported as `dynamic_conditional_edges` instead of being read as edges
   to `a` and `b`. Not part of D38.
+
+### Phase 8 — Close the silent gaps  *(proposed 2026-12-19; design not yet approved; planned as 1.8.0, the last phase of this roadmap)*
+Goal: after this phase the scanner meets its own rule for every case logged so far: a known
+pattern is either modeled or reported as a gap, never passed over in silence. Anything not
+listed here moves to README "Future work" when the phase is done, and this roadmap is then closed.
+
+- **Step 0, before any code: re-probe and measure.** Reproduce every item below on 1.7.0 (some
+  were logged in Phase 6 and may have shifted), count each pattern across the 27 pinned repos,
+  and bring a design for review. Items that change what a rule reports get a decision row
+  (D39 onward) and are not coded until approved. Re-checked so far: the `function_tool as ft`
+  alias still ignores `needs_approval=True` (a CRITICAL confused-deputy is reported).
+- **8a — Silent misses** (review stop after 8a). For each, the default is to model it. Where that
+  is not tractable, report a gap (an existing `Unresolved` kind where one fits). Either way it is
+  no longer silent.
+  - ADK `worker.tools.append(AgentTool(agent=boss))` is not read. Read `.tools.append` /
+    `.extend` on ADK agents, as OpenAI Agents `handoffs.append` already is.
+  - langgraph-swarm `create_handoff_tool(agent_name=...)` is one shared TOOL node with DATA_FLOW
+    edges, so swarm handoffs form no cycle. Proposed decision: model it as a DELEGATION edge to
+    the named agent (Python). This adds findings, so it needs a D row. LangGraph.js swarm stays
+    future work.
+  - A builder compiled in another file than the one defining it takes the defining file's pause
+    marks. Apply D34's rule ("pauses only where every compile pauses") across files, so a pause
+    that only one compile has does not clear another compile's paths.
+  - A rebound agent, `worker = Agent(handoffs=[worker])`, refers to itself (a silent self-loop).
+    The right-hand side should resolve to the previous binding, as Python evaluates it.
+  - Wrong-body resolution, one defect class: `x.run` resolving to a module-level `run`
+    (`_action_funcname`'s bare-name fallback), and same-named nested functions resolving to the
+    wrong body. A wrong body can hide a sink. Fix both, or report a gap when the target is
+    ambiguous.
+  - Not followed, and no gap recorded: agents built in factories or class bodies; Pydantic AI
+    delegation inside a helper the tool calls; `import pkg.mod; pkg.mod.worker.run_sync()`;
+    `GRAPHS["ops"].invoke(...)`. Resolve the dotted module path through `ProjectIndex`. Report
+    the others as gaps unless step 0 shows a cheap, exact way to resolve them.
+- **8b — Known false positives with a mechanical fix, plus housekeeping** (review stop after 8b).
+  - The OpenAI Agents `function_tool as ft` alias (and other import aliases of the decorator) is
+    not recognized, so its approval is ignored.
+  - TS generic node actions (`humanNode<State, Update>`) are not read, so an `interrupt()` inside
+    is missed (social-media-agent).
+  - `add_conditional_edges(src, fn, ["a", "b"])` with a list path_map: read it as edges to each
+    listed node, as the dict form already is.
+  - tool-injection reports a tool twice when a subgraph and another graph share it.
+  - Some TS gaps carry the parsing file with a line from another module (`typescript/langgraph.py`,
+    `ai_sdk.py`, `openai_agents.py`). Report the right location.
+  - Housekeeping:
+    - bump the GitHub Actions on Node 20 (`actions/checkout`, `setup-python`, `upload-artifact`,
+      `download-artifact` and `github/codeql-action/upload-sarif` in `ci.yml`, `publish.yml`
+      and `action.yml`) to their Node 24 majors, checked against each action's release notes;
+    - retitle this roadmap to its real range (v1.3 – v1.8);
+    - after the release, the user moves the floating `v1` tag (still at 1.4.0) to 1.8.0.
+- **Out of scope** (each would change rule or classification semantics, so each is its own
+  decision; recorded in README "Future work" when the phase closes):
+  - cycles through an agent used as a tool (`as_tool`, ADK `AgentTool`, a Pydantic AI tool that
+    runs an agent);
+  - the invoke round trip (option 2 of the 6b item);
+  - the lethal-trifecta legs logged in Phase 0 (config env vars as private data; one `read_*`
+    fetch tool satisfying all three legs) and keyword hits such as `requestSuggestions`;
+  - CrewAI coworkers pulled in from another crew, and `manager_agent`;
+  - test-code merges of same-named tools (test code is scanned only with `--include-tests`);
+  - D37, argument-level dataflow, SARIF codeFlows, MCP resources and prompts, AG2, TypeScript
+    hand-rolled loops, CrewAI task chaining, and matching an MCP manifest to its server source;
+  - dense-graph performance (it is not a correctness problem).
+- **Tests and fixtures:** for every item, a unit test that fails on 1.7.0 and passes after the
+  change. Each item that is modeled also gets a vulnerable fixture; each false-positive fix gets
+  a safe fixture. Each item that becomes a gap gets a test asserting the gap kind and location.
+- **Gates:** the standard list. Mutations: disabling each new mechanism fails a test. The golden
+  diff is limited to the new fixtures, plus any existing fixture each item names. Corpus re-run:
+  every new or removed finding and every new or removed gap is labelled in
+  `benchmark/README.md`. InjecAgent is re-run if any change touches classification or taint.
+- **Docs:** DESIGN.md (new D rows and the limitations they remove); README limitations and
+  "Future work", which gains the out-of-scope list above; CHANGELOG 1.8.0; benchmark/README.md;
+  CLAUDE.md test count; the version bumped in the six usual places in the release commit, after
+  review.
