@@ -419,6 +419,14 @@ its own decision; details in [docs/ROADMAP.md](./docs/ROADMAP.md)):
 - **Not read:** `b = a.clone(tools=[...])`, `x.tools[i] = y`, `setattr`, ADK
   `require_confirmation` set after construction.
 - **Dense-graph performance** (60 files all referencing each other take about 4 s).
+- **Name-resolution edges (D39):** a third file importing a rebound name gets the original import,
+  not the rebound agent; same-named tools in sibling factories are one node; some older lookups
+  are not yet scope-aware (ToolNode variable checks, raw loops, SDK runners, MCP server tracing).
+- **Smaller gap refinements:** an aliased Anthropic `mcp_tool` inside a list comprehension is
+  `dynamic_tool_list` rather than `external_toolset`; an imported OpenAI Agents variable that is
+  not a tool wrapper is `unresolved_tool` (as ADK and AutoGen already report it); a failed
+  cross-file Pydantic AI helper reference is reported at the tool's `def` line, naming the
+  helper's module, rather than at the helper's `.run` line.
 
 ## Development
 
