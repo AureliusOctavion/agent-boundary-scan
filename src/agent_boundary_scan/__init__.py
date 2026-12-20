@@ -10,4 +10,4 @@ that mirror that design:
     reporting/   -> render findings as console / JSON / SARIF
 """
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"

@@ -22,7 +22,7 @@ inferred). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.7.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.8.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -263,7 +263,7 @@ Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `min-confidence` (defa
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-    rev: v1.7.0
+    rev: v1.8.0
     hooks:
       - id: agent-boundary-scan
 ```
@@ -399,6 +399,26 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 - **SARIF codeFlows** — render the full source→sink chain as thread-flow locations.
 - Correlating an MCP manifest with the server implementation source when available (upgrades
   MCP-only confidence from MEDIUM to HIGH).
+
+Left over from the v1.3 – v1.8 roadmap (each changes rule or classification semantics, so each is
+its own decision; details in [docs/ROADMAP.md](./docs/ROADMAP.md)):
+
+- **Cycles through an agent used as a tool** (OpenAI Agents `as_tool`, ADK `AgentTool`, a
+  Pydantic AI tool that runs an agent); the cyclic-delegation rule reads agent-to-agent edges only.
+- **Modeling `langgraph_supervisor`** (reported as `unmodeled_framework` since 1.8) and the
+  LangGraph invoke round trip (a graph whose node invokes its own compiled graph).
+- **Lethal-trifecta legs:** config env vars as private data; one `read_*` fetch tool satisfying all
+  three legs; keyword hits such as `requestSuggestions`.
+- **CrewAI** coworkers pulled in from another crew, and `manager_agent`.
+- **D37** and the test-code merge of same-named tools (test code is scanned only with
+  `--include-tests`).
+- **Aliases for constructors and body evidence** (`Agent`, `StateGraph`; `interrupt` imported as
+  `ask` is not seen as a pause), the decorator's `name_override`, and lambda bodies in
+  `function_tool(lambda ...)` (a gap today).
+- **TS chained builders** locate nodes at the chain's start (`new StateGraph(`), not at `.addNode`.
+- **Not read:** `b = a.clone(tools=[...])`, `x.tools[i] = y`, `setattr`, ADK
+  `require_confirmation` set after construction.
+- **Dense-graph performance** (60 files all referencing each other take about 4 s).
 
 ## Development
 

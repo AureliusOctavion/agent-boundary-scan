@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (planned as 1.8.0, roadmap Phase 8)
+## 1.8.0 (roadmap Phase 8)
 
 ### Fixed: patterns that were missed without a gap (Phase 8a)
 - **Names resolve by Python's scoping rules (D39).** A node action, a tool held in a variable or

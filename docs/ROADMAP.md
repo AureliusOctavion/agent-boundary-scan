@@ -5,6 +5,9 @@ frameworks, TypeScript/JavaScript, hand-rolled loops, multi-file projects) witho
 precision or determinism of what already works. `DESIGN.md` stays the source of truth for decisions
 once they ship; this file tracks the plan and its status.
 
+**Status: closed with 1.8.0 (2026-12-20).** Every phase is done. Work not done here is listed in
+README "Future work"; a new roadmap starts from that list.
+
 ## Signed-off decisions
 
 | # | Decision | Choice |
@@ -593,7 +596,7 @@ fix round.
   list of destinations is reported as `dynamic_conditional_edges` instead of being read as edges
   to `a` and `b`. Not part of D38.
 
-### Phase 8 — Close the silent gaps  *(proposed 2026-12-19; design approved 2026-12-19: D39, D40; planned as 1.8.0, the last phase of this roadmap)*
+### Phase 8 — Close the silent gaps  *(proposed 2026-12-19; design approved 2026-12-19: D39, D40, D41; done 2026-12-20, commits 7afb436 (8a) and 8f6e7d8 (8b); reviewed 2026-12-20; version 1.8.0, the last phase of this roadmap)*
 Goal: after this phase the scanner meets its own rule for every case logged so far: a known
 pattern is either modeled or reported as a gap, never passed over in silence. Anything not
 listed here moves to README "Future work" when the phase is done, and this roadmap is then closed.
@@ -771,6 +774,8 @@ listed here moves to README "Future work" when the phase is done, and this roadm
     1872 -> 1866; each labelled in `benchmark/README.md`.
   - **Determinism:** identical under three hash seeds. **Time:** 1.04x of 8a by default, 1.05x
     with tests.
+  - **Version:** bumped to 1.8.0 in the release commit, after review. The review items below were
+    settled as recommended: kept as they are, and the open ones moved to README "Future work".
   - **For the review:**
     - social-media-agent: a `humanNode` that fetches a URL from the human's reply is an untrusted
       source (8 findings now that the generic action is read); a rule question, unchanged;
