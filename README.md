@@ -418,6 +418,10 @@ its own decision; details in [docs/ROADMAP.md](./docs/ROADMAP.md)):
 - **TS chained builders** locate nodes at the chain's start (`new StateGraph(`), not at `.addNode`.
 - **Not read:** `b = a.clone(tools=[...])`, `x.tools[i] = y`, `setattr`, ADK
   `require_confirmation` set after construction.
+- **Precision (measured on 1.8.0, `benchmark/README.md`):** let a body that was read and shows no
+  dangerous call outrank name keywords; treat environment variables as credentials only when the
+  value reaches the model or an output; count `input()` y/N confirmations and regex checks that
+  reject by `return` as boundaries.
 - **Dense-graph performance** (60 files all referencing each other take about 4 s).
 - **Name-resolution edges (D39):** a third file importing a rebound name gets the original import,
   not the rebound agent; same-named tools in sibling factories are one node; some older lookups

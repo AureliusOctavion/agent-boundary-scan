@@ -30,6 +30,50 @@ sink recall from 30% to 44% with **zero** new false positives on the real-repo c
 
 ## Robustness + precision on real repos
 
+### Precision triage of 1.8.0 (all 206 default-scan findings, 2026-12-20)
+
+Every default-scan finding of the 27 pinned repos was read against its source code, by five
+reviewers splitting the repos, with file:line evidence per finding. Labels: **TP** (the path is
+real and exploitable in principle), **by design** (correct under the rules, but the code exists to
+do that: shell examples, demo MCP servers, handoff meshes), **weak** (rests on a thin heuristic the
+code does not confirm), **FP** (the scanner is wrong). A sample of labels was re-read by a second
+reader, and each cause below was confirmed in the scanner's code.
+
+| Confidence | Findings | TP | By design | Weak | FP | Scanner correct (TP + by design) |
+|---|---|---|---|---|---|---|
+| HIGH | 88 | 12 | 38 | 22 | 16 | 57% (76% excluding weak) |
+| MEDIUM | 15 | 0 | 7 | 4 | 4 | 47% |
+| LOW | 103 | 0 | 9 | 11 | 83 | 9% |
+| **All** | **206** | **12** | **54** | **37** | **103** | **32%** |
+
+By rule: tool-injection 30 of 38 correct (9 TP: `eval` / `Function` calculators, and unguarded
+shell tools); confused-deputy 28 of 139; cyclic-delegation 6 of 9 (handoff meshes, by design);
+lethal-trifecta 2 of 14; guardrail-only 0 of 6.
+
+Causes of the 140 FP and weak findings, in order (each one is a deliberate design choice, not a bug;
+changing any of them changes classification semantics):
+1. **Name and description keywords (73):** the LOW keyword pass (`graph/classify.py`) runs even
+   when the body was read and shows no dangerous call, so stubs (`send_email` returning
+   `{success: true}`), routers (`routePostWebSearch`) and nodes in an app about posts become sinks.
+   An MCP `readOnlyHint: true` does not override it. `--min-confidence MEDIUM` drops 83 FP of the
+   103 LOW findings, 9 by design and no TP.
+2. **Any environment variable is a credential (38):** `os.getenv` / `process.env`
+   (`graph/call_tables.py`) is CREDENTIAL_ACCESS whatever it reads, so a node that reads its own
+   API key becomes a CRITICAL sink, often as both the source and the sink of a one-node path, and
+   most lethal-trifecta findings rest on it (logged in Phase 0).
+3. **Boundaries the rules do not count (10):** human y/N prompts written as `input()` in
+   hand-written loops, function-valued `needsApproval` (D19), a regex check that rejects by
+   `return` rather than `throw` (§3), strip-only sanitizers, fixed-origin URL allowlists.
+4. **Smaller:** a description naming another tool (`search_nodes`) makes a source (8 sources
+   misclassified); single-agent control loops reported as delegation cycles, one through tools
+   loaded at run time (3); the invoke round trip (4, DESIGN.md §7); prompt-template `.replace()`
+   read as a guardrail, so two confused-deputy paths are reported as guardrail-only.
+
+**What this means:** HIGH-confidence findings are mostly right (57%, or 76% when the env-key
+findings are set aside), and LOW is a recall net, not a verdict. Use `--min-confidence MEDIUM`
+when noise matters. Raising precision means changing the keyword pass, the env-var rule and the
+boundary set, each its own decision (README "Future work").
+
 ### Baseline (5 repos pinned to exact commits, measured 2026-12-05)
 
 The repo set is pinned in `benchmark/benchmark.py`, so these numbers are reproducible and every
