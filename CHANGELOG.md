@@ -36,6 +36,40 @@
 - **Effect on the pinned corpus:** no change in any default scan. In test code, +5 findings and
   +83 gaps; each is labelled in `benchmark/README.md`.
 
+### Fixed: remaining silent gaps (Phase 8b)
+- **Swarm loops are reported in every shape (D41).** A handoff edge is never part of a ReAct
+  loop, so D38's filter no longer drops a swarm pair where one agent has tools and the other only
+  hands back, or where both share a tool.
+- **`langgraph_supervisor`** (`create_supervisor`, its handoff and forward-message tools) is
+  reported as `unmodeled_framework` (new gap kind) at each call. Up to 1.7.0 it was silent, and its
+  handoff tool was a shared FILE_WRITE node.
+- **List path maps:** `add_conditional_edges(src, fn, ["a", "b"])` gives an edge to each listed
+  node; a computed element is `dynamic_conditional_target`. Up to 1.7.0 the call was one
+  `dynamic_conditional_edges` gap and its edges were lost.
+- **`function_tool(fn, ...)` called as a function** (OpenAI Agents), inline, in a variable or
+  imported, is read like the decorator: `fn`'s body, `name_override`, `needs_approval` and
+  guardrails. A lambda is `dynamic_tool_ref`.
+- **Framework callables imported under another name** (`function_tool as ft`, `ToolNode as TN`,
+  `HumanInTheLoopMiddleware as HITL`, `InterruptOnConfig`, `partial`, Pydantic AI `Tool` and
+  toolsets, ADK, AutoGen, Anthropic and raw-loop wrappers) keep their meaning. Up to 1.7.0 an
+  aliased approval was ignored (a false positive) and an aliased wrapper was missed.
+- **Attribute tool references** (`tools=[obj.attr]`) resolve by D39's rules; an unknown receiver
+  next to a same-named function is `unresolved_tool` instead of reading that function.
+- **A wrapper rebound inside a function** is no longer followed to a module-level import of the
+  same name (ADK, AutoGen, Pydantic AI).
+- **Pydantic AI helpers in another file:** an agent the helper runs is resolved in the helper's
+  module, so delegation is followed even when the tool's file cannot name the agent (it was a
+  `cross_file_agent` gap).
+- **TypeScript:** generic node actions and handlers (`humanNode<S, U>`) are read (they were
+  `unresolved_node_action`, and their pauses were not seen); every gap names the file its line is
+  in (a gap in an imported file carried the importer's name); tool name hints are bare
+  identifiers.
+- **Effect on the pinned corpus** (against 8a): default scans +2 findings in social-media-agent
+  (6 removed through the unread `humanNode`, 8 added now that its body is read) and +1 in
+  open_deep_research (a path behind a list path map); gaps -9 by default, -6 with tests. Each
+  change is labelled
+  in `benchmark/README.md`.
+
 ## 1.7.0 (roadmap Phase 7)
 
 ### Changed: cyclic delegation through agents that have tools (D38)

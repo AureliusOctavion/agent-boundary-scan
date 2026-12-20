@@ -153,7 +153,7 @@ def scan_tool(
             (body_module, body) if body.type in FUNCTION_TYPES else _handler(body_module, body)
         )
         if function is None:
-            result.unresolved.append(_gap("unresolved_handler", at, module.path, name))
+            result.unresolved.append(_gap("unresolved_handler", at, module, name))
         else:
             before = len(result.unresolved)
             calls, rejection, allowlist = scan_handler(

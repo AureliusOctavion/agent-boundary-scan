@@ -21,7 +21,7 @@ from __future__ import annotations
 import ast
 import builtins
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -172,6 +172,9 @@ class Symbols(dict):
         self.module_aliases: dict[str, tuple[str, int, int]] = {}
         self.bound: set[str] = set()
         self.star_import = False
+        # frozenset of canonical names -> their FrameworkNames in this module (see
+        # `_module_framework_names`).
+        self.framework_cache: dict[frozenset[str], FrameworkNames] = {}
 
     def get(self, key, default=None):
         """A local definition, else (in a project) the definition an import of `key` refers to."""
@@ -787,6 +790,7 @@ def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
     """Variables bound to a call of one of the constructor `names`: `x = Name(...)` -> {x: call}.
 
     Also `x: T = Name(...)` and a generic `x = Name[T](...)`. First binding wins, in source order.
+    `names` may be a FrameworkNames (matched through the module's imports).
     """
     out: dict[str, ast.Call] = {}
     for node in ast.walk(tree):
@@ -799,7 +803,7 @@ def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
         if not isinstance(value, ast.Call):
             continue
         func = value.func.value if isinstance(value.func, ast.Subscript) else value.func
-        if _last_name(func) in names:
+        if _name_match(func, names):
             for target in targets:
                 if isinstance(target, ast.Name):
                     out.setdefault(target.id, value)
@@ -996,22 +1000,27 @@ class ImportTables:
     (else `a`). `star`: the module has a module-level `from m import *` (any `m`), so a name it
     never binds itself may come from there. `local`: every name the module binds anywhere other
     than by import (assignments, parameters, `def` / `class`, loop and `with` targets), plus the
-    builtins: such a name is never taken to come from a star import.
+    builtins: such a name is never taken to come from a star import. `origins`: (local name, the
+    name it is imported as) for each `from m import x [as y]`, so `framework_names` can tell
+    `from agents import function_tool as ft` from an unrelated `ft`.
     """
 
     names: frozenset[str]
     modules: frozenset[str]
     star: bool = False
     local: frozenset[str] = frozenset()
+    origins: frozenset[tuple[str, str]] = frozenset()
 
 
 def _import_tables(tree: ast.Module) -> ImportTables:
     names: set[str] = set()
     modules: set[str] = set()
+    origins: set[tuple[str, str]] = set()
     local: set[str] = set(dir(builtins))
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             names |= {a.asname or a.name for a in node.names if a.name != "*"}
+            origins |= {(a.asname or a.name, a.name) for a in node.names if a.name != "*"}
         elif isinstance(node, ast.Import):
             modules |= {a.asname or a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
@@ -1024,7 +1033,80 @@ def _import_tables(tree: ast.Module) -> ImportTables:
     star = any(isinstance(stmt, ast.ImportFrom) and any(a.name == "*" for a in stmt.names)
                for stmt, _ in _module_statements(tree.body))
     return ImportTables(names=frozenset(names), modules=frozenset(modules), star=star,
-                        local=frozenset(local))
+                        local=frozenset(local), origins=frozenset(origins))
+
+
+@dataclass(frozen=True)
+class FrameworkNames:
+    """The framework callables `canonical` (a decorator such as `function_tool`, a tool wrapper
+    such as `FunctionTool`) as one module writes them, resolved through its imports
+    (`framework_names`).
+
+    `bare`: local name -> canonical name for a bare call or decorator. `from agents import
+    function_tool as ft` makes `ft` one. A canonical name not imported, or imported as itself,
+    keeps matching as before (a project's own `function_tool`, or one from a star import, is
+    still read as the framework's: a decorator's approval is never ignored for the name alone).
+    A canonical name imported as an alias of something else (`from m import other as
+    function_tool`) is that other thing and does not match. An attribute (`agents.function_tool`,
+    `ag.function_tool` for `import agents as ag`) matches by its last name, as before."""
+
+    canonical: frozenset[str]
+    bare: Mapping[str, str]
+
+    def match(self, func: ast.expr | None) -> str | None:
+        """The canonical name `func` (a callee or a bare decorator) stands for, else None."""
+        if isinstance(func, ast.Name):
+            return self.bare.get(func.id)
+        if isinstance(func, ast.Attribute) and func.attr in self.canonical:
+            return func.attr
+        return None
+
+
+def framework_names(names, imports: ImportTables) -> FrameworkNames:
+    """`names` as the module with these `imports` names them (see FrameworkNames)."""
+    canonical = frozenset(names)
+    origins: dict[str, set[str]] = {}
+    for local, original in imports.origins:
+        origins.setdefault(local, set()).add(original)
+    bare = {name: name for name in canonical if name not in origins or name in origins[name]}
+    for local in sorted(origins):
+        hit = sorted(origins[local] & canonical)
+        if hit:
+            bare.setdefault(local, hit[0])
+    return FrameworkNames(canonical=canonical, bare=bare)
+
+
+def _original_name(func: ast.expr | None, imports: ImportTables) -> str | None:
+    """A callee's last name, or for a bare name imported under an alias (`from m import X as
+    Y`, one such import) the name it was imported as: for matching by a pattern (`*Toolset`)
+    rather than a fixed set."""
+    if isinstance(func, ast.Name):
+        originals = sorted({o for local, o in imports.origins if local == func.id})
+        if len(originals) == 1:
+            return originals[0]
+    return _last_name(func) if func is not None else None
+
+
+def _name_match(func: ast.expr | None, names) -> str | None:
+    """The one place a callee is matched to framework `names`: through the module's imports when
+    `names` is a FrameworkNames, else by its last name (a plain set, as before)."""
+    if isinstance(names, FrameworkNames):
+        return names.match(func)
+    last = _last_name(func) if func is not None else None
+    return last if last in names else None
+
+
+def _module_framework_names(funcdefs, names):
+    """`framework_names` for the module `funcdefs` indexes (cached on it); `names` unchanged when
+    the module is not known (a plain dict of defs)."""
+    tree = getattr(funcdefs, "tree", None)
+    if not isinstance(tree, ast.Module):
+        return names
+    key = frozenset(names)
+    cache = funcdefs.framework_cache
+    if key not in cache:
+        cache[key] = framework_names(key, _import_tables(tree))
+    return cache[key]
 
 
 def _strict_dotted(expr: ast.expr) -> str | None:
@@ -1149,6 +1231,7 @@ def _unwrap_tools(
     elements, names whose wrapper sets `approval_kw=True`, details of unresolvable parts). The
     caller reports the unresolvable parts, since the returned list no longer contains them.
     `bound` maps variables to the wrapper call they hold (`t = FunctionTool(fn)`; tools=[t]).
+    `wrappers` may be a FrameworkNames, so an import alias (`FunctionTool as FT`) is a wrapper too.
     """
     if expr is None:
         return None, set(), []
@@ -1158,7 +1241,7 @@ def _unwrap_tools(
     for element in elements:
         if isinstance(element, ast.Name) and bound and element.id in bound:
             element = bound[element.id]
-        if isinstance(element, ast.Call) and _last_name(element.func) in wrappers:
+        if isinstance(element, ast.Call) and _name_match(element.func, wrappers):
             inner = (element.args[0] if element.args else None) or _kwarg(element, "func") \
                 or _kwarg(element, "function")
             if inner is not None:
@@ -1181,6 +1264,8 @@ def _link_imported_wrappers(
     node_ids: set[str],
     p: Path,
     line: int,
+    name_kw: str | None = None,
+    on_wrapper: Callable[[str, ast.Call, Path], None] | None = None,
 ) -> tuple[ast.List | None, set[str], set[str]]:
     """A tool wrapper bound in another scanned file: `diag = FunctionTool(fn, ...)` in tools.py,
     `from tools import diag` (or `import tools` and `tools.diag`) here, `tools=[diag]`.
@@ -1195,6 +1280,11 @@ def _link_imported_wrappers(
     wrapper call this parser knows (`diag = make_tool(fn)`), in a file that cannot be parsed, or
     whose wrapped function cannot be named, is reported as `unresolved_tool` and also left to the
     ordinary linker, so the tool still exists (classified by its name) and the gap is visible.
+
+    `name_kw`: a literal keyword of the wrapper call that names the tool (`name_override=`),
+    else the wrapped function's name. `on_wrapper(tool id, wrapper call, defining file)` lets a
+    parser read its own marks on the call there (approval that is not a plain `True`,
+    guardrails).
     """
     project = module.project
     if tools is None or project is None:
@@ -1207,7 +1297,8 @@ def _link_imported_wrappers(
         name = _strict_dotted(element) if isinstance(element, (ast.Name, ast.Attribute)) else None
         root = name.split(".")[0] if name else None
         if name is None or dict.get(sym, root) is not None or not (
-                root in sym.imports or ("." in name and root in sym.module_aliases)):
+                root in sym.imports or ("." in name and root in sym.module_aliases)) \
+                or _bound_locally(sym, root, element):
             kept.append(element)
             continue
         found = _wrapper_bindings(project, sym, name)
@@ -1215,7 +1306,10 @@ def _link_imported_wrappers(
             kept.append(element)
             continue
         path, calls = found
-        inners = [(c, _wrapped_function(c) if _last_name(c.func) in wrappers else None)
+        there = wrappers
+        if isinstance(wrappers, FrameworkNames):  # the calls are written in the defining file
+            there = _module_framework_names(project.symbols(path), wrappers.canonical)
+        inners = [(c, _wrapped_function(c) if _name_match(c.func, there) else None)
                   for c in calls]
         if not inners or any(inner is None for _, inner in inners):
             result.unresolved.append(Unresolved(
@@ -1228,12 +1322,30 @@ def _link_imported_wrappers(
             continue
         for call, inner in inners:
             tool_id = _action_funcname(inner)
-            _link_tools(owner_id, ast.List(elts=[inner], ctx=ast.Load()), project.symbols(path),
-                        result, node_ids, p, line)
+            named = _str_kwarg(call, name_kw) if name_kw else None
+            if named and isinstance(inner, (ast.Name, ast.Attribute)):
+                tool_id = named
+                _ensure_tool_node(named, project.symbols(path), result, node_ids, p, line,
+                                  site=inner, name=_action_funcname(inner))
+                result.edges.append(Edge(source=owner_id, target=named,
+                                         kind=EdgeKind.DELEGATION))
+            else:
+                _link_tools(owner_id, ast.List(elts=[inner], ctx=ast.Load()),
+                            project.symbols(path), result, node_ids, p, line)
             linked.add(tool_id)
+            if on_wrapper is not None:
+                on_wrapper(tool_id, call, path)
             if approval_kw and _is_true(_kwarg(call, approval_kw)):
                 approved.add(tool_id)
     return ast.List(elts=kept, ctx=ast.Load()), approved, linked
+
+
+def _bound_locally(sym: Symbols, name: str, site: ast.AST) -> bool:
+    """Is `name` bound (by a def or otherwise) in a function enclosing `site`? Then it is that
+    local binding, not the module's import of the name."""
+    chain = sym._chain(site, inclusive=False) or []
+    return any(name in sym.scoped.get(id(scope), {}) or name in sym._bindings(scope)
+               for scope in chain if scope is not sym.tree)
 
 
 def _wrapped_function(call: ast.Call) -> ast.expr | None:
@@ -1706,6 +1818,7 @@ def _ensure_tool_node(
     line: int,
     ref: str | None = None,
     site: ast.AST | None = None,
+    name: str | None = None,
 ) -> None:
     """Create a TOOL node once; a tool shared across agents is reused, not flagged as duplicate.
 
@@ -1716,20 +1829,38 @@ def _ensure_tool_node(
 
     `site`: where the bare name is used, so it is resolved by scope (D39). A name whose only
     definitions are in functions or classes that do not enclose the use is `unresolved_tool`.
+    `name`: the bare name to resolve at `site` when the tool's id is another (`function_tool(fn,
+    name_override="x")`), else `tool_name`.
+
+    A `site` that is an attribute (`tools=[obj.run]`) resolves as a node action does (D39,
+    `_action_definition`): `self.` / `cls.` in the class, a receiver built from a class of the
+    module, or a module imported here. Anything else is `unresolved_tool` when a def of that name
+    exists in the file, never that def: the receiver's type is unknown.
     """
     if tool_name in node_ids:
         return
+    looked_up = name or tool_name
     funcdef = _definition(funcdefs, ref) if ref else None
-    if funcdef is None and site is not None:
-        funcdef = _definition_at(funcdefs, tool_name, site, result.unresolved, str(p), line)
-        reason = (funcdefs.shadow_reason(tool_name, site)
+    if isinstance(site, ast.Attribute):
+        funcdef = _action_definition(funcdefs, site, result.unresolved, str(p), line)
+        if funcdef is None and dict.get(funcdefs, site.attr) is not None:
+            result.unresolved.append(Unresolved(
+                kind="unresolved_tool",
+                detail=f"{ast.unparse(site)[:80]}: the receiver's type is not known, so it is not"
+                       f" matched to a function named {site.attr}; the tool's body is not"
+                       " analyzed",
+                file=str(p), line=line,
+            ))
+    elif funcdef is None and site is not None:
+        funcdef = _definition_at(funcdefs, looked_up, site, result.unresolved, str(p), line)
+        reason = (funcdefs.shadow_reason(looked_up, site)
                   if funcdef is None and isinstance(funcdefs, Symbols) else None)
-        if reason is None and funcdef is None and dict.get(funcdefs, tool_name) is not None:
+        if reason is None and funcdef is None and dict.get(funcdefs, looked_up) is not None:
             reason = "its only definitions are in functions or classes that do not enclose this use"
         if reason is not None:
             result.unresolved.append(Unresolved(
                 kind="unresolved_tool",
-                detail=f"{tool_name}: {reason}; the tool's body is not analyzed",
+                detail=f"{looked_up}: {reason}; the tool's body is not analyzed",
                 file=str(p), line=line,
             ))
     elif funcdef is None:
@@ -1779,7 +1910,8 @@ def _link_tools(
     if tools_expr is None:
         return  # e.g. a factory call with no tools argument -> model the agent node only.
 
-    if isinstance(tools_expr, ast.Call) and _last_name(tools_expr.func) == "ToolNode":
+    if isinstance(tools_expr, ast.Call) and _name_match(
+            tools_expr.func, _module_framework_names(funcdefs, {"ToolNode"})):
         tools_expr = tools_expr.args[0] if tools_expr.args else None
         if tools_expr is None:
             result.unresolved.append(
@@ -1814,7 +1946,11 @@ def _link_tools(
             continue
         target = element.func if isinstance(element, ast.Call) else element
         ref = _dotted_name(target) if isinstance(target, ast.Attribute) else None
-        site = target if isinstance(target, ast.Name) else None
+        # A bare name, or an attribute reference to a function (D39); a call keeps the callee
+        # name lookup, as a node action does (`toolkit.make_tool()`).
+        site = target if isinstance(target, ast.Name) or target is element else None
+        if isinstance(site, ast.Attribute):
+            ref = None
         _ensure_tool_node(tool_name, funcdefs, result, node_ids, p, line, ref, site)
         result.edges.append(Edge(source=owner_id, target=tool_name, kind=EdgeKind.DELEGATION))
 

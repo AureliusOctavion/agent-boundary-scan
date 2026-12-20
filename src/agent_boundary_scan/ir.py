@@ -197,6 +197,9 @@ class Edge(BaseModel):
     target: str  # node id
     kind: EdgeKind
     graph: str | None = None  # the LangGraph builder the edge belongs to (D33), as on Node
+    # D41: a handoff between agents (langgraph-swarm `create_handoff_tool`), not a tool loop, so
+    # the D38 ReAct filter never drops a cycle through it.
+    handoff: bool = False
 
 
 class Unresolved(BaseModel):
@@ -215,7 +218,7 @@ class Unresolved(BaseModel):
 class AgentRef(BaseModel):
     """D35: a reference to an agent this file does not define, through an import: `name` as
     written (`worker`, or `mod.worker` for an imported module's attribute). Edges of this file name
-    it by `name`; the pipeline resolves it to the defining file's agent and pulls that agent in."""
+    it by `key`; the pipeline resolves it to the defining file's agent and pulls that agent in."""
 
     name: str
     line: int | None = None
@@ -223,6 +226,15 @@ class AgentRef(BaseModel):
     # `conn.run(sql)` is common). Its failure is reported only when the name resolves into the
     # scanned code; an object from outside it stays silent, like an unresolved helper call.
     weak: bool = False
+    # The module `name` is resolved in, as the project index keys it, when that is not the file
+    # recording the ref (Pydantic AI: an agent run by a helper defined in another scanned file).
+    module: str | None = None
+
+    @property
+    def key(self) -> str:
+        """The edge endpoint naming this ref: `name`, or `name@module` for one resolved in another
+        module (never a Python name, so never one of the recording file's own ids)."""
+        return self.name if self.module is None else f"{self.name}@{self.module}"
 
 
 class ExtractionResult(BaseModel):

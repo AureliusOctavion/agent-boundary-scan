@@ -581,8 +581,10 @@ internal id (JSON/SARIF keep the stable id).
     local agent is `worker@line`. A file that imports the rebound name from that module still gets
     the original import (the index follows imports before local bindings).
   - **Pydantic AI (1.8):** delegation inside a helper the tool calls is followed, as `_scan_body`
-    follows helpers (bounded). A helper in another file whose agent the tool's file cannot name
-    is `cross_file_agent`. A longer receiver (`pkg.mod.worker.run_sync()`) delegates only when
+    follows helpers (bounded). An agent run by a helper in another file is resolved in that
+    helper's module (the reference carries the module, `AgentRef.module`), so it is followed even
+    when the tool's file cannot name it; a failure is `cross_file_agent` at the tool, naming the
+    module. A longer receiver (`pkg.mod.worker.run_sync()`) delegates only when
     `pkg.mod.worker` resolves to a binding in a scanned module; otherwise (`anyio.lowlevel.x.run`)
     it stays silent, as library calls do.
   - **Dense graphs:** 60 files all referencing each other take about 4 s, against 0.3 s with no
@@ -630,8 +632,43 @@ internal id (JSON/SARIF keep the stable id).
     module); a project's own function of that name is still a tool.
   - Names are matched to the agents' `name=`, preferring agents in the same graph.
   - A name that matches no agent is `undeclared_node` (D32). A computed name is `dynamic_handoff`.
-  - Not modeled: `langgraph_supervisor` (`create_supervisor`, its `create_handoff_tool`), which is
-    a silent gap today, and LangGraph.js `createHandoffTool`.
+  - Not modeled, reported: `langgraph_supervisor` (`create_supervisor`, its
+    `create_handoff_tool` and `create_forward_message_tool`) is `unmodeled_framework` at each call
+    (1.8, Phase 8b; up to 1.7 it was silent, and its handoff tool was a shared FILE_WRITE
+    node). Its workers are still extracted. Not modeled: LangGraph.js `createHandoffTool`.
+- **List path maps (1.8, roadmap Phase 8b).** `add_conditional_edges(src, fn, ["a", "b"])` with a
+  list or tuple is read like the dict form: an edge to each listed node (START / END included); a
+  computed element is `dynamic_conditional_target`. Up to 1.7 the whole call was
+  `dynamic_conditional_edges` and its edges were lost.
+- **Tool forms and aliases (Python, 1.8, roadmap Phase 8b).**
+  - **`function_tool(fn, ...)` called as a function** (OpenAI Agents), inline, held in a
+    variable or imported from another file, is the tool `fn` would be with the decorator: named
+    by a literal `name_override`, else by `fn`; `fn`'s body is read (resolved by scope, D39);
+    `needs_approval` follows D19/D22, and its guardrails count. A lambda is `dynamic_tool_ref`.
+    Up to 1.7 the call form was missed with no gap (only a keyword guess on the variable's
+    name). The decorator's `name_override` is still not read.
+  - **Framework names through imports.** A decorator, wrapper or configuration imported under
+    another name (`from agents import function_tool as ft`, `ToolNode as TN`,
+    `HumanInTheLoopMiddleware as HITL`, `InterruptOnConfig`, `partial`, Pydantic AI `Tool`,
+    `FunctionToolset`, `ApprovalRequiredToolset`, ADK `FunctionTool` / `AgentTool` / toolsets,
+    AutoGen `FunctionTool` / `Handoff`, Anthropic `beta_tool`, `pydantic_function_tool`) is
+    matched by what it was imported as, so an aliased approval still approves (up to 1.7 it was
+    dropped: a false positive) and an aliased wrapper is read. A project's own callable of the
+    same name is matched by name, as before; a name imported as an alias of something else is
+    not. Constructors (`Agent`, `StateGraph`, `Crew`, ...) are still matched by name, and so is
+    body evidence (`interrupt` imported as `ask` is not seen as a pause).
+  - **Attribute tool references (D39).** `tools=[obj.attr]` is resolved as node actions are:
+    `self.` / `cls.`, a receiver built from a module class, an imported module. Otherwise it is
+    `unresolved_tool` when the file defines a function of that name; up to 1.7 that function's
+    body was read, the wrong one when it was unrelated.
+  - A wrapper imported at module level but rebound inside a function is no longer followed to
+    the import (it was, for ADK, AutoGen and Pydantic AI).
+- **TypeScript generics and gap locations (1.8, roadmap Phase 8b).** A generic node action or
+  handler (`humanNode<S, U>`) is read through its type arguments, as `as T` / `satisfies T` /
+  `x!` already were; up to 1.7 it was `unresolved_node_action`, and a pause in its body was not
+  seen. A tool's name hint is the bare identifier (not `run as any`). Every TS gap names the file
+  its line is in: a gap found in an imported file carried the importing file's name, and a tool
+  list built in another file is reported at that expression.
 - **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
   parser: one graph per builder (D33); conditional edges without a literal path map, computed node names
   and edges are reported, not guessed. Node functions, tools and tool lists returned by a function
@@ -797,9 +834,10 @@ internal id (JSON/SARIF keep the stable id).
   setups) and LangGraph supervisors whose workers have tools. Delegation through a tool (OpenAI
   Agents `as_tool`, ADK `AgentTool`, a Pydantic AI tool running another agent) is
   `agent -> TOOL -> agent` and is not followed: the rule reads agent-to-agent edges only.
-  Since D40, two langgraph-swarm agents that hand off to each other are LangGraph nodes too, so the
-  filter also drops a swarm pair of this shape: one agent with tools and one with only a handoff
-  back, or two agents that share a tool. Two swarm agents with different tools are reported. Agents that can delegate around in loops are reported once per strongly
+  Handoff edges are not ReAct edges (D41, 1.8): the filter drops a pair only when no edge between
+  the two is a handoff (the D40 swarm handoffs), so every swarm loop that reaches a sink is
+  reported, including one agent with tools and one with only a handoff back, and two agents
+  sharing a tool. Agents that can delegate around in loops are reported once per strongly
   connected component, with one shortest example cycle and every member listed (linear time; up
   to 1.2 every elementary cycle was enumerated, a fully connected 12-agent graph did not finish in
   100s, and only the first 50 cycles were kept without saying so). The trades: a LangGraph

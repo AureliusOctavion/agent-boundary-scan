@@ -164,6 +164,34 @@ repo. With tests: findings 269 -> 274, gaps 1789 -> 1872. Every change is in tes
   langgraph). Scan time 1.07x of 1.7.0 by default, 1.14x with tests (parallel runs, noisy).
   InjecAgent was not re-run: no classification or taint code changed.
 
+**Phase 8b (remaining silent gaps: D41 handoffs vs ReAct loops, `create_supervisor` gap, list path
+maps, `function_tool(fn)`, framework aliases, attribute tool refs, TS generics and gap locations;
+2026-12-19), same pins, compared with 8a.** Default scan: findings 203 -> 206, gaps 432 -> 423.
+With tests: findings 274 -> 277, gaps 1872 -> 1866.
+- **social-media-agent, findings 42 -> 44, -6 `unresolved_node_action` (default and tests):** the
+  generic `humanNode<S, U>` actions are now read. Removed: 4 HIGH/LOW confused-deputy paths and 2
+  HIGH/LOW cycles through the unread node (a cycle through an interrupt does not count). Added: 7
+  confused-deputy (2 CRITICAL/HIGH x2 graphs, 3 HIGH/LOW) and 1 lethal-trifecta HIGH/HIGH from
+  `humanNode` itself: after its `interrupt()` it fetches an image URL taken from the human's reply,
+  so it is an untrusted source, and a boundary never clears its own source node. The repo's
+  non-generic `humanNode` already had the same finding in 8a. True positives under the current
+  model.
+- **open_deep_research, findings 13 -> 14, -3 `dynamic_conditional_edges`:** list path maps are
+  read; the new HIGH/LOW confused-deputy (`src/legacy/graph.py`, `search_web -> write_section ->
+  gather_completed_sections -> write_final_sections`) was hidden behind one. True positive.
+- **langgraph:** -1 `dynamic_conditional_edges` +1 `dynamic_conditional_target` by default
+  (`chat_agent_executor.py`, a computed list element); with tests -12 / +1.
+- **openai-agents-python tests:** -66 `unresolved_tool` (tools from `function_tool(fn)` are now
+  read through `fn`), +78 `dynamic_tool_ref` (`function_tool(lambda ...)`), +1
+  `conditional_approval` (a non-literal `needs_approval`, now read). Findings unchanged.
+- **pydantic-ai tests:** +1 `unresolved_tool` (`FunctionToolset([case.tool])` next to a `def tool`
+  in `tests/test_ag_ui.py`; attribute tool refs, D39). Correct gap.
+- **Gap locations (no count change):** 6 TS gaps move to the file their line is in
+  (agents-from-scratch-ts, langgraphjs `langgraph-cua`, open-canvas, social-media-agent x3).
+- **Unchanged:** every other repo. Output is deterministic (three hash seeds; openai-agents-python,
+  social-media-agent, langgraph with tests). Scan time 1.04x of 8a by default, 1.05x with tests
+  (parallel runs, noisy). InjecAgent not re-run: no classification or taint code changed.
+
 **Phase 6c (Python follows imported agents, D35, 2026-12-18), same pins.** Default scan: findings
 194 -> 197, gaps 394 -> 432; with tests 245 -> 261 and 1123 -> 1789. No finding disappeared.
 - **adk-samples:** its 17 `cross_file_agent` gaps all resolve. One new real path, in

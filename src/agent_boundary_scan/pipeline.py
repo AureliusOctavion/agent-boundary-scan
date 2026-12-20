@@ -526,7 +526,8 @@ def _inline_unit(
         for index in successors:
             path, e = store[index]
             for s in exits:
-                add(path, Edge(source=s, target=e.target, kind=e.kind, graph=e.graph))
+                add(path, Edge(source=s, target=e.target, kind=e.kind, graph=e.graph,
+                               handoff=e.handoff))
 
     inlined = {k for i, k in enumerate(instances) if i not in cut}
     return nodes, [item for i, item in enumerate(store) if i not in dead], inlined
@@ -572,7 +573,7 @@ def _copy(
 
     edges = [
         (path, Edge(source=rename(e.source), target=rename(e.target), kind=e.kind,
-                    graph=container.graph))
+                    graph=container.graph, handoff=e.handoff))
         for path, e in content.edges
         if e.source not in _CONTROL_IDS and e.target not in _CONTROL_IDS
     ]
@@ -715,7 +716,7 @@ class _ImportedAgents:
                     present.add(key)
                     if (source, target_id) != (e.source, e.target):
                         final.append((path, Edge(source=source, target=target_id, kind=e.kind,
-                                                 graph=e.graph)))
+                                                 graph=e.graph, handoff=e.handoff)))
                     else:
                         final.append((path, e))
         return ExtractionResult(nodes=list(nodes.values()), edges=[e for _, e in final]), final
@@ -750,7 +751,8 @@ class _ImportedAgents:
             if lost(e.source) or lost(e.target):
                 continue
             copied.append(Edge(source=mapping.get(e.source, e.source),
-                               target=mapping.get(e.target, e.target), kind=e.kind, graph=e.graph))
+                               target=mapping.get(e.target, e.target), kind=e.kind, graph=e.graph,
+                               handoff=e.handoff))
         return mapping, copied
 
     def _content(self, target: _Target) -> tuple[list[Node], list[Edge]]:
@@ -799,6 +801,9 @@ class _ImportedAgents:
             return self._resolved[key]
         ref = self._refs.get(path, {}).get(name)
         weak = ref is not None and ref.weak
+        home, variable = (path, name)  # a ref with a `module` names a variable of that module
+        if ref is not None and ref.module is not None:
+            home, variable = ref.module, ref.name
         targets: list[_Target] = []
         outside = "defined outside the scanned code"
         reason: str | None = outside
@@ -807,12 +812,13 @@ class _ImportedAgents:
             # The index records import gaps for the file being extracted; keep this lookup's apart.
             saved, self._project.gaps = self._project.gaps, []
             try:
-                binding = self._project.resolve_binding(self._project.symbols(Path(path)), name)
+                binding = self._project.resolve_binding(self._project.symbols(Path(home)),
+                                                        variable)
             finally:
                 gaps, self._project.gaps = self._project.gaps, saved
             # The name neither bound nor imported by its own module: for a weak reference that
             # is outside the scanned code too (a local object, `conn.run(sql)`), not a gap.
-            unbound = Unresolved(kind="unresolved_import", detail=name, file=str(Path(path)))
+            unbound = Unresolved(kind="unresolved_import", detail=variable, file=str(Path(home)))
             for gap in gaps:  # an ambiguous or unresolved import is this reference's gap
                 if weak and gap == unbound:
                     continue
@@ -853,6 +859,8 @@ class _ImportedAgents:
 
     def _fail(self, path: str, name: str, reason: str) -> None:
         ref = self._refs.get(path, {}).get(name)
+        if ref is not None and ref.module is not None:
+            name = f"{ref.name} (in {_relative(ref.module, self._root)})"
         self._gap(Unresolved(kind="cross_file_agent", detail=f"{name}: {reason}", file=path,
                              line=ref.line if ref else None))
 
@@ -868,8 +876,8 @@ def _live_refs(extraction: ExtractionResult) -> dict[str, AgentRef]:
     local = {n.id for n in extraction.nodes if n.graph is None}
     refs: dict[str, AgentRef] = {}
     for r in extraction.agent_refs:
-        if r.name not in local:
-            refs.setdefault(r.name, r)
+        if r.key not in local:
+            refs.setdefault(r.key, r)
     return refs
 
 

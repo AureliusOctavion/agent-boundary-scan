@@ -563,10 +563,17 @@ def _is_react_tool_loop(graph: nx.DiGraph, members: list[str]) -> bool:
     itself, so there a loop between agents with tools is a handoff loop and is reported. A
     LangGraph supervisor with no tools and a single tool-using worker has the ReAct shape and is
     missed; with two or more workers the group is larger and is reported.
+
+    D41: a pair joined by a handoff edge (langgraph-swarm `create_handoff_tool`), in either
+    direction, is two agents handing off, never a tool loop, so it is not dropped.
     """
     if len(members) != 2:
         return False
     if not all(get_node(graph, n).provenance.origin == "langgraph" for n in members):
+        return False
+    a, b = members
+    if any(graph.has_edge(u, v) and graph.edges[u, v].get("handoff", False)
+           for u, v in ((a, b), (b, a))):
         return False
     first, second = (_tools_of(graph, n) for n in members)
     if not first and not second:

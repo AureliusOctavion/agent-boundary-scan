@@ -52,7 +52,7 @@ from agent_boundary_scan.extraction.typescript.agents import (
     variable_name,
 )
 from agent_boundary_scan.extraction.typescript.ai_sdk import _enclosing_function
-from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _string, _value
+from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _gap_site, _string, _value
 from agent_boundary_scan.extraction.typescript.source import (
     JsModule,
     arguments,
@@ -138,7 +138,7 @@ class _Parser:
             if not configs or any(object_entries(c[1])[1] for c in configs):
                 detail = ("runner options spread from elsewhere" if configs
                           else "runner options are not a literal object")
-                self.result.unresolved.append(_gap("dynamic_tool_list", call, self.path, detail))
+                self.result.unresolved.append(_gap("dynamic_tool_list", call, self.module, detail))
             return  # no tools: nothing to delegate to
         owner, value = config
         entries = object_entries(value)[0]
@@ -172,7 +172,8 @@ class _Parser:
             return out
         if value is None or value.type != "array" or depth > _MAX_DEPTH:
             detail = " ".join(text(expr).split())[:120]
-            self.result.unresolved.append(_gap("dynamic_tool_list", at, self.path, detail))
+            site = _gap_site(self.module, at, expr)
+            self.result.unresolved.append(_gap("dynamic_tool_list", site, self.module, detail))
             return []
         out = []
         for element in value.named_children:
@@ -186,7 +187,7 @@ class _Parser:
 
     def _tool(self, module: JsModule, element) -> list[str]:
         """The tool ids one element of `tools` stands for (several for a toolset)."""
-        hint = text(element) if unwrap(element).type == "identifier" else None
+        hint = text(unwrap(element)) if unwrap(element).type == "identifier" else None
         owner, value = _value(module, element)
         if value is None:
             owner, value = module, unwrap(element)
@@ -196,7 +197,9 @@ class _Parser:
         ):  # D23: a function of the scanned code returning the tool
             if len(returned) != 1:
                 detail = f"{text(element)[:80]}: {len(returned)} possible return values"
-                self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+                self.result.unresolved.append(
+                    _gap("dynamic_tool_ref", element, self.module, detail)
+                )
                 return []
             owner, value = _value(*returned[0])
             if value is None:
@@ -214,7 +217,7 @@ class _Parser:
             if binding is None or binding.kind in ("import", "param"):
                 return [self._named(owner, value, text(value))]
         detail = " ".join(text(element).split())[:120]
-        self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+        self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.module, detail))
         return []
 
     def _call_tool(self, module: JsModule, value, hint: str | None, element) -> list[str]:
@@ -240,7 +243,7 @@ class _Parser:
         if external(package) and sdk_call is None:  # a tool from another package: no body
             return [self._named(module, value, hint or api(module, callee(value))[1])]
         detail = " ".join(text(element).split())[:120]
-        self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+        self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.module, detail))
         return []
 
     def _helper_tool(self, module: JsModule, call, attr: str, hint: str | None) -> list[str]:
@@ -248,7 +251,7 @@ class _Parser:
         options = object_value(module, first(call))
         if options is None:
             detail = " ".join(text(call).split())[:120]
-            self.result.unresolved.append(_gap("dynamic_tool_ref", call, self.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_ref", call, self.module, detail))
             return []
         owner, value = options
         entries = object_entries(value)[0]
@@ -279,10 +282,10 @@ class _Parser:
         label = _string(module, entries["name"]) if "name" in entries else None
         if spreads:  # the function may come in through the spread
             detail = f"{label or hint or 'tool'}: built from a spread"
-            self.result.unresolved.append(_gap("dynamic_tool_ref", value, module.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_ref", value, module, detail))
             return []
         self.result.unresolved.append(_gap(
-            "client_implemented_tool", value, module.path,
+            "client_implemented_tool", value, module,
             f"{label or hint or 'tool'}: a schema with no function",
         ))
         return []
@@ -291,7 +294,7 @@ class _Parser:
                  body_key: str, schema_key: str | None) -> list[str]:
         """A tool whose function is in the scanned code: its body is scanned."""
         name = (_string(owner, entries["name"]) if "name" in entries else None) or (
-            text(entries[body_key]) if body_key in entries
+            text(unwrap(entries[body_key])) if body_key in entries
             and unwrap(entries[body_key]).type == "identifier" else None
         ) or hint or f"tool@{line_of(at)}"
         tool_id, created = self._new_id(module, at, name)
@@ -299,7 +302,7 @@ class _Parser:
             return [tool_id]
         body = entries.get(body_key)
         if body is None:
-            self.result.unresolved.append(_gap("unresolved_handler", at, module.path, tool_id))
+            self.result.unresolved.append(_gap("unresolved_handler", at, module, tool_id))
         schema = None
         if schema_key is not None and schema_key in entries:
             schema = _value(owner, entries[schema_key])
@@ -336,14 +339,14 @@ class _Parser:
 
     def _external(self, at) -> None:
         detail = " ".join(text(at).split())[:120]
-        self.result.unresolved.append(_gap("external_toolset", at, self.path, detail))
+        self.result.unresolved.append(_gap("external_toolset", at, self.module, detail))
 
     def _confirm(self, module: JsModule, call, tool_id: str) -> None:
         """A toolset's `confirm` callback asks (or not) at run time (D19)."""
         options = object_value(module, first(call)) if first(call) is not None else None
         if options is not None and "confirm" in object_entries(options[1])[0]:
             self.result.unresolved.append(_gap(
-                "conditional_approval", call, module.path, f"{tool_id}: confirm decided at run time"
+                "conditional_approval", call, module, f"{tool_id}: confirm decided at run time"
             ))
 
 

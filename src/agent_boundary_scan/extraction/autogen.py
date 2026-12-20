@@ -54,6 +54,7 @@ from agent_boundary_scan.extraction.common import (
     _link_tools,
     _local_agent_id,
     _unwrap_tools,
+    framework_names,
     module_symbols,
 )
 from agent_boundary_scan.ir import (
@@ -86,8 +87,9 @@ def parse_autogen_source(path: str | Path | PyModule) -> ExtractionResult:
 
     funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
-    wrapped = _find_constructor_vars(tree, _TOOL_WRAPPERS)
     imports = _import_tables(tree)
+    wrappers = framework_names(_TOOL_WRAPPERS, imports)  # `FunctionTool as FT` included
+    wrapped = _find_constructor_vars(tree, wrappers)
     result = ExtractionResult(agents=found.module)
     node_ids: set[str] = set()
     by_name: dict[str, str] = {}
@@ -102,10 +104,10 @@ def parse_autogen_source(path: str | Path | PyModule) -> ExtractionResult:
         ))
 
     for var, _, call in found.bindings:  # `var` is the agent's node id from here on
-        tools, _, dynamic = _unwrap_tools(_kwarg(call, "tools"), lists, _TOOL_WRAPPERS,
+        tools, _, dynamic = _unwrap_tools(_kwarg(call, "tools"), lists, wrappers,
                                          bound=wrapped)
         _report(result, dynamic, "dynamic_tool_list", p, call.lineno)
-        tools, _, _ = _link_imported_wrappers(var, tools, module, _TOOL_WRAPPERS, None, result,
+        tools, _, _ = _link_imported_wrappers(var, tools, module, wrappers, None, result,
                                               node_ids, p, call.lineno)
         _link_tools(var, tools, funcdefs, result, node_ids, p, call.lineno, lists)
 
@@ -124,7 +126,7 @@ def parse_autogen_source(path: str | Path | PyModule) -> ExtractionResult:
                 gated.add(exec_id)
 
         for target in _handoff_targets(_kwarg(call, "handoffs"), agent_vars, by_name, result, p,
-                                       call.lineno):
+                                       call.lineno, framework_names({"Handoff"}, imports)):
             result.edges.append(Edge(source=var, target=target, kind=EdgeKind.CALL))
 
         workbench = _kwarg(call, "workbench")
@@ -171,7 +173,7 @@ def _executor_class(expr: ast.expr | None, lists) -> str | None:
     return None
 
 
-def _handoff_targets(expr, agent_vars, by_name, result, p, line) -> list[str]:
+def _handoff_targets(expr, agent_vars, by_name, result, p, line, handoff) -> list[str]:
     if expr is None:
         return []
     if not isinstance(expr, (ast.List, ast.Tuple)):
@@ -182,8 +184,7 @@ def _handoff_targets(expr, agent_vars, by_name, result, p, line) -> list[str]:
         target = _local_agent_id(element, agent_vars)  # a rebound import: `var@line`
         if target is None:
             name = _const_str(element)
-            if name is None and isinstance(element, ast.Call) and _last_name(element.func) == \
-                    "Handoff":
+            if name is None and isinstance(element, ast.Call) and handoff.match(element.func):
                 arg = _kwarg(element, "target") or (element.args[0] if element.args else None)
                 name = _const_str(arg) if arg is not None else None
             target = by_name.get(name) if name else None

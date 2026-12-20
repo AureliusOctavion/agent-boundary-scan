@@ -20,8 +20,6 @@ import the SDK, and syntax errors. Resources and prompts are out of scope.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from agent_boundary_scan.extraction.typescript.handler import _method, scan_handler
 from agent_boundary_scan.extraction.typescript.server_trace import server_keys
 from agent_boundary_scan.extraction.typescript.source import (
@@ -56,7 +54,6 @@ _MAX_DEPTH = 8
 
 def parse_mcp_server(module: JsModule, result: ExtractionResult) -> bool:
     """Add the MCP tools one file registers. Returns whether the file imports the MCP SDK."""
-    p = module.path
     gated = any(source.startswith(_SDK_PREFIX) for source in module.sources)
     seen: set[tuple[str | None, str]] = set()  # (server, name): one name per server
     for node in walk(module.root):
@@ -68,23 +65,35 @@ def parse_mcp_server(module: JsModule, result: ExtractionResult) -> bool:
         method = text(function.child_by_field_name("property"))
         if not gated:
             if method == "registerTool" and len(arguments(node)) == 3:
-                result.unresolved.append(_gap("ungated_tool_registration", node, p))
+                result.unresolved.append(_gap("ungated_tool_registration", node, module))
             continue
         if method == "registerTool":
             _register(module, node, result, seen, config_style=True)
         elif method == "tool" and _is_server(module, function.child_by_field_name("object")):
             _register(module, node, result, seen, config_style=False)
         elif method == "registerToolTask":
-            result.unresolved.append(_gap("unsupported_registration", node, p))
+            result.unresolved.append(_gap("unsupported_registration", node, module))
         elif method == "setRequestHandler" and _handles_tool_calls(arguments(node)):
-            result.unresolved.append(_gap("low_level_handler", node, p))
+            result.unresolved.append(_gap("low_level_handler", node, module))
 
     return gated
 
 
-def _gap(kind: str, node, path: Path, detail: str | None = None) -> Unresolved:
+def _gap(kind: str, node, where: JsModule, detail: str | None = None) -> Unresolved:
+    """A gap at `node`. Its file is the one `node` belongs to, found through `where`'s project:
+    a node reached by following a name may be in another file than the one being parsed, and a
+    line is only meaningful in its own file."""
     summary = detail or " ".join(text(node).split())[:120]
+    path = where.project.path_of(node) or where.path
     return Unresolved(kind=kind, detail=summary, file=str(path), line=line_of(node))
+
+
+def _gap_site(where: JsModule, at, expr):
+    """Where to report a gap whose detail quotes `expr`, found while reading the definition at
+    `at` (an agent, a node, a runner call): at `at`, unless `expr` is in another file (a list
+    constant or a returned value followed there), where `at`'s line would not show it."""
+    project = where.project
+    return at if project.path_of(expr) == project.path_of(at) else expr
 
 
 def _is_server(module: JsModule, receiver) -> bool:
@@ -190,16 +199,16 @@ def _register(
     p = module.path
     args = arguments(call)
     if len(args) < (3 if config_style else 2):
-        result.unresolved.append(_gap("unsupported_registration", call, p))
+        result.unresolved.append(_gap("unsupported_registration", call, module))
         return
     name = _string(module, args[0])
     if name is None:
-        result.unresolved.append(_gap("dynamic_tool_name", call, p))
+        result.unresolved.append(_gap("dynamic_tool_name", call, module))
         return
     keys = server_keys(module, call.child_by_field_name("function").child_by_field_name("object"))
     server = next(iter(keys)) if len(keys) == 1 else None
     if (server, name) in seen:
-        result.unresolved.append(_gap("duplicate_tool_name", call, p, name))
+        result.unresolved.append(_gap("duplicate_tool_name", call, module, name))
         return
     seen.add((server, name))
     if server is None:
@@ -208,7 +217,7 @@ def _register(
             if keys
             else f"{name}: the server object it is registered on could not be traced"
         )
-        result.unresolved.append(_gap("server_not_traced", call, p, detail))
+        result.unresolved.append(_gap("server_not_traced", call, module, detail))
 
     if config_style:
         description, annotations, schema, takes_input = _from_config(module, args[1], result, call)
@@ -224,7 +233,7 @@ def _register(
     file, line = str(p), line_of(call)
     if handler is None:
         detail = f"{name}: {text(args[-1])[:80]}"
-        result.unresolved.append(_gap("unresolved_handler", call, p, detail))
+        result.unresolved.append(_gap("unresolved_handler", call, module, detail))
     else:
         before = len(result.unresolved)
         calls, has_rejection, has_allowlist = scan_handler(
@@ -262,7 +271,7 @@ def _from_config(module: JsModule, node, result: ExtractionResult, call):
     """(description, annotations, schema, takes_input) of a `registerTool` config object."""
     owner, config = _value(module, node)
     if config is None or config.type != "object":
-        result.unresolved.append(_gap("dynamic_tool_config", call, module.path))
+        result.unresolved.append(_gap("dynamic_tool_config", call, module))
         return None, {}, None, True  # assume it takes unconstrained input
     entries, spreads = object_entries(config)
     description = _string(owner, entries.get("description"))
@@ -271,7 +280,7 @@ def _from_config(module: JsModule, node, result: ExtractionResult, call):
     if node is None:
         if not spreads:
             return description, annotations, None, False  # the handler receives only context
-        result.unresolved.append(_gap("dynamic_tool_config", call, module.path))
+        result.unresolved.append(_gap("dynamic_tool_config", call, module))
         return description, annotations, None, True
     return description, annotations, (owner, node), True
 

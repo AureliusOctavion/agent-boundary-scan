@@ -232,7 +232,7 @@ class _Parser(SdkParser):
 
     def _schema(self, value: ast.expr) -> tuple[str, str | None]:
         """("client", name) | ("api", "api:<type>") | ("mcp", None) | ("unknown", None)."""
-        if isinstance(value, ast.Call) and _last_name(value.func) in _PYDANTIC_TOOLS:
+        if isinstance(value, ast.Call) and self._names(_PYDANTIC_TOOLS).match(value.func):
             name = _str_kwarg(value, "name")
             if name is None and value.args:
                 name = _last_name(value.args[0])

@@ -13,8 +13,8 @@
   - A tool body calling `other_agent.run(...)` / `.run_sync(...)` / `.run_stream(...)` delegates to
     that agent (Pydantic AI's agent-delegation pattern): a CALL edge tool -> agent, whichever way
     the tool is attached (decorator, `tools=[...]`, a FunctionToolset), for bodies in this file.
-    The run may also be in a helper the body calls, followed like `_scan_body` (bounded; a helper
-    in another scanned file whose agent this file cannot name is a `cross_file_agent` gap).
+    The run may also be in a helper the body calls, followed like `_scan_body` (bounded; the agent
+    a helper in another scanned file runs is resolved in that file, `AgentRef.module`).
   - Imported agents (D35, an extension of the approved positions): that `other_agent` may be an
     imported name (`worker`, `w` for `import ... as w`, `mod.worker`; `.iter` only for a local
     agent), and `@worker.tool` may register a tool on an imported agent. Either is recorded as an
@@ -56,17 +56,18 @@ from agent_boundary_scan.extraction.common import (
     _index_list_vars,
     _is_true,
     _kwarg,
-    _last_name,
     _link_imported_wrappers,
     _link_tools,
     _local_agent_id,
     _resolve_call,
     _strict_dotted,
     _unwrap_tools,
+    framework_names,
     local_agent_ids,
     module_symbols,
 )
 from agent_boundary_scan.ir import (
+    AgentRef,
     Edge,
     EdgeKind,
     ExtractionResult,
@@ -98,8 +99,11 @@ def parse_pydantic_ai_source(path: str | Path | PyModule) -> ExtractionResult:
 
     funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
-    toolset_vars = _find_constructor_vars(tree, _FUNCTION_TOOLSETS | _APPROVAL_TOOLSETS)
-    wrapped = _find_constructor_vars(tree, _TOOL_WRAPPERS)  # `t = Tool(fn, ...)`; tools=[t]
+    # Framework callables matched through the imports (`from pydantic_ai import Tool as T`).
+    wrappers = framework_names(_TOOL_WRAPPERS, imports)
+    toolsets = framework_names(_FUNCTION_TOOLSETS | _APPROVAL_TOOLSETS, imports)
+    toolset_vars = _find_constructor_vars(tree, toolsets)
+    wrapped = _find_constructor_vars(tree, wrappers)  # `t = Tool(fn, ...)`; tools=[t]
     result = ExtractionResult(agents=found.module)
     node_ids: set[str] = set()
     approved: set[str] = set()
@@ -111,23 +115,23 @@ def parse_pydantic_ai_source(path: str | Path | PyModule) -> ExtractionResult:
         ))
 
     for var, _, call in found.bindings:  # `var` is the agent's node id from here on
-        tools, gated, dynamic = _unwrap_tools(_kwarg(call, "tools"), lists, _TOOL_WRAPPERS,
+        tools, gated, dynamic = _unwrap_tools(_kwarg(call, "tools"), lists, wrappers,
                                              "requires_approval", bound=wrapped)
         approved |= gated
         _report(result, dynamic, p, call.lineno)
-        tools, gated, _ = _link_imported_wrappers(var, tools, module, _TOOL_WRAPPERS,
+        tools, gated, _ = _link_imported_wrappers(var, tools, module, wrappers,
                                                   "requires_approval", result, node_ids, p,
                                                   call.lineno)
         approved |= gated
         _link_tools(var, tools, funcdefs, result, node_ids, p, call.lineno, lists)
-        for toolset in _toolset_elements(_kwarg(call, "toolsets"), toolset_vars, result, p,
-                                         call.lineno):
+        for toolset in _toolset_elements(_kwarg(call, "toolsets"), toolset_vars, toolsets,
+                                         result, p, call.lineno):
             inner, needs_approval = toolset
-            tools, gated, dynamic = _unwrap_tools(inner, lists, _TOOL_WRAPPERS,
+            tools, gated, dynamic = _unwrap_tools(inner, lists, wrappers,
                                                  "requires_approval", bound=wrapped)
             _report(result, dynamic, p, call.lineno)
             tools, imported_gated, linked = _link_imported_wrappers(
-                var, tools, module, _TOOL_WRAPPERS, "requires_approval", result, node_ids, p,
+                var, tools, module, wrappers, "requires_approval", result, node_ids, p,
                 call.lineno)
             _link_tools(var, tools, funcdefs, result, node_ids, p, call.lineno, lists)
             names = {_name(e) for e in (tools.elts if tools is not None else [])} | linked
@@ -149,12 +153,16 @@ def parse_pydantic_ai_source(path: str | Path | PyModule) -> ExtractionResult:
     agent_ids = {agent_id for agent_id, _, _ in found.bindings} | {o for o, _, _, _ in decorated}
     tools_of_agents = sorted({e.target for e in result.edges
                               if e.kind is EdgeKind.DELEGATION and e.source in agent_ids})
+    # Refs run by helpers in other files, by key; added last, since `_add_agent_ref` (the body's
+    # refs) matches a ref by name only and would take a `worker` of this file for one of theirs.
+    foreign: dict[str, AgentRef] = {}
     for tool in tools_of_agents:
         funcdef = dict.get(funcdefs, tool)
         if funcdef is None:
             continue
-        for target in _delegated_agents(funcdef, agent_vars, imports, result, funcdefs):
+        for target in _delegated_agents(funcdef, agent_vars, imports, result, funcdefs, foreign):
             result.edges.append(Edge(source=tool, target=target, kind=EdgeKind.CALL))
+    result.agent_refs.extend(foreign.values())
 
     for node in result.nodes:
         node.provenance.origin = _ORIGIN
@@ -167,7 +175,7 @@ def imports_pydantic_ai(tree: ast.AST) -> bool:
     return _imports_any(tree, ("pydantic_ai",))
 
 
-def _toolset_elements(expr, toolset_vars, result, p, line):
+def _toolset_elements(expr, toolset_vars, toolsets, result, p, line):
     """(tools expression, needs approval) per toolset; unknown toolsets are reported."""
     if expr is None:
         return []
@@ -176,18 +184,21 @@ def _toolset_elements(expr, toolset_vars, result, p, line):
         return []
     out = []
     for element in expr.elts:
-        out += _resolve_toolset(element, toolset_vars, result, p, line, approval=False)
+        out += _resolve_toolset(element, toolset_vars, toolsets, result, p, line,
+                                approval=False)
     return out
 
 
-def _resolve_toolset(element, toolset_vars, result, p, line, approval: bool):
+def _resolve_toolset(element, toolset_vars, toolsets, result, p, line, approval: bool):
     if isinstance(element, ast.Name) and element.id in toolset_vars:
         element = toolset_vars[element.id]
-    if isinstance(element, ast.Call) and _last_name(element.func) in _APPROVAL_TOOLSETS:
+    kind = toolsets.match(element.func) if isinstance(element, ast.Call) else None
+    if kind in _APPROVAL_TOOLSETS:
         wrapped = element.args[0] if element.args else _kwarg(element, "wrapped")
         if wrapped is not None:
-            return _resolve_toolset(wrapped, toolset_vars, result, p, line, approval=True)
-    if isinstance(element, ast.Call) and _last_name(element.func) in _FUNCTION_TOOLSETS:
+            return _resolve_toolset(wrapped, toolset_vars, toolsets, result, p, line,
+                                    approval=True)
+    if kind in _FUNCTION_TOOLSETS:
         tools = element.args[0] if element.args else _kwarg(element, "tools")
         return [(tools, approval)] if tools is not None else []
     _report(result, [ast.unparse(element)[:120]], p, line, kind="external_toolset")
@@ -230,7 +241,7 @@ def _agent_shaped(receiver: ast.expr, imports: ImportTables) -> bool:
 
 
 def _delegated_agents(funcdef, agent_vars, imports: ImportTables, result: ExtractionResult,
-                      funcdefs) -> list[str]:
+                      funcdefs, foreign_refs: dict[str, AgentRef]) -> list[str]:
     """Agents a tool body runs: `other.run(...)` / `.run_sync` / `.run_stream` (`.iter` too for a
     local agent), on a local agent or an imported one (D35, recorded as an AgentRef). A bare
     module (`subprocess.run`) is not an agent (see `_imported_name`).
@@ -246,46 +257,33 @@ def _delegated_agents(funcdef, agent_vars, imports: ImportTables, result: Extrac
     `_MAX_INTERPROC_FUNCS` bound. The walk is `_scan_body`'s, call for call, so when the bound
     runs out the tool node already carries its `analysis_limit` gap (no second one). A helper in
     this file is read with the rules above. A helper in another scanned file is read with its
-    own module's agents and imports (`_ForeignHelpers`); the agent it runs becomes an edge only
-    when this file can name the same binding, else a `cross_file_agent` gap at the helper's
-    call."""
+    own module's agents and imports, and the agent it runs is a ref resolved in that module
+    (`_ForeignHelpers`)."""
     out: list[str] = []
     home = funcdefs.scope_of(funcdef) if isinstance(funcdefs, Symbols) else funcdefs
-    foreign = _ForeignHelpers(home, agent_vars, result, funcdef.lineno)
+    foreign = _ForeignHelpers(foreign_refs, funcdef.lineno)
     visited: set[int] = set()
-    # (function, the dotted module path this file reaches its module by; "" for this file,
-    # None when it is reached through an imported name and cannot be written from here)
-    worklist: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] = [(funcdef, "")]
+    worklist = [funcdef]
     while worklist and len(visited) < _MAX_INTERPROC_FUNCS:
-        current, prefix = worklist.pop()
+        current = worklist.pop()
         if id(current) in visited:
             continue
         visited.add(id(current))
         scope = funcdefs.scope_of(current) if isinstance(funcdefs, Symbols) else funcdefs
-        local = scope is home
         for node in ast.walk(current):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
             if isinstance(func, ast.Attribute):
-                if local:
+                if scope is home:
                     target = _local_target(func, agent_vars, imports, result, home)
                 else:
-                    target = foreign.target(func, scope, prefix, current, node.lineno)
+                    target = foreign.target(func, scope)
                 if target is not None and target not in out:
                     out.append(target)
-            qualified = _dotted_name(func)
-            callee, _ = _resolve_call(funcdefs, qualified, current)
-            if callee is None or id(callee) in visited:
-                continue
-            callee_scope = funcdefs.scope_of(callee) if isinstance(funcdefs, Symbols) else scope
-            if callee_scope is scope:
-                worklist.append((callee, prefix))
-            elif prefix is not None and qualified is not None and "." in qualified:
-                worklist.append((callee, ".".join(filter(None, [prefix,
-                                                                qualified.rpartition(".")[0]]))))
-            else:
-                worklist.append((callee, None))
+            callee, _ = _resolve_call(funcdefs, _dotted_name(func), current)
+            if callee is not None and id(callee) not in visited:
+                worklist.append(callee)
     return out
 
 
@@ -326,23 +324,18 @@ class _ForeignHelpers:
     """Delegation in a helper defined in another scanned file, read with that module's names.
 
     The receiver is taken as an agent by the body's rules applied to its own module: a local
-    `Agent(...)` of a Pydantic AI module (any delegating method), or an imported name of an
-    agent shape (`run` / `run_sync` / `run_stream`, weak). Its binding is found through the
-    project index; it becomes an edge only when this file can write a name that resolves to that
-    same binding (the dotted module path the helper was called by, a name this file imports, or
-    one of this file's own agents), since an AgentRef is resolved in the file that records it.
-    Otherwise it is a `cross_file_agent` gap at the helper's call, never dropped. A weak receiver
-    whose binding is outside the scanned code is silent, as it is in a tool body."""
+    `Agent(...)` of a Pydantic AI module (any delegating method), or an imported name
+    (`run` / `run_sync` / `run_stream`, weak) of an agent shape or that the index resolves to a
+    scanned binding. It is recorded as an AgentRef resolved in the helper's module
+    (`AgentRef.module`), the edge naming its `key`, so the pipeline pulls, reports or (weak and
+    outside the scanned code) silently drops it as it does any ref."""
 
-    def __init__(self, home, agent_vars, result: ExtractionResult, line: int) -> None:
-        self._home = home
-        self._agent_vars = agent_vars
-        self._result = result
+    def __init__(self, refs: dict[str, AgentRef], line: int) -> None:
+        self._refs = refs  # recorded refs by key
         self._line = line  # where a ref found through a helper is located: the tool's def
         self._tables: dict[Path, tuple[set[str], ImportTables]] = {}
 
-    def target(self, func: ast.Attribute, scope, prefix: str | None, helper,
-               line: int) -> str | None:
+    def target(self, func: ast.Attribute, scope) -> str | None:
         dotted = _strict_dotted(func.value)
         if dotted is None or scope.path is None or scope.project is None:
             return None
@@ -355,28 +348,14 @@ class _ForeignHelpers:
             _imported_name(func.value, imports) is None
         ):
             return None
-        gaps: list[Unresolved] = []
-        binding = _scanned_binding(scope, dotted, gaps)
-        unbound = Unresolved(kind="unresolved_import", detail=dotted, file=str(scope.path))
-        if binding is None and not strong and not _agent_shaped(func.value, imports):
-            return None  # a library-looking chain that leads nowhere scanned: silent, as today
-        for gap in gaps:  # the reference's own import problem, as the pipeline reports it
-            if not (gap == unbound and not strong) and gap not in self._result.unresolved:
-                self._result.unresolved.append(gap)
-        if binding is None:
-            return None
-        name = self._name_here(binding, dotted, prefix)
-        if name is None:
-            gap = Unresolved(kind="cross_file_agent",
-                             detail=f"{dotted}: run by helper {helper.name} for a tool in "
-                                    f"{self._home.path.name}, which cannot name it; not followed",
-                             file=str(scope.path), line=line)
-            if gap not in self._result.unresolved:
-                self._result.unresolved.append(gap)
-            return None
-        if name not in self._agent_vars:
-            _add_agent_ref(self._result, name, self._line, weak=not strong)
-        return name
+        elif not _agent_shaped(func.value, imports) and _scanned_binding(scope, dotted, []) is None:
+            return None  # a library-looking chain that leads nowhere scanned: silent, as in a body
+        ref = AgentRef(name=dotted, line=self._line, weak=not strong, module=str(scope.path))
+        if ref.key in self._refs:  # a name some helper runs strongly is a strong ref
+            self._refs[ref.key].weak = self._refs[ref.key].weak and ref.weak
+        else:
+            self._refs[ref.key] = ref
+        return ref.key
 
     def _names(self, scope) -> tuple[set[str], ImportTables]:
         if scope.path not in self._tables:
@@ -388,17 +367,6 @@ class _ForeignHelpers:
                       if imports_pydantic_ai(tree) else set())
             self._tables[scope.path] = (agents, _import_tables(tree))
         return self._tables[scope.path]
-
-    def _name_here(self, binding: tuple[Path, str], dotted: str, prefix: str | None) -> str | None:
-        """A name this file can write for `binding`, checked by resolving it here."""
-        if binding[0] == self._home.path and binding[1] in self._agent_vars:
-            return binding[1]
-        candidates = [f"{prefix}.{dotted}"] if prefix else []
-        candidates += sorted(self._home.imports)
-        for name in candidates:
-            if _scanned_binding(self._home, name, []) == binding:
-                return name
-        return None
 
 
 def _name(expr: ast.expr) -> str | None:

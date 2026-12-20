@@ -65,7 +65,13 @@ from agent_boundary_scan.extraction.typescript.agents import (
     variable_name,
 )
 from agent_boundary_scan.extraction.typescript.handler import scan_handler
-from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _handler, _string, _value
+from agent_boundary_scan.extraction.typescript.mcp_server import (
+    _gap,
+    _gap_site,
+    _handler,
+    _string,
+    _value,
+)
 from agent_boundary_scan.extraction.typescript.source import (
     JsModule,
     arguments,
@@ -228,13 +234,13 @@ class _Parser:
     def _node_specs(self, call, args: list) -> list[tuple[str | None, object, object]]:
         """(name, action, options) of `addNode({a: f})` / `addNode([["a", f, opts], ...])`."""
         if not args:
-            self.result.unresolved.append(_gap("dynamic_node_name", call, self.path))
+            self.result.unresolved.append(_gap("dynamic_node_name", call, self.module))
             return []
         owner, value = _value(self.module, args[0])
         if value is not None and value.type == "object":
             entries, spreads = object_entries(value)
             if spreads:
-                self.result.unresolved.append(_gap("dynamic_node_name", call, self.path))
+                self.result.unresolved.append(_gap("dynamic_node_name", call, self.module))
             return [(name, action, None) for name, action in entries.items()]
         if value is not None and value.type == "array":
             out = []
@@ -242,17 +248,17 @@ class _Parser:
                 element = unwrap(element)
                 parts = element.named_children if element.type == "array" else []
                 if len(parts) < 2:
-                    self.result.unresolved.append(_gap("dynamic_node_name", element, self.path))
+                    self.result.unresolved.append(_gap("dynamic_node_name", element, self.module))
                     continue
                 options = parts[2] if len(parts) > 2 else None
                 out.append((_string(owner, parts[0]), parts[1], options))
             return out
-        self.result.unresolved.append(_gap("dynamic_node_name", call, self.path))
+        self.result.unresolved.append(_gap("dynamic_node_name", call, self.module))
         return []
 
     def _graph_node(self, call, name: str | None, action, options) -> None:
         if name is None:
-            self.result.unresolved.append(_gap("dynamic_node_name", call, self.path))
+            self.result.unresolved.append(_gap("dynamic_node_name", call, self.module))
             return
         owner, value = _value(self.module, action)
         if value is not None and value.type in ("call_expression", "new_expression"):
@@ -273,7 +279,7 @@ class _Parser:
             if key is None:
                 # D32: the builder cannot be found; the empty node would hide every path through it
                 self.result.unresolved.append(_gap(
-                    "unresolved_node_action", call, self.path,
+                    "unresolved_node_action", call, self.module,
                     f"{name}: compiled subgraph {text(action)[:80]}",
                 ))
             self._ends(name, owner, options)
@@ -286,7 +292,7 @@ class _Parser:
             elif returned is not None:
                 self._agent_node(name, call)
                 self.result.unresolved.append(_gap(
-                    "unresolved_node_action", call, self.path,
+                    "unresolved_node_action", call, self.module,
                     f"{name}: {len(returned)} possible return values",
                 ))
                 self._ends(name, owner, options)
@@ -296,7 +302,7 @@ class _Parser:
             # hide every path through it.
             self._agent_node(name, call)
             self.result.unresolved.append(_gap(
-                "unresolved_node_action", call, self.path, f"{name}: {text(action)[:80]}"
+                "unresolved_node_action", call, self.module, f"{name}: {text(action)[:80]}"
             ))
         else:
             calls, rejection, allowlist = scan_handler(
@@ -367,7 +373,7 @@ class _Parser:
                 if compiled:
                     if key is None:
                         self.result.unresolved.append(_gap(
-                            "unresolved_node_action", node, module.path,
+                            "unresolved_node_action", node, module,
                             f"{source}: invokes compiled subgraph {text(receiver)[:80]}",
                         ))
                     elif key not in owner.invokes_subgraphs:
@@ -391,7 +397,7 @@ class _Parser:
             target = _endpoint(owner if value is not None and value.type == "array" else module,
                                item)
             if target is None:
-                self.result.unresolved.append(_gap(gap, at, self.path))
+                self.result.unresolved.append(_gap(gap, at, self.module))
             else:
                 self._edge(source, target)
 
@@ -411,7 +417,7 @@ class _Parser:
         self._agent_node(name, at)
         config = object_value(module, first(call))
         if config is None:
-            self.result.unresolved.append(_gap("dynamic_tool_list", call, self.path))
+            self.result.unresolved.append(_gap("dynamic_tool_list", call, self.module))
             return
         owner, value = config
         entries = object_entries(value)[0]
@@ -449,7 +455,7 @@ class _Parser:
             interrupt_on = object_entries(options[1])[0].get("interruptOn") if options else None
             table = object_value(options[0], interrupt_on) if interrupt_on is not None else None
             if table is None:
-                self.result.unresolved.append(_gap("conditional_approval", m_value, self.path,
+                self.result.unresolved.append(_gap("conditional_approval", m_value, self.module,
                                                    "interruptOn is not a literal object"))
                 continue
             for tool_name, setting in object_entries(table[1])[0].items():
@@ -458,7 +464,7 @@ class _Parser:
                     approved.add(tool_name)
                 elif verdict is None:
                     self.result.unresolved.append(_gap(
-                        "conditional_approval", setting, self.path,
+                        "conditional_approval", setting, self.module,
                         f"{tool_name}: approval decided at run time",
                     ))
         return approved
@@ -495,8 +501,10 @@ class _Parser:
                     out += self._elements(owner, inner, e, at, depth + 1)
                 return out
         if value is None or value.type != "array" or depth > _MAX_DEPTH:
-            self.result.unresolved.append(_gap("dynamic_tool_list", at, self.path,
-                                               " ".join(text(expr).split())[:120]))
+            self.result.unresolved.append(_gap(
+                "dynamic_tool_list", _gap_site(self.module, at, expr), self.module,
+                " ".join(text(expr).split())[:120],
+            ))
             return []
         out = []
         for element in value.named_children:
@@ -514,8 +522,10 @@ class _Parser:
         """`Object.values(obj)`: the values of an object literal (spreads followed)."""
         table = object_value(module, expr) if expr is not None else None
         if table is None or depth > _MAX_DEPTH:
-            self.result.unresolved.append(_gap("dynamic_tool_list", at, self.path,
-                                               " ".join(text(whole).split())[:120]))
+            self.result.unresolved.append(_gap(
+                "dynamic_tool_list", _gap_site(self.module, at, whole), self.module,
+                " ".join(text(whole).split())[:120],
+            ))
             return []
         entries, spreads = object_entries(table[1])
         out = []
@@ -526,7 +536,7 @@ class _Parser:
     def _tool(self, module: JsModule, element, at) -> str | None:
         """Create the TOOL node a tool expression defines (once) and return its id."""
         owner, value = _value(module, element)
-        hint = text(element) if unwrap(element).type == "identifier" else None
+        hint = text(unwrap(element)) if unwrap(element).type == "identifier" else None
         if value is None:
             value = unwrap(element)
         spec = _tool_spec(owner, value, hint)
@@ -539,7 +549,8 @@ class _Parser:
                 spec = _tool_spec(owner, value, hint)
         if spec is None:
             self.result.unresolved.append(
-                _gap("dynamic_tool_ref", element, self.path, " ".join(text(element).split())[:120])
+                _gap("dynamic_tool_ref", element, self.module,
+                     " ".join(text(element).split())[:120])
             )
             return None
         name, body_owner, body, schema = spec
@@ -548,7 +559,7 @@ class _Parser:
         self.ids.add(name)
         if _headless(owner, value):
             self.result.unresolved.append(_gap(
-                "client_implemented_tool", value, owner.path,
+                "client_implemented_tool", value, owner,
                 f"{name}: implemented on the client (.implement()), not analyzed",
             ))
         node, fn_owner, function = scan_tool(
@@ -568,7 +579,7 @@ class _Parser:
 
     def _add_edge(self, call, args: list) -> None:
         if len(args) < 2:
-            self.result.unresolved.append(_gap("malformed_add_edge", call, self.path))
+            self.result.unresolved.append(_gap("malformed_add_edge", call, self.module))
             return
         owner, head = _value(self.module, args[0])
         starts = (
@@ -578,14 +589,14 @@ class _Parser:
         sources = [_endpoint(m, s) for m, s in starts]
         target = _endpoint(self.module, args[1])
         if not sources or None in sources or target is None:
-            self.result.unresolved.append(_gap("dynamic_edge", call, self.path))
+            self.result.unresolved.append(_gap("dynamic_edge", call, self.module))
         for source in sources:
             if source is not None and target is not None:
                 self._edge(source, target)
 
     def _add_conditional_edges(self, call, args: list) -> None:
         if not args:
-            self.result.unresolved.append(_gap("malformed_conditional_edges", call, self.path))
+            self.result.unresolved.append(_gap("malformed_conditional_edges", call, self.module))
             return
         options = object_value(self.module, args[0])
         if options is not None:  # addConditionalEdges({source, path, pathMap})
@@ -597,12 +608,12 @@ class _Parser:
             path_map = args[2] if len(args) > 2 else None
         source = _endpoint(module, source_expr) if source_expr is not None else None
         if source is None:
-            self.result.unresolved.append(_gap("dynamic_conditional_source", call, self.path))
+            self.result.unresolved.append(_gap("dynamic_conditional_source", call, self.module))
             return
         owner, value = _value(module, path_map) if path_map is not None else (module, None)
         if value is None or value.type not in ("object", "array"):
             # Without a literal path map the routing targets are unknown: flag, don't guess.
-            self.result.unresolved.append(_gap("dynamic_conditional_edges", call, self.path))
+            self.result.unresolved.append(_gap("dynamic_conditional_edges", call, self.module))
             return
         targets = (
             list(object_entries(value)[0].values()) if value.type == "object"
@@ -611,7 +622,7 @@ class _Parser:
         for item in targets:
             target = _endpoint(owner, item)
             if target is None:
-                self.result.unresolved.append(_gap("dynamic_conditional_target", call, self.path))
+                self.result.unresolved.append(_gap("dynamic_conditional_target", call, self.module))
             else:
                 self._edge(source, target)
 

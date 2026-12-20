@@ -246,7 +246,7 @@ jobs:
   agent-boundary-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: AureliusOctavion/agent-boundary-scan@v1
         with:
           path: .
@@ -308,7 +308,10 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   their own body; two definitions in one scope are reported (`ambiguous_definition`), and
   `obj.run` no longer matches an unrelated `def run`. Tools and handoffs added after an agent is
   built (`agent.tools.append(...)`, ADK `sub_agents`) are read, and so are langgraph-swarm
-  handoff tools (as handoffs between the agents). `langgraph_supervisor` is not modeled yet.
+  handoff tools (as handoffs between the agents). `langgraph_supervisor` is not modeled yet; since
+  1.8 each `create_supervisor` call is reported as a gap (`unmodeled_framework`). Framework
+  callables imported under another name (`function_tool as ft`, `HumanInTheLoopMiddleware as
+  HITL`) keep their meaning, and `function_tool(fn)` called as a function is read.
 - **LangGraph subgraphs are inlined** (a compiled graph used as a node or run from a node's body,
   same file or imported): finding paths name their nodes `parent/inner`. A path that leaves a
   subgraph run from a node's body and re-enters it through that node is reported even though it
@@ -401,7 +404,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 1539 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 1666 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

@@ -19,6 +19,14 @@ as `Agent(name=..., tools=[...], handoffs=[...])`, function tools, and agent-to-
     `Capabilities.default()`, is the SDK's default set (both);
   - `mcp_servers=[...]` and a `HostedMCPTool(...)` in `tools` -> `external_toolset`: those tools
     are not analyzed (D25, D27);
+  - `function_tool(fn, ...)` called as a function, inline in `tools` or held in a variable
+    (`shell = function_tool(run)`, also one bound in another scanned file and imported, D35) ->
+    a TOOL node named by a literal `name_override=`, else by the function, whose body is `fn`'s;
+    its `needs_approval=` and tool guardrails are read as the decorator's are. A first argument
+    that is not a name (a lambda, `partial(...)`) gets what other tool wrappers give it;
+  - `function_tool` (and `handoff`, `HostedMCPTool`) are matched through the module's imports
+    (`common.framework_names`): `from agents import function_tool as ft` makes `@ft(...)` the
+    decorator;
   - human approval (D19, D22): `@function_tool(needs_approval=True)` and
     `.as_tool(needs_approval=True)`; a function or other non-literal is `conditional_approval`;
   - tool guardrails (`@function_tool(tool_input_guardrails=[...])`, or the attribute set later)
@@ -52,21 +60,28 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
+    FrameworkNames,
     ImportTables,
     PyModule,
+    _action_funcname,
     _add_node,
     _agent_target,
     _as_module,
+    _ensure_tool_node,
     _find_agent_bindings,
+    _find_constructor_vars,
     _flatten_tool_exprs,
     _import_tables,
     _index_list_vars,
     _is_import_name,
     _kwarg,
     _last_name,
+    _link_imported_wrappers,
     _link_tools,
     _str_kwarg,
     _strict_dotted,
+    framework_names,
+    local_agent_ids,
     module_symbols,
 )
 from agent_boundary_scan.ir import (
@@ -101,8 +116,13 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
     funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
     result = ExtractionResult(agents=found.module)
-    refs = _Refs(agent_vars, _import_tables(tree), result)
+    imports = _import_tables(tree)
+    names = _Names.of(imports)
+    refs = _Refs(agent_vars, imports, result, names)
     node_ids: set[str] = set()
+    held = _find_constructor_vars(tree, names.function_tool)  # `shell = function_tool(run)`
+    held_ids: dict[str, str] = {}  # such a variable -> its tool's id
+    agent_ids = local_agent_ids(found)
 
     for agent_id, var, call in found.bindings:
         name = _str_kwarg(call, "name") or var
@@ -118,6 +138,41 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
         )
 
     approved: set[str] = set()
+    guarded: set[str] = set()
+
+    def marks(tool_id: str, call: ast.Call, file: Path) -> None:
+        """`function_tool(fn, needs_approval=..., tool_input_guardrails=[...])`, read as the
+        decorator's arguments are (D19, D22, D26)."""
+        if _approval(_kwarg(call, "needs_approval"), tool_id, result, file, call.lineno):
+            approved.add(tool_id)
+        if any(_is_nonempty_list(_kwarg(call, kw)) for kw in _TOOL_GUARDRAIL_ATTRS):
+            guarded.add(tool_id)
+
+    def function_tool_call(agent_id: str, call: ast.Call, line: int) -> str | None:
+        """`function_tool(fn, ...)` in a tool list: a TOOL node whose body is `fn`'s."""
+        inner = (call.args[0] if call.args else None) or _kwarg(call, "func")
+        override = _str_kwarg(call, "name_override")
+        if not isinstance(inner, (ast.Name, ast.Attribute)):
+            # A lambda, `partial(...)` or nothing: what other tool wrappers give it.
+            elements = [inner] if inner is not None else []
+            if inner is None:
+                result.unresolved.append(Unresolved(
+                    kind="dynamic_tool_ref", detail=ast.unparse(call)[:120], file=str(p),
+                    line=line,
+                ))
+            _link_tools(agent_id, ast.List(elts=elements, ctx=ast.Load()), funcdefs, result,
+                        node_ids, p, line, lists)
+            tool_id = _action_funcname(inner) if inner is not None else None
+        else:
+            tool_id = override or _action_funcname(inner)
+            if override and (override in agent_ids or _is_import_name(override, imports)):
+                tool_id = f"{override}@{call.lineno}"  # never an agent's id (D35, as `as_tool`)
+            _ensure_tool_node(tool_id, funcdefs, result, node_ids, p, line, site=inner,
+                              name=_action_funcname(inner))
+            result.edges.append(Edge(source=agent_id, target=tool_id, kind=EdgeKind.DELEGATION))
+        if tool_id is not None:
+            marks(tool_id, call, p)
+        return tool_id
 
     def link_agent_tools(agent_id: str, tools: ast.expr, line: int) -> None:
         """One agent's tools, from `tools=[...]` or a list set or mutated later: the same
@@ -128,12 +183,24 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
                 kind="dynamic_tool_list", detail=detail, file=str(p), line=line
             ))
         hosted_mcp = [e for e in elements
-                      if isinstance(e, ast.Call) and _last_name(e.func) == "HostedMCPTool"]
+                      if isinstance(e, ast.Call) and names.hosted_mcp.match(e.func)]
         _external_toolsets(ast.List(elts=hosted_mcp, ctx=ast.Load()), result, p, line)
-        rest = [e for e in elements if e not in hosted_mcp
-                and not _as_tool(agent_id, e, refs, node_ids, approved, p)]
-        _link_tools(agent_id, ast.List(elts=rest, ctx=ast.Load()), funcdefs, result, node_ids,
-                    p, line, lists)
+        rest = []
+        for e in elements:
+            if e in hosted_mcp or _as_tool(agent_id, e, refs, node_ids, approved, p):
+                continue
+            var = e.id if isinstance(e, ast.Name) and e.id in held else None
+            call = held[var] if var is not None else e
+            if isinstance(call, ast.Call) and names.function_tool.match(call.func):
+                tool_id = function_tool_call(agent_id, call, line)
+                if var is not None and tool_id is not None:
+                    held_ids.setdefault(var, tool_id)
+                continue
+            rest.append(e)
+        kept, _, _ = _link_imported_wrappers(
+            agent_id, ast.List(elts=rest, ctx=ast.Load()), module, names.function_tool, None,
+            result, node_ids, p, line, name_kw="name_override", on_wrapper=marks)
+        _link_tools(agent_id, kept, funcdefs, result, node_ids, p, line, lists)
 
     for agent_id, _, call in found.bindings:
         tools = _kwarg(call, "tools")
@@ -147,8 +214,9 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
         link_agent_tools(agent_id, added, line)
     _handoff_updates(tree, refs, p)
 
-    guarded = _guarded_tools(tree)
-    approved |= _approved_tools(tree, result, p)
+    later = _guarded_tools(tree, names.function_tool)
+    guarded |= later | {held_ids[var] for var in later if var in held_ids}
+    approved |= _approved_tools(tree, result, p, names.function_tool)
     _imported_tool_marks(module, result, approved, guarded)
     for node in result.nodes:
         node.provenance.origin = _ORIGIN  # shared linker stamps a langgraph origin; normalize
@@ -168,9 +236,26 @@ class _Refs:
     agent_vars: dict[str, ast.Call]
     imports: ImportTables
     result: ExtractionResult
+    names: _Names
 
     def target(self, expr: ast.expr | None) -> str | None:
         return _agent_target(expr, self.agent_vars, self.imports, self.result)
+
+
+@dataclass(frozen=True)
+class _Names:
+    """The SDK callables this parser matches, as one module names them (import aliases
+    included, `common.framework_names`)."""
+
+    function_tool: FrameworkNames
+    hosted_mcp: FrameworkNames
+    handoff: FrameworkNames
+
+    @staticmethod
+    def of(imports: ImportTables) -> _Names:
+        return _Names(framework_names({"function_tool"}, imports),
+                      framework_names({"HostedMCPTool"}, imports),
+                      framework_names(_HANDOFF_WRAPPERS, imports))
 
 
 def _as_tool(owner: str, element: ast.expr, refs: _Refs, node_ids: set[str],
@@ -227,19 +312,21 @@ def _approval(setting: ast.expr | None, tool_id: str, result: ExtractionResult, 
     return False
 
 
-def _function_tool_decorators(tree: ast.AST):
-    """(function name, `@function_tool(...)` call) for each decorated function."""
+def _function_tool_decorators(tree: ast.AST, names: FrameworkNames):
+    """(function name, `@function_tool(...)` call) for each decorated function; `names` is how
+    the module names `function_tool` (`@ft(...)` for `function_tool as ft`)."""
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for deco in node.decorator_list:
-                if isinstance(deco, ast.Call) and _last_name(deco.func) == "function_tool":
+                if isinstance(deco, ast.Call) and names.match(deco.func):
                     yield node, deco
 
 
-def _approved_tools(tree: ast.AST, result: ExtractionResult, p: Path) -> set[str]:
+def _approved_tools(tree: ast.AST, result: ExtractionResult, p: Path,
+                    names: FrameworkNames) -> set[str]:
     """D22: tools declared with `@function_tool(needs_approval=True)`."""
     return {
-        fn.name for fn, deco in _function_tool_decorators(tree)
+        fn.name for fn, deco in _function_tool_decorators(tree, names)
         if _approval(_kwarg(deco, "needs_approval"), fn.name, result, p, deco.lineno)
     }
 
@@ -266,11 +353,12 @@ def _imported_tool_marks(module: PyModule, result: ExtractionResult, approved: s
                         and f.lineno == node.provenance.line), None)
         if funcdef is None:
             continue
-        for fn, deco in _function_tool_decorators(funcdef):
+        names = framework_names({"function_tool"}, _import_tables(tree))  # as that file names it
+        for fn, deco in _function_tool_decorators(funcdef, names):
             if fn is funcdef and _approval(_kwarg(deco, "needs_approval"), node.id, result, other,
                                            deco.lineno):
                 approved.add(node.id)
-        if funcdef.name in _guarded_tools(tree):
+        if funcdef.name in _guarded_tools(tree, names):
             guarded.add(node.id)
 
 
@@ -292,10 +380,10 @@ def _external_toolsets(expr: ast.expr | None, result: ExtractionResult, p: Path,
 _TOOL_GUARDRAIL_ATTRS = ("tool_input_guardrails", "tool_output_guardrails")
 
 
-def _guarded_tools(tree: ast.AST) -> set[str]:
-    """Tool ids that have an SDK tool guardrail attached."""
+def _guarded_tools(tree: ast.AST, names: FrameworkNames) -> set[str]:
+    """Tool ids (or the variables holding a tool) that have an SDK tool guardrail attached."""
     guarded = {
-        fn.name for fn, deco in _function_tool_decorators(tree)
+        fn.name for fn, deco in _function_tool_decorators(tree, names)
         if any(_is_nonempty_list(_kwarg(deco, kw)) for kw in _TOOL_GUARDRAIL_ATTRS)
     }
     for node in ast.walk(tree):
@@ -358,7 +446,7 @@ def _link_handoffs(owner_id: str, expr: ast.expr | None, refs: _Refs, p: Path,
         )
         return
     for element in expr.elts:
-        named = _handoff_target(element)
+        named = _handoff_target(element, refs.names.handoff)
         target = refs.target(named)
         if target is None and isinstance(named, ast.Name):
             target = named.id
@@ -509,9 +597,9 @@ def _sandbox_capabilities(agent: str, call: ast.Call, result: ExtractionResult,
         result.edges.append(Edge(source=agent, target=tool_id, kind=EdgeKind.DELEGATION))
 
 
-def _handoff_target(element: ast.expr) -> ast.expr | None:
+def _handoff_target(element: ast.expr, names: FrameworkNames) -> ast.expr | None:
     """The agent expression of a handoff: the element itself, or the agent a `handoff(agent, ...)`
     / `handoff(agent=...)` wraps (`realtime_handoff(...)` for a RealtimeAgent, same signature)."""
-    if isinstance(element, ast.Call) and _last_name(element.func) in _HANDOFF_WRAPPERS:
+    if isinstance(element, ast.Call) and names.match(element.func):
         return element.args[0] if element.args else _kwarg(element, "agent")
     return element

@@ -49,7 +49,7 @@ from agent_boundary_scan.extraction.typescript.agents import (
     scan_tool,
     variable_name,
 )
-from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _string, _value
+from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _gap_site, _string, _value
 from agent_boundary_scan.extraction.typescript.source import (
     JsModule,
     line_of,
@@ -132,7 +132,7 @@ class _Parser:
         if config is None or spreads:
             detail = ("agent options are not a literal object" if config is None
                       else "agent options spread from elsewhere")
-            self.result.unresolved.append(_gap("dynamic_tool_list", expr, module.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_list", expr, module, detail))
             if config is None:
                 return agent_id
         owner = config[0]
@@ -181,7 +181,7 @@ class _Parser:
         target_id = self._agent_ref(owner, target)
         if target_id is None:
             detail = " ".join(text(element).split())[:120]
-            self.result.unresolved.append(_gap("dynamic_handoff", element, self.path, detail))
+            self.result.unresolved.append(_gap("dynamic_handoff", element, self.module, detail))
             return
         self.result.edges.append(Edge(source=agent_id, target=target_id, kind=EdgeKind.CALL))
 
@@ -222,7 +222,7 @@ class _Parser:
                     if value is not None and value.type == "array" else [expr])
         for element in elements:
             detail = " ".join(text(element).split())[:120]
-            self.result.unresolved.append(_gap("external_toolset", at, self.path, detail))
+            self.result.unresolved.append(_gap("external_toolset", at, self.module, detail))
 
     def _capabilities(self, agent_id: str, module: JsModule, expr, at, depth: int = 0) -> None:
         """SandboxAgent `capabilities`: `shell()` and `filesystem()` are tools (D25), and so is
@@ -234,7 +234,8 @@ class _Parser:
             return
         if value is None or value.type != "array" or depth > _MAX_DEPTH:
             detail = " ".join(text(expr).split())[:120]
-            self.result.unresolved.append(_gap("dynamic_tool_list", at, self.path, detail))
+            site = _gap_site(self.module, at, expr)
+            self.result.unresolved.append(_gap("dynamic_tool_list", site, self.module, detail))
             return
         for element in value.named_children:
             if element.type == "spread_element":
@@ -282,7 +283,8 @@ class _Parser:
             return out
         if value is None or value.type != "array" or depth > _MAX_DEPTH:
             detail = " ".join(text(expr).split())[:120]
-            self.result.unresolved.append(_gap(kind, at, self.path, detail))
+            site = _gap_site(self.module, at, expr)
+            self.result.unresolved.append(_gap(kind, site, self.module, detail))
             return []
         out = []
         for element in value.named_children:
@@ -295,7 +297,7 @@ class _Parser:
         return out
 
     def _tool(self, module: JsModule, element) -> str | None:
-        hint = text(element) if unwrap(element).type == "identifier" else None
+        hint = text(unwrap(element)) if unwrap(element).type == "identifier" else None
         owner, value = _value(module, element)
         if value is None:
             owner, value = module, unwrap(element)
@@ -303,7 +305,9 @@ class _Parser:
         if returned is not None:  # D23: a function of the scanned code returning the tool
             if len(returned) != 1:
                 detail = f"{text(element)[:80]}: {len(returned)} possible return values"
-                self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+                self.result.unresolved.append(
+                    _gap("dynamic_tool_ref", element, self.module, detail)
+                )
                 return None
             owner, value = _value(*returned[0])
             if value is None:
@@ -331,7 +335,7 @@ class _Parser:
             if binding is None or binding.kind in ("import", "param"):
                 return self._named_tool(owner, value, text(value))
         detail = " ".join(text(element).split())[:120]
-        self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+        self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.module, detail))
         return None
 
     def _new_tool_id(self, module: JsModule, at, name: str) -> tuple[str, bool]:
@@ -361,7 +365,7 @@ class _Parser:
         options = object_value(module, first(call))
         if options is None:
             detail = " ".join(text(call).split())[:120]
-            self.result.unresolved.append(_gap("dynamic_tool_ref", call, self.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_ref", call, self.module, detail))
             return None
         owner, value = options
         entries = object_entries(value)[0]
@@ -371,7 +375,7 @@ class _Parser:
             return tool_id
         body = entries.get("execute")
         if body is None:
-            self.result.unresolved.append(_gap("unresolved_handler", call, module.path, tool_id))
+            self.result.unresolved.append(_gap("unresolved_handler", call, module, tool_id))
         schema = None
         if "parameters" in entries:  # D20: only a zod schema is validated before `execute` runs
             schema_owner, schema_value = _value(owner, entries["parameters"])
@@ -394,7 +398,7 @@ class _Parser:
         agent_id = self._agent_ref(module, function.child_by_field_name("object"))
         if agent_id is None:
             detail = " ".join(text(call).split())[:120]
-            self.result.unresolved.append(_gap("dynamic_tool_ref", call, self.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_ref", call, self.module, detail))
             return None
         options = object_value(module, first(call))
         entries = object_entries(options[1])[0] if options is not None else {}
@@ -416,7 +420,7 @@ class _Parser:
         if value is not None and value.type in ("true", "false"):
             return value.type == "true"
         self.result.unresolved.append(_gap(
-            "conditional_approval", setting, module.path,
+            "conditional_approval", setting, module,
             f"{tool_id}: needsApproval decided at run time",
         ))
         return False

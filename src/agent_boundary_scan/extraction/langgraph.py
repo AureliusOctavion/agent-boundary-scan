@@ -9,6 +9,7 @@ Resolved patterns:
   - `g.add_node("name", fn)` / `g.add_node(fn)`  -> AGENT node (name from literal or fn name)
   - `g.add_edge("a", "b")` / `add_edge(START, "a")`    -> CALL edge (START/END -> sentinel ids)
   - `g.add_conditional_edges("a", router, {..: "b"})`  -> CALL edges to each literal path_map target
+    (a list or tuple path map, `["b", "c"]`, is read the same way: its elements are the targets)
 
 Tool wiring (an AGENT node linked to its TOOL nodes with DELEGATION edges):
   - `ToolNode([t1, t2])` registered as a node action
@@ -49,7 +50,11 @@ scanned file (`from graph_def import builder; builder.compile()`) counts among i
 (`compile_sites`, combined in `pipeline._combine_compiles`).
 
 Swarm handoffs (Phase 8a, D40): langgraph-swarm `create_handoff_tool(agent_name="x")` in an
-agent's tools is a CALL edge to agent `x` (matched by `name=`), not a tool (`_SwarmHandoffs`).
+agent's tools is a CALL edge to agent `x` (matched by `name=`), not a tool (`_SwarmHandoffs`). The
+edge is marked `handoff` (D41), so the D38 ReAct filter does not drop a swarm loop.
+langgraph-supervisor (`create_supervisor`, its `create_handoff_tool`, `create_forward_message_tool`)
+is not modeled: each call is an `unmodeled_framework` gap (`_supervisor_gaps`), and its tools in an
+agent's tools make no TOOL node.
 
 Node/tool bodies are scanned interprocedurally (local helpers included) — see common._scan_body.
 """
@@ -63,6 +68,7 @@ from pathlib import Path
 
 from agent_boundary_scan.extraction.common import (
     _MAX_INTERPROC_FUNCS,
+    FrameworkNames,
     ListIndex,
     PyModule,
     Symbols,
@@ -76,16 +82,19 @@ from agent_boundary_scan.extraction.common import (
     _edge_endpoint,
     _find_constructor_vars,
     _flatten_tool_exprs,
+    _import_tables,
     _index_list_vars,
     _kwarg,
     _last_name,
     _link_control_handoffs,
     _link_tools,
+    _name_match,
     _own_walk,
     _resolve_call,
     _scan_body,
     _str_kwarg,
     _unresolved,
+    framework_names,
     module_symbols,
 )
 from agent_boundary_scan.extraction.project import _imports_of
@@ -118,14 +127,21 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     builder_vars = _find_builder_vars(tree)
     builder_keys = _builder_keys(tree, p)
     factory_vars = _find_factory_vars(tree)  # var name -> the create_*agent Call it was assigned
+    supervisor = _PackageCalls(tree, _SUPERVISOR_PACKAGE, _SUPERVISOR_FUNCTIONS)
+    # Framework callables matched through the imports (`from langgraph.prebuilt import ToolNode
+    # as TN`), so an alias keeps its meaning (an aliased approval middleware still approves).
+    imports = _import_tables(tree)
+    names = framework_names(_FRAMEWORK_CALLABLES, imports)
     locals_ = _LocalValues(
         factories=factory_vars,
-        tool_nodes=_find_constructor_vars(tree, {"ToolNode"}),
+        tool_nodes=_find_constructor_vars(tree, framework_names({"ToolNode"}, imports)),
         subgraphs=_CompiledGraphs(module, funcdefs, builder_keys),
-        handoffs=_SwarmHandoffs(tree),
+        handoffs=_SwarmHandoffs(tree, supervisor, names),
+        names=names,
     )
 
     result = ExtractionResult()
+    result.unresolved.extend(_supervisor_gaps(supervisor, tree, p))
     # D33: node ids are unique per builder, and everything a builder call adds is tagged with that
     # builder's key, so two graphs built in one file are analyzed apart. None: builder not traced.
     ids_by_graph: dict[str | None, set[str]] = defaultdict(set)
@@ -189,7 +205,7 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
     for node in result.nodes:
         if node.id in interrupt_points.get(node.graph, ()):
             node.is_interrupt_point = True
-    _apply_tool_approvals(agent_factories, result, p)
+    _apply_tool_approvals(agent_factories, result, p, names)
 
     return result
 
@@ -206,6 +222,7 @@ class _LocalValues:
     tool_nodes: dict[str, ast.Call]
     subgraphs: _CompiledGraphs
     handoffs: _SwarmHandoffs
+    names: FrameworkNames  # ToolNode, action wrappers and approval configs, through the imports
 
 
 def _builder_assignments(tree: ast.AST) -> list[tuple[ast.AST, str]]:
@@ -660,7 +677,7 @@ def _handle_add_node(
     if name is None:
         result.unresolved.append(_unresolved("dynamic_node_name", call, p))
         return None
-    action = _unwrap_action(action)
+    action = _unwrap_action(action, locals_.names)
 
     # A ToolNode variable (`tool_node = ToolNode([...])`) is read as the ToolNode call it holds.
     if (isinstance(action, ast.Name) and action.id in locals_.tool_nodes
@@ -668,7 +685,7 @@ def _handle_add_node(
         action = locals_.tool_nodes[action.id]
 
     # ToolNode([...]) registered directly as the action.
-    if isinstance(action, ast.Call) and _last_name(action.func) == "ToolNode":
+    if isinstance(action, ast.Call) and _name_match(action.func, locals_.names) == "ToolNode":
         _add_agent_node(result, node_ids, name, p, call.lineno)
         _link_tools(name, action, funcdefs, result, node_ids, p, call.lineno, lists)
         return None
@@ -750,12 +767,15 @@ def _lambda_def(action: ast.Lambda, name: str) -> ast.FunctionDef:
 
 # Wrappers whose first argument is the function that runs as the node (D32).
 _ACTION_WRAPPERS = frozenset({"partial", "RunnableCallable", "RunnableLambda"})
+_FRAMEWORK_CALLABLES = _ACTION_WRAPPERS | {
+    "ToolNode", "HumanInTheLoopMiddleware", "InterruptOnConfig",
+}
 
 
-def _unwrap_action(action: ast.expr | None) -> ast.expr | None:
+def _unwrap_action(action: ast.expr | None, names=_ACTION_WRAPPERS) -> ast.expr | None:
     """`partial(fn, ...)` / `RunnableCallable(fn, afn)` / `RunnableLambda(fn)` -> `fn` (the first
     argument that is not None: `RunnableCallable(None, afn)` runs `afn`)."""
-    while isinstance(action, ast.Call) and _last_name(action.func) in _ACTION_WRAPPERS:
+    while isinstance(action, ast.Call) and _name_match(action.func, names) in _ACTION_WRAPPERS:
         candidates = [
             a for a in [*action.args, *(k.value for k in action.keywords if k.arg == "func")]
             if not (isinstance(a, ast.Constant) and a.value is None)
@@ -802,11 +822,86 @@ def _add_agent_node(
 # --------------------------------------------------------------------------- swarm handoffs (D40)
 
 _SWARM_PACKAGE = "langgraph_swarm"
+_SUPERVISOR_PACKAGE = "langgraph_supervisor"
 _HANDOFF_FACTORY = "create_handoff_tool"
+_SUPERVISOR_FACTORY = "create_supervisor"
+# langgraph-supervisor functions not modeled: each call is an `unmodeled_framework` gap.
+_SUPERVISOR_FUNCTIONS = frozenset({
+    _SUPERVISOR_FACTORY, _HANDOFF_FACTORY, "create_forward_message_tool",
+})
 
 
-def _is_swarm_module(module: str) -> bool:
-    return module == _SWARM_PACKAGE or module.startswith(f"{_SWARM_PACKAGE}.")
+class _PackageCalls:
+    """Which calls of a file call one of `functions` of the external `package`: imported by
+    name, with an alias, or reached through a module import (`import pkg as p; p.f(...)`,
+    `from pkg import mod; mod.f(...)`). A project's own function of the same name does not count.
+    """
+
+    def __init__(self, tree: ast.Module, package: str, functions: frozenset[str]) -> None:
+        def in_package(module: str) -> bool:
+            return module == package or module.startswith(f"{package}.")
+
+        imports, aliases = _imports_of(tree)
+        from_package = {local: original for local, (module, level, original, _) in imports.items()
+                        if level == 0 and in_package(module)}
+        self._functions = functions
+        # Local name -> the function it is; other names imported from the package may be modules.
+        self._direct = {local: original for local, original in from_package.items()
+                        if original in functions}
+        self._modules = {local for local, original in from_package.items()
+                         if original not in functions}
+        self._modules |= {local for local, (module, _, _) in aliases.items()
+                          if in_package(module)}
+
+    def __bool__(self) -> bool:
+        return bool(self._direct or self._modules)
+
+    def function(self, expr: ast.expr) -> str | None:
+        """The package function `expr` calls, or None."""
+        if not isinstance(expr, ast.Call):
+            return None
+        if isinstance(expr.func, ast.Name):
+            return self._direct.get(expr.func.id)
+        dotted = _dotted_name(expr.func)
+        if dotted is None or "." not in dotted:
+            return None
+        root, *_, last = dotted.split(".")
+        return last if last in self._functions and root in self._modules else None
+
+
+def _supervisor_gaps(calls: _PackageCalls, tree: ast.Module, p: Path) -> list[Unresolved]:
+    """langgraph-supervisor is not modeled (roadmap Phase 8b): report it instead of passing over
+    it. `create_supervisor(agents, ...)` routes between workers through handoff tools of its own,
+    so the workers' paths into each other are not seen; one `unmodeled_framework` gap at the call.
+    Its `create_handoff_tool` / `create_forward_message_tool` elsewhere (in an agent's tools) is
+    one gap each; inside a `create_supervisor(...)` call it is covered by that call's gap."""
+    if not calls:
+        return []
+    gaps: list[Unresolved] = []
+    covered: set[int] = set()
+    for node in ast.walk(tree):
+        if calls.function(node) != _SUPERVISOR_FACTORY:
+            continue
+        assert isinstance(node, ast.Call)
+        covered |= {id(n) for n in ast.walk(node) if n is not node}
+        agents = node.args[0] if node.args else _kwarg(node, "agents")
+        shown = ast.unparse(agents)[:120] if agents is not None else "?"
+        gaps.append(Unresolved(
+            kind="unmodeled_framework",
+            detail=f"langgraph_supervisor.create_supervisor: supervisor routing to {shown} is "
+                   f"not modeled",
+            file=str(p), line=node.lineno,
+        ))
+    for node in ast.walk(tree):
+        function = calls.function(node)
+        if function is None or function == _SUPERVISOR_FACTORY or id(node) in covered:
+            continue
+        gaps.append(Unresolved(
+            kind="unmodeled_framework",
+            detail=f"langgraph_supervisor.{function}: {ast.unparse(node)[:120]} is not modeled",
+            file=str(p), line=node.lineno,  # type: ignore[attr-defined]
+        ))
+    return sorted(gaps, key=lambda g: (g.line or 0, g.detail))
 
 
 class _SwarmHandoffs:
@@ -824,47 +919,39 @@ class _SwarmHandoffs:
     The target is matched to an agent after every agent of the file is known (`resolve`).
     """
 
-    def __init__(self, tree: ast.Module) -> None:
-        imports, aliases = _imports_of(tree)
-        swarm = {local: original for local, (module, level, original, _) in imports.items()
-                 if level == 0 and _is_swarm_module(module)}
-        # Local names of the factory itself, and of modules (or a package re-export) it is in.
-        self._factories = {local for local, original in swarm.items()
-                           if original == _HANDOFF_FACTORY}
-        self._modules = {local for local, original in swarm.items()
-                         if original != _HANDOFF_FACTORY}
-        self._modules |= {local for local, (module, _, _) in aliases.items()
-                          if _is_swarm_module(module)}
+    def __init__(self, tree: ast.Module, supervisor: _PackageCalls,
+                 names=frozenset({"ToolNode"})) -> None:
+        self._names = names
+        self._swarm = _PackageCalls(tree, _SWARM_PACKAGE, frozenset({_HANDOFF_FACTORY}))
+        # langgraph-supervisor tools are not modeled: dropped from the tools here (no TOOL node),
+        # and reported by `_supervisor_gaps`.
+        self._supervisor = supervisor
         self._pending: list[tuple[Edge, str]] = []  # (edge to a name, the agent name it names)
 
     def is_handoff(self, expr: ast.expr) -> bool:
-        if not isinstance(expr, ast.Call):
-            return False
-        if isinstance(expr.func, ast.Name):
-            return expr.func.id in self._factories
-        dotted = _dotted_name(expr.func)
-        if dotted is None or "." not in dotted:
-            return False
-        root, *_, last = dotted.split(".")
-        return last == _HANDOFF_FACTORY and root in self._modules
+        return self._swarm.function(expr) is not None
+
+    def _removed(self, expr: ast.expr) -> bool:
+        return self.is_handoff(expr) or self._supervisor.function(expr) is not None
 
     def split(self, owner: str, tools_expr: ast.expr | None, lists: ListIndex,
               result: ExtractionResult, p: Path, line: int) -> ast.expr | None:
-        """The tools expression minus its handoff tools, each recorded as an edge from `owner`.
+        """The tools expression minus its handoff tools, each recorded as an edge from `owner`,
+        and minus langgraph-supervisor tools (reported as gaps, not modeled).
 
-        Returned unchanged when it holds no handoff tool, so `_link_tools` reads it exactly as
+        Returned unchanged when it holds no such tool, so `_link_tools` reads it exactly as
         before. Otherwise the remaining elements are returned as a list literal, and the parts
         that cannot be resolved are reported here, as `_link_tools` would have reported them."""
-        if tools_expr is None or not (self._factories or self._modules):
+        if tools_expr is None or not (self._swarm or self._supervisor):
             return tools_expr
         inner = tools_expr
-        if isinstance(inner, ast.Call) and _last_name(inner.func) == "ToolNode":
+        if isinstance(inner, ast.Call) and _name_match(inner.func, self._names) == "ToolNode":
             if not inner.args:
                 return tools_expr
             inner = inner.args[0]
         elements, dynamic = _flatten_tool_exprs(inner, lists)
         handoffs = [e for e in elements if self.is_handoff(e)]
-        if not handoffs:
+        if not any(self._removed(e) for e in elements):
             return tools_expr
         for detail in dynamic:
             result.unresolved.append(
@@ -881,10 +968,10 @@ class _SwarmHandoffs:
                     line=call.lineno,
                 ))
                 continue
-            edge = Edge(source=owner, target=name, kind=EdgeKind.CALL)
+            edge = Edge(source=owner, target=name, kind=EdgeKind.CALL, handoff=True)
             result.edges.append(edge)
             self._pending.append((edge, name))
-        return ast.List(elts=[e for e in elements if not self.is_handoff(e)], ctx=ast.Load())
+        return ast.List(elts=[e for e in elements if not self._removed(e)], ctx=ast.Load())
 
     def resolve(self, agents: dict[tuple[str | None, str], ast.Call],
                 result: ExtractionResult) -> None:
@@ -906,7 +993,8 @@ class _SwarmHandoffs:
                 continue
             edge.target = targets[0]
             result.edges.extend(
-                Edge(source=edge.source, target=t, kind=EdgeKind.CALL, graph=edge.graph)
+                Edge(source=edge.source, target=t, kind=EdgeKind.CALL, graph=edge.graph,
+                     handoff=True)
                 for t in targets[1:]
             )
 
@@ -1072,12 +1160,18 @@ def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path)
         if kw.arg == "path_map":
             path_map = kw.value
 
-    if not isinstance(path_map, ast.Dict):
+    # The path map's targets: a dict's values, or (the router returns node names) a list or tuple
+    # of node names. A starred or computed element is one unknown target, as a computed dict value.
+    if isinstance(path_map, ast.Dict):
+        values = list(path_map.values)
+    elif isinstance(path_map, (ast.List, ast.Tuple)):
+        values = list(path_map.elts)
+    else:
         # Without a literal path map we cannot know the routing targets — flag, don't guess.
         result.unresolved.append(_unresolved("dynamic_conditional_edges", call, p))
         return
 
-    for value in path_map.values:
+    for value in values:
         target = _edge_endpoint(value)
         if target is None:
             result.unresolved.append(_unresolved("dynamic_conditional_target", call, p))
@@ -1089,13 +1183,15 @@ def _handle_conditional_edges(call: ast.Call, result: ExtractionResult, p: Path)
 
 
 def _apply_tool_approvals(
-    agent_factories: dict[tuple[str | None, str], ast.Call], result: ExtractionResult, p: Path
+    agent_factories: dict[tuple[str | None, str], ast.Call], result: ExtractionResult, p: Path,
+    names=_FRAMEWORK_CALLABLES,
 ) -> None:
     """D19/D22: a tool is a human-in-the-loop point if every agent in its graph that uses it is a
     prebuilt agent that approves it (`interrupt_on`, or `interrupt_before=["tools"]`). Agents and
     tools are keyed by (graph, id): one file may build several graphs (D33)."""
     approvals = {
-        agent: _factory_approvals(call, result, p) for agent, call in agent_factories.items()
+        agent: _factory_approvals(call, result, p, names)
+        for agent, call in agent_factories.items()
     }
     delegating: dict[tuple[str | None, str], set[tuple[str | None, str]]] = {}
     for edge in result.edges:
@@ -1113,7 +1209,8 @@ def _apply_tool_approvals(
 _ALL = "*"
 
 
-def _factory_approvals(call: ast.Call, result: ExtractionResult, p: Path) -> set[str]:
+def _factory_approvals(call: ast.Call, result: ExtractionResult, p: Path,
+                       framework=_FRAMEWORK_CALLABLES) -> set[str]:
     approved: set[str] = set()
     for key in ("interrupt_before", "interrupt_after"):
         value = _kwarg(call, key)
@@ -1125,7 +1222,7 @@ def _factory_approvals(call: ast.Call, result: ExtractionResult, p: Path) -> set
         return approved
     for element in middleware.elts:
         if not (isinstance(element, ast.Call)
-                and _last_name(element.func) == "HumanInTheLoopMiddleware"):
+                and _name_match(element.func, framework) == "HumanInTheLoopMiddleware"):
             continue
         table = _kwarg(element, "interrupt_on") or (element.args[0] if element.args else None)
         if not isinstance(table, ast.Dict) or None in table.keys:
@@ -1134,7 +1231,7 @@ def _factory_approvals(call: ast.Call, result: ExtractionResult, p: Path) -> set
             continue
         for key, setting in zip(table.keys, table.values, strict=True):
             tool_name = _const_str(key)
-            verdict = _approval(setting)
+            verdict = _approval(setting, framework)
             if tool_name is not None and verdict is True:
                 approved.add(tool_name)
             elif verdict is None:
@@ -1144,13 +1241,16 @@ def _factory_approvals(call: ast.Call, result: ExtractionResult, p: Path) -> set
     return approved
 
 
-def _approval(setting: ast.expr) -> bool | None:
+def _approval(setting: ast.expr, names=_FRAMEWORK_CALLABLES) -> bool | None:
     """True (always asks), False (never), None (not statically known)."""
     if isinstance(setting, ast.Constant) and isinstance(setting.value, bool):
         return setting.value
     if isinstance(setting, ast.Dict):
         return None if None in setting.keys else True  # `**spread` hides what it sets
-    if isinstance(setting, ast.Call) and _last_name(setting.func) in ("InterruptOnConfig", "dict"):
+    if isinstance(setting, ast.Call) and (
+        _name_match(setting.func, names) == "InterruptOnConfig"
+        or (isinstance(setting.func, ast.Name) and setting.func.id == "dict")
+    ):
         return None if any(k.arg is None for k in setting.keywords) else True
     return None
 

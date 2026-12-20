@@ -55,8 +55,10 @@ from agent_boundary_scan.extraction.common import (
     _link_imported_wrappers,
     _link_tools,
     _local_agent_id,
+    _original_name,
     _str_kwarg,
     _unwrap_tools,
+    framework_names,
     module_symbols,
 )
 from agent_boundary_scan.extraction.openai_agents import _list_updates
@@ -88,8 +90,12 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
 
     funcdefs = module_symbols(module)
     lists = _index_list_vars(tree)
-    wrapped = _find_constructor_vars(tree, _TOOL_WRAPPERS | {"AgentTool"})
     imports = _import_tables(tree)
+    # Wrappers as this module names them, import aliases included (`FunctionTool as FT`).
+    wrappers = framework_names(_TOOL_WRAPPERS, imports)
+    agent_tool = framework_names({"AgentTool"}, imports)
+    wrapped = _find_constructor_vars(tree, framework_names(_TOOL_WRAPPERS | {"AgentTool"},
+                                                           imports))
     result = ExtractionResult(agents=found.module)
     node_ids: set[str] = set()
     approved: set[str] = set()
@@ -103,7 +109,7 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
 
     def link_agent_tools(var: str, tools_expr: ast.expr | None, line: int) -> None:
         """One agent's tools, from `tools=[...]` or a list set or mutated later."""
-        tools, gated, dynamic = _unwrap_tools(tools_expr, lists, _TOOL_WRAPPERS,
+        tools, gated, dynamic = _unwrap_tools(tools_expr, lists, wrappers,
                                              "require_confirmation", bound=wrapped)
         approved.update(gated)
         _report(result, dynamic, "dynamic_tool_list", p, line)
@@ -111,7 +117,7 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
         for element in tools.elts if tools is not None else []:
             if isinstance(element, ast.Name) and element.id in wrapped:
                 element = wrapped[element.id]  # e.g. `t = AgentTool(agent=x)`
-            if isinstance(element, ast.Call) and _last_name(element.func) == "AgentTool":
+            if isinstance(element, ast.Call) and agent_tool.match(element.func):
                 target = _agent_target(
                     _kwarg(element, "agent") or (element.args[0] if element.args else None),
                     agent_vars, imports, result)
@@ -120,13 +126,13 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
                 else:
                     _report(result, [ast.unparse(element)[:120]], "dynamic_tool_ref", p, line)
                 continue
-            if isinstance(element, ast.Call) and (_last_name(element.func) or "").endswith(
-                    "Toolset"):
+            if isinstance(element, ast.Call) and (
+                    _original_name(element.func, imports) or "").endswith("Toolset"):
                 _report(result, [ast.unparse(element)[:120]], "external_toolset", p, line)
                 continue
             kept.append(element)
         rest, gated, _ = _link_imported_wrappers(
-            var, ast.List(elts=kept, ctx=ast.Load()), module, _TOOL_WRAPPERS,
+            var, ast.List(elts=kept, ctx=ast.Load()), module, wrappers,
             "require_confirmation", result, node_ids, p, line)
         approved.update(gated)
         _link_tools(var, rest, funcdefs, result, node_ids, p, line, lists)

@@ -210,17 +210,66 @@ def test_a_helper_imported_by_name_whose_agent_this_file_also_imports(tmp_path):
     assert _gaps(result, "cross_file_agent") == []
 
 
-def test_a_helper_imported_by_name_whose_agent_cannot_be_named_here_is_a_gap(tmp_path):
+def test_a_helper_imported_by_name_whose_agent_this_file_cannot_name_delegates(tmp_path):
     # `from helpers import ask_worker`: the worker is bound in helpers.py, which this file never
-    # names, so an AgentRef recorded here could not resolve. Reported where the run is.
+    # names. 8a reported a `cross_file_agent` gap here; since 8b the ref is resolved in the
+    # helper's module (`AgentRef.module`), so it is a real edge.
     main = ("import requests\nfrom pydantic_ai import Agent\nfrom helpers import ask_worker\n"
             + _BOSS.format(call="ask_worker(requests.get(url).text)"))
     root = _tree(tmp_path, {"helpers.py": _HELPERS_WITH_AGENT, "main.py": main})
+    project = ProjectIndex(root, sorted(root.rglob("*.py")))
+    parsed = parse_python_source(root / "main.py", project=project)
+    key = f"worker@{root / 'helpers.py'}"
+    assert [(r.key, r.weak) for r in parsed.agent_refs] == [(key, False)]
+    assert {(e.source, e.target) for e in parsed.edges if e.kind is EdgeKind.CALL} == {
+        ("fetch_and_delegate", key)}
     result = scan_path(root)
-    line = _line_of(_HELPERS_WITH_AGENT, "worker.run_sync")
-    assert _gaps(result, "cross_file_agent") == [(
-        "worker: run by helper relay for a tool in main.py, which cannot name it; not followed",
-        "helpers.py", line)]
+    assert _PATH in _paths(result)
+    assert _gaps(result, "cross_file_agent") == []
+    assert _gaps(result, "undeclared_node") == []
+
+
+def test_a_helper_ref_resolves_in_its_module_not_in_the_tool_file(tmp_path):
+    # The tool file binds its own, harmless `worker`; the helper's `worker` must still be the
+    # helpers.py agent (and the local one must not take the edge).
+    main = ("import requests\nfrom pydantic_ai import Agent\nfrom helpers import ask_worker\n\n"
+            "worker = Agent('openai:gpt-5')\n"
+            + _BOSS.format(call="ask_worker(requests.get(url).text)"))
+    root = _tree(tmp_path, {"helpers.py": _HELPERS_WITH_AGENT, "main.py": main})
+    result = scan_path(root)
+    assert any(f.path[:2] == ["fetch_and_delegate", "worker@helpers.py"]
+               and f.path[-1] == "run_shell" for f in result.findings
+               if f.rule_id == "confused-deputy")
+    assert _gaps(result, "cross_file_agent") == []
+
+
+def test_a_helper_running_the_tool_files_own_agent(tmp_path):
+    # The helper imports the agent back from the tool's file: the edge reaches that one node.
+    helpers = ("from main import worker\n\n"
+               "def ask_worker(t: str) -> str:\n    return worker.run_sync(t).output\n")
+    main = (_WORKER + "import requests\nfrom helpers import ask_worker\n"
+            + _BOSS.format(call="ask_worker(requests.get(url).text)"))
+    root = _tree(tmp_path, {"helpers.py": helpers, "main.py": main})
+    result = scan_path(root)
+    assert _PATH in _paths(result)
+    assert not any("@" in step for f in result.findings for step in f.path)
+    assert _gaps(result, "cross_file_agent") == []
+
+
+def test_a_helper_ref_to_a_scanned_non_agent_is_a_gap_at_the_tool(tmp_path):
+    # D35's rule for a weak ref that resolves into the scanned code but is not an agent, through
+    # a helper too: one `cross_file_agent`, at the tool's def in the recording file.
+    store = "class Client:\n    def run(self, t):\n        return t\n\nclient = Client()\n"
+    helpers = ("from store import client\n\n"
+               "def query(t: str) -> str:\n    return client.run(t)\n")
+    main = ("import requests\nfrom pydantic_ai import Agent\nfrom helpers import query\n"
+            + _BOSS.format(call="query(requests.get(url).text)"))
+    root = _tree(tmp_path, {"store.py": store, "helpers.py": helpers, "main.py": main})
+    result = scan_path(root)
+    assert _gaps(result, "cross_file_agent") == [
+        ("client (in helpers.py): store.py:client is not an agent the scanner recognizes",
+         "main.py", _line_of(main, "def fetch_and_delegate"))]
+    assert _gaps(result, "undeclared_node") == []
 
 
 def test_an_outside_object_run_in_an_imported_helper_is_silent(tmp_path):
@@ -230,8 +279,12 @@ def test_an_outside_object_run_in_an_imported_helper_is_silent(tmp_path):
             + _BOSS.format(call="query(requests.get(url).text)"))
     root = _tree(tmp_path, {"helpers.py": helpers, "main.py": main})
     result = scan_path(root)
-    assert not _delegates(root, "main.py")
+    # A weak ref the parser records (resolved in helpers.py); outside the scanned code, the
+    # pipeline drops its edge with no gap, as for a weak ref in a tool body.
+    assert _calls(root, "main.py") == {("fetch_and_delegate", f"conn@{root / 'helpers.py'}")}
+    assert not any("conn" in step for f in result.findings for step in f.path)
     assert _gaps(result, "cross_file_agent") == []
+    assert _gaps(result, "undeclared_node") == []
 
 
 def test_a_star_imported_name_no_module_binds_is_silent_in_an_imported_helper(tmp_path):
@@ -243,7 +296,7 @@ def test_a_star_imported_name_no_module_binds_is_silent_in_an_imported_helper(tm
             + _BOSS.format(call="query(requests.get(url).text)"))
     root = _tree(tmp_path, {"lib.py": "X = 1\n", "helpers.py": helpers, "main.py": main})
     result = scan_path(root)
-    assert not _delegates(root, "main.py")
+    assert not any("conn" in step for f in result.findings for step in f.path)
     assert [u for u in result.unresolved if "conn" in u.detail] == []
 
 
@@ -360,3 +413,46 @@ def test_output_is_deterministic_across_hash_seeds(tmp_path):
         outputs.append(proc.stdout)
     assert outputs[0] == outputs[1] == outputs[2]
     assert '"fetch_and_delegate"' in outputs[0]
+
+
+def test_a_helper_ref_and_an_imported_ref_of_the_same_name_stay_apart(tmp_path):
+    # One tool runs helpers.py's `worker` through a helper, a later one (tools are read in name
+    # order) runs the `worker` this file imports from workers.py: two refs, both edges kept.
+    main = ("import requests\nfrom pydantic_ai import Agent\nfrom helpers import ask_worker\n"
+            "from workers import worker\n"
+            + _BOSS.format(call="ask_worker(requests.get(url).text)")
+            + "\n\n@boss.tool_plain\ndef then_direct(url: str) -> str:\n"
+              '    """Hand the page to the other worker."""\n'
+              "    return worker.run_sync(requests.get(url).text).output\n")
+    root = _tree(tmp_path, {"helpers.py": _HELPERS_WITH_AGENT, "workers.py": _WORKER,
+                            "main.py": main})
+    project = ProjectIndex(root, sorted(root.rglob("*.py")))
+    parsed = parse_python_source(root / "main.py", project=project)
+    assert sorted(r.key for r in parsed.agent_refs) == sorted(
+        ["worker", f"worker@{root / 'helpers.py'}"])
+    result = scan_path(root)
+    paths = _paths(result)
+    assert ("then_direct", "worker", "run_shell") in paths, paths
+    assert ("fetch_and_delegate", "worker@helpers.py", "run_shell@helpers.py") in paths, paths
+    assert _gaps(result, "undeclared_node") == []
+    assert _gaps(result, "cross_file_agent") == []
+
+
+def test_merging_parsers_keeps_a_helper_ref_beside_another_parsers_ref_of_the_name(tmp_path):
+    # The CrewAI parser records `worker` (imported, a crew member); the Pydantic AI parser
+    # records helpers.py's `worker` for a helper's run. The merge keeps both (by key).
+    crew_worker = ('from crewai import Agent\n\nworker = Agent(role="w", goal="g", '
+                   'backstory="b")\n')
+    main = ("import requests\nfrom pydantic_ai import Agent\nfrom crewai import Crew\n"
+            "from helpers import ask_worker\nfrom crew_workers import worker\n\n"
+            "crew = Crew(agents=[worker], tasks=[])\n"
+            + _BOSS.format(call="ask_worker(requests.get(url).text)"))
+    root = _tree(tmp_path, {"helpers.py": _HELPERS_WITH_AGENT, "crew_workers.py": crew_worker,
+                            "main.py": main})
+    project = ProjectIndex(root, sorted(root.rglob("*.py")))
+    parsed = parse_python_source(root / "main.py", project=project)
+    assert sorted(r.key for r in parsed.agent_refs) == sorted(
+        ["worker", f"worker@{root / 'helpers.py'}"])
+    result = scan_path(root)
+    assert _PATH in _paths(result)  # helpers.py's worker is pulled first, so it keeps its id
+    assert _gaps(result, "undeclared_node") == []

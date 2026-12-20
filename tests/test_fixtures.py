@@ -92,6 +92,14 @@ VULNERABLE = {
     # compiled with a pause in its own file and without one in another (D34 across files).
     "langgraph_swarm_handoff_loop.py": "cyclic-delegation",
     "langgraph_cross_file_compile": "confused-deputy",
+    # Phase 8b: a swarm pair sharing a tool, which D38 alone drops (D41); a path reachable only
+    # through a list path map.
+    "langgraph_swarm_shared_tool_loop.py": "cyclic-delegation",
+    "langgraph_conditional_list.py": "confused-deputy",
+    # Phase 8b: `function_tool(fn)` called as a function; a tool given as a method of a receiver
+    # built from a module class, next to a harmless same-named function (D39).
+    "openai_agents_function_tool_call.py": "confused-deputy",
+    "adk_receiver_method_tool.py": "confused-deputy",
 }
 
 SAFE = [
@@ -121,6 +129,8 @@ SAFE = [
     "nested_same_name_safe.py",  # a dangerous nested `step` that is never a node (D39)
     "langgraph_swarm_no_sink.py",  # a swarm loop with no sink; no FILE_WRITE handoff tool (D40)
     "langgraph_cross_file_compile_paused",  # both files' compiles pause before the shell (D34)
+    "langgraphjs_generic_human_node.ts",  # interrupt() in a generic action, `humanNode<S, U>`
+    "openai_agents_decorator_alias_approved.py",  # `@ft(needs_approval=True)`, an alias (D22)
 ]
 
 

@@ -132,6 +132,12 @@
     "truncated": false,
     "unresolved": []
   },
+  "safe/langgraphjs_generic_human_node.ts": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "safe/mcp_typescript_validated_app/lib/docs.ts": {
     "findings": [],
     "notes": [],
@@ -145,6 +151,12 @@
     "unresolved": []
   },
   "safe/nested_same_name_safe.py": {
+    "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "safe/openai_agents_decorator_alias_approved.py": {
     "findings": [],
     "notes": [],
     "truncated": false,
@@ -206,6 +218,70 @@
   },
   "safe/validated_langgraph.py": {
     "findings": [],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/adk_receiver_method_tool.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/adk_receiver_method_tool.py",
+        "line": 26,
+        "message": "Tool 'run' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "google_search: tool-class:google_search -> UNTRUSTED_EXTERNAL",
+          "run: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/adk_receiver_method_tool.py",
+        "line": 26,
+        "message": "Untrusted data (from: google_search) can reach privileged sink 'run' (CODE_EXEC) with no trust boundary in between. Example path: google_search -> ops -> run.",
+        "nodes_involved": [],
+        "path": [
+          "google_search",
+          "root_agent",
+          "run"
+        ],
+        "remediation": "Put a trust boundary in front of 'run': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run",
+        "source_id": "google_search",
+        "sources": [
+          "google_search"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
     "notes": [],
     "truncated": false,
     "unresolved": []
@@ -2229,6 +2305,46 @@
     "truncated": false,
     "unresolved": []
   },
+  "vulnerable/langgraph_conditional_list.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_conditional_list.py",
+        "line": 38,
+        "message": "Untrusted data (from: fetch) can reach privileged sink 'shell' (CODE_EXEC) with no trust boundary in between. Example path: fetch -> shell.",
+        "nodes_involved": [],
+        "path": [
+          "fetch",
+          "shell"
+        ],
+        "remediation": "Put a trust boundary in front of 'shell': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "shell",
+        "source_id": "fetch",
+        "sources": [
+          "fetch"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "vulnerable/langgraph_cross_file_compile/graph_def.py": {
     "findings": [],
     "notes": [],
@@ -2939,6 +3055,115 @@
     "truncated": false,
     "unresolved": []
   },
+  "vulnerable/langgraph_swarm_shared_tool_loop.py": {
+    "findings": [
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "HIGH",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "HIGH",
+        "cwe": "CWE-441",
+        "evidence": [
+          "fetch_issue: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS",
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_swarm_shared_tool_loop.py",
+        "line": 33,
+        "message": "Untrusted data (from: fetch_issue) can reach privileged sink 'run_shell' (CODE_EXEC) with no trust boundary in between. Example path: fetch_issue -> triager -> run_shell.",
+        "nodes_involved": [],
+        "path": [
+          "fetch_issue",
+          "triager",
+          "run_shell"
+        ],
+        "remediation": "Put a trust boundary in front of 'run_shell': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": "fetch_issue",
+        "sources": [
+          "fetch_issue"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "run_shell: call:subprocess.run -> CODE_EXEC; keyword:'shell' -> CODE_EXEC"
+        ],
+        "file": "vulnerable/langgraph_swarm_shared_tool_loop.py",
+        "line": 33,
+        "message": "Tool 'run_shell' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "run_shell"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "run_shell",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "LOW",
+        "cwe": "CWE-441",
+        "evidence": [],
+        "file": "vulnerable/langgraph_swarm_shared_tool_loop.py",
+        "line": 38,
+        "message": "Delegation cycle fixer -> triager -> fixer can re-enter a privileged path and bypass per-hop capability limits. Reachable privileged sink(s): fetch_issue, run_shell.",
+        "nodes_involved": [
+          "fixer",
+          "triager"
+        ],
+        "path": [],
+        "remediation": "Break the cycle, or bound it: give each hop equal or fewer privileges than the caller and cap recursion depth so a delegation cannot re-enter a privileged agent.",
+        "rule_id": "cyclic-delegation",
+        "severity": "CRITICAL",
+        "sink_id": null,
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Agent-to-agent delegation cycle"
+      },
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-918",
+        "evidence": [
+          "fetch_issue: call:requests.get -> NETWORK_EGRESS; call:requests.get -> UNTRUSTED_EXTERNAL; keyword:'fetch' -> NETWORK_EGRESS"
+        ],
+        "file": "vulnerable/langgraph_swarm_shared_tool_loop.py",
+        "line": 33,
+        "message": "Tool 'fetch_issue' passes its own input to a dangerous sink (NETWORK_EGRESS) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "fetch_issue"
+        ],
+        "path": [],
+        "remediation": "In the tool body, parse the URL and check the host against an allowlist (reject on mismatch); block private, loopback and cloud-metadata addresses to prevent SSRF.",
+        "rule_id": "tool-injection",
+        "severity": "HIGH",
+        "sink_id": "fetch_issue",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
   "vulnerable/lethal_trifecta_mcp.json": {
     "findings": [
       {
@@ -3489,6 +3714,70 @@
         "source_id": "runner",
         "sources": [
           "runner"
+        ],
+        "suppressed_by": [],
+        "title": "Unvalidated path from untrusted source to privileged sink"
+      }
+    ],
+    "notes": [],
+    "truncated": false,
+    "unresolved": []
+  },
+  "vulnerable/openai_agents_function_tool_call.py": {
+    "findings": [
+      {
+        "capability_scores": [],
+        "confidence": "HIGH",
+        "cwe": "CWE-78",
+        "evidence": [
+          "maintenance: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/openai_agents_function_tool_call.py",
+        "line": 24,
+        "message": "Tool 'maintenance' passes its own input to a dangerous sink (CODE_EXEC) without validation \u2014 an attacker-controllable argument (prompt injection) can inject into it directly, independent of the surrounding graph.",
+        "nodes_involved": [
+          "maintenance"
+        ],
+        "path": [],
+        "remediation": "In the tool body, do not build a shell string from the argument: pass an argv list with shell=False, restrict to an allowlist of permitted commands, and reject anything else.",
+        "rule_id": "tool-injection",
+        "severity": "CRITICAL",
+        "sink_id": "maintenance",
+        "source_id": null,
+        "sources": [],
+        "suppressed_by": [],
+        "title": "Tool input flows unsanitized to a dangerous sink (directly injectable)"
+      },
+      {
+        "capability_scores": [
+          {
+            "capability": "CODE_EXEC",
+            "confidence": "MEDIUM",
+            "severity": "CRITICAL"
+          }
+        ],
+        "confidence": "MEDIUM",
+        "cwe": "CWE-441",
+        "evidence": [
+          "WebSearchTool: tool-class:WebSearchTool -> UNTRUSTED_EXTERNAL",
+          "maintenance: call:subprocess.run -> CODE_EXEC"
+        ],
+        "file": "vulnerable/openai_agents_function_tool_call.py",
+        "line": 24,
+        "message": "Untrusted data (from: WebSearchTool) can reach privileged sink 'maintenance' (CODE_EXEC) with no trust boundary in between. Example path: WebSearchTool -> ops -> maintenance.",
+        "nodes_involved": [],
+        "path": [
+          "WebSearchTool",
+          "ops",
+          "maintenance"
+        ],
+        "remediation": "Put a trust boundary in front of 'maintenance': remove it from agents that read untrusted content if it does not need model-chosen commands; otherwise run it in a sandbox and restrict it to an allowlist of commands with a check that rejects anything else; as a last resort, require human approval (e.g. LangGraph interrupt_before=[node]), which only helps if someone actually reads each call. If a boundary already exists that the scanner cannot recognize, list it under trusted_boundaries in .agent-boundary-scan.yml.",
+        "rule_id": "confused-deputy",
+        "severity": "CRITICAL",
+        "sink_id": "maintenance",
+        "source_id": "WebSearchTool",
+        "sources": [
+          "WebSearchTool"
         ],
         "suppressed_by": [],
         "title": "Unvalidated path from untrusted source to privileged sink"

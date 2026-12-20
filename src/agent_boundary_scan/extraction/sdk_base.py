@@ -12,9 +12,11 @@ from __future__ import annotations
 import ast
 
 from agent_boundary_scan.extraction.common import (
+    FrameworkNames,
     PyModule,
     _index_list_vars,
     _last_name,
+    _module_framework_names,
     _own_walk,
     module_symbols,
 )
@@ -41,6 +43,23 @@ class SdkParser:
             for child in ast.iter_child_nodes(parent)
         }
         self.classes = {n.name: n for n in ast.walk(module.tree) if isinstance(n, ast.ClassDef)}
+
+    def _names(self, canonical, funcdefs=None) -> FrameworkNames:
+        """SDK callables `canonical` as this module (or the one `funcdefs` indexes) names them,
+        import aliases included (`common.framework_names`)."""
+        return _module_framework_names(funcdefs if funcdefs is not None else self.funcdefs,
+                                       canonical)
+
+    def _sdk_name(self, func: ast.expr, canonical) -> str | None:
+        """The callee's name: the canonical one when it names one of `canonical` through the
+        imports, else its last name unless that is a canonical name it does not mean
+        (`from m import other as beta_tool`)."""
+        names = self._names(canonical)
+        found = names.match(func)
+        if found is not None:
+            return found
+        last = _last_name(func)
+        return None if last in names.canonical else last
 
     def _enclosing(self, node: ast.AST) -> list[_FuncDef]:
         """Functions around `node`, innermost first."""

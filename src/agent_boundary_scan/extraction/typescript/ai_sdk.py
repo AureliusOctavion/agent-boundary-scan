@@ -57,7 +57,7 @@ from agent_boundary_scan.extraction.typescript.agents import (
     scan_tool,
     variable_name,
 )
-from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _string, _value
+from agent_boundary_scan.extraction.typescript.mcp_server import _gap, _gap_site, _string, _value
 from agent_boundary_scan.extraction.typescript.source import (
     FUNCTION_TYPES,
     JsModule,
@@ -135,7 +135,7 @@ class _Parser:
     def _agent(self, call, config) -> str | None:
         if config is None:
             self.result.unresolved.append(_gap(
-                "dynamic_tool_list", call, self.path, "agent options are not a literal object"
+                "dynamic_tool_list", call, self.module, "agent options are not a literal object"
             ))
             return None
         owner, value = config
@@ -144,7 +144,7 @@ class _Parser:
         if tools is None:
             if spreads:  # the tools may come in through the spread
                 self.result.unresolved.append(_gap(
-                    "dynamic_tool_list", call, self.path, "agent options spread from elsewhere"
+                    "dynamic_tool_list", call, self.module, "agent options spread from elsewhere"
                 ))
             return None  # a plain completion: no tools, nothing to delegate to
         agent_id = self._agent_name(call)
@@ -191,7 +191,7 @@ class _Parser:
                 value.type == "object") else ({}, [True])
             if spreads:
                 self.result.unresolved.append(_gap(
-                    "conditional_approval", setting, self.path,
+                    "conditional_approval", setting, self.module,
                     "toolApproval decided at run time or not a literal object",
                 ))
                 return set()
@@ -202,7 +202,7 @@ class _Parser:
                 verdict = _status(*table[key])
                 if verdict is None:
                     self.result.unresolved.append(_gap(
-                        "conditional_approval", table[key][1], self.path,
+                        "conditional_approval", table[key][1], self.module,
                         f"{key}: approval decided at run time",
                     ))
             else:
@@ -250,7 +250,8 @@ class _Parser:
             return out
         if value is None or value.type != "object" or depth > _MAX_DEPTH:
             self.result.unresolved.append(_gap(
-                "dynamic_tool_list", at, self.path, " ".join(text(expr).split())[:120]
+                "dynamic_tool_list", _gap_site(self.module, at, expr), self.module,
+                " ".join(text(expr).split())[:120],
             ))
             return []
         entries, spreads = object_entries(value)
@@ -267,7 +268,7 @@ class _Parser:
         returned = returned_values(owner, value)
         if returned is not None and len(returned) != 1:  # D23: one tool needs one definition
             detail = f"{key}: {len(returned)} possible return values"
-            self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.module, detail))
             return None
         if returned:  # `createDocument({session})` returning `tool({...})`
             ret_owner, ret = returned[0]
@@ -277,7 +278,7 @@ class _Parser:
         spec = _tool_spec(owner, value)
         if spec is None:
             detail = f"{key}: {' '.join(text(element).split())}"[:120]
-            self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.path, detail))
+            self.result.unresolved.append(_gap("dynamic_tool_ref", element, self.module, detail))
             return None
         fields, kind = spec
         identity = (key, value.start_byte, str(owner.path))
@@ -291,7 +292,7 @@ class _Parser:
         body = entries.get("execute")
         if body is None and kind != "opaque":
             self.result.unresolved.append(_gap(
-                "client_implemented_tool", value, owner.path,
+                "client_implemented_tool", value, owner,
                 f"{key}: no execute; the application handles the call, not analyzed",
             ))
         schema_node = entries.get("inputSchema") or entries.get("parameters")
@@ -309,7 +310,7 @@ class _Parser:
         verdict = False if needs is None else _status(fields[0], needs, tool_level=True)
         if verdict is None:
             self.result.unresolved.append(_gap(
-                "conditional_approval", needs, owner.path,
+                "conditional_approval", needs, owner,
                 f"{key}: needsApproval decided at run time",
             ))
         self.needs[tool_id] = verdict

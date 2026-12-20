@@ -40,6 +40,7 @@ FUNCTION_TYPES = frozenset({
 _TRANSPARENT = frozenset({
     "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression",
     "await_expression", "type_assertion",
+    "instantiation_expression",  # `fn<S, U>`: a generic function given type arguments, not called
 })
 # Subtrees that hold only types: never values, calls or data flow.
 TYPE_ONLY = frozenset({"type_annotation", "type_arguments", "type_parameters", "predefined_type"})
@@ -91,7 +92,8 @@ def walk(node, skip: frozenset[str] = TYPE_ONLY) -> Iterator:
 
 
 def unwrap(node):
-    """Strip syntax that does not change the value: parens, `as T`, `!`, `satisfies`, `await`."""
+    """Strip syntax that does not change the value: parens, `as T`, `!`, `satisfies`, `await`,
+    and type arguments on a value (`fn<T>`)."""
     while node is not None and node.type in _TRANSPARENT and node.named_children:
         # `<T>x` puts the type first; every other wrapper puts the expression first.
         index = -1 if node.type == "type_assertion" else 0
@@ -550,6 +552,7 @@ class JsProject:
         self._configs: dict[Path, PathConfig | None] = {}  # directory -> its tsconfig paths
         self._dir_configs: dict[Path, PathConfig | None] = {}  # importer directory, as given
         self._resolved: dict[tuple[Path, str], Path | None] = {}
+        self._roots: dict[object, Path] = {}  # a parsed file's root node -> its path
 
     @property
     def files(self) -> list[Path]:
@@ -567,12 +570,21 @@ class JsProject:
                 raise ValueError(f"{path}: larger than {MAX_SOURCE_BYTES} bytes (generated code?)")
             tree = tree_sitter.Parser(_language(path.suffix)).parse(data)
             module = JsModule(path=path, root=tree.root_node, project=self)
+            self._roots[tree.root_node] = path
             module.index()
             self._modules[key] = module
         cached = self._modules[key]
         if cached is None:
             raise ValueError(f"{path}: could not load TypeScript/JavaScript source")
         return cached
+
+    def path_of(self, node) -> Path | None:
+        """The scanned file a syntax node belongs to (None for a node of no file of this scan).
+        Extraction follows names across files, so a node in hand may be another module's."""
+        root = node
+        while root.parent is not None:
+            root = root.parent
+        return self._roots.get(root)
 
     def resolve(self, importer: Path, specifier: str) -> JsModule | None:
         """The scanned file a specifier refers to, or None: relative paths, and other specifiers

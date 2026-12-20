@@ -53,7 +53,12 @@ def build_graph(result: ExtractionResult) -> nx.DiGraph:
     for edge in result.edges:
         _ensure_endpoint(graph, edge.source)
         _ensure_endpoint(graph, edge.target)
-        graph.add_edge(edge.source, edge.target, kind=edge.kind)
+        # D41: two IR edges on one pair stay one graph edge; it is a handoff if either one is.
+        handoff = edge.handoff or (
+            graph.has_edge(edge.source, edge.target)
+            and graph.edges[edge.source, edge.target].get("handoff", False)
+        )
+        graph.add_edge(edge.source, edge.target, kind=edge.kind, handoff=handoff)
 
     # A tool returns its result to the agent that called it: add a data-flow back-edge for each
     # delegation, so an untrusted tool's output can flow back into the agent and on to a sink tool

@@ -1,4 +1,4 @@
-# Roadmap: expanding reach (v1.3 – v1.4)
+# Roadmap: expanding reach (v1.3 – v1.8)
 
 Approved 2026-12-05. Goal: cover more of the code people actually build agents with (more Python
 frameworks, TypeScript/JavaScript, hand-rolled loops, multi-file projects) without regressing the
@@ -49,6 +49,7 @@ once they ship; this file tracks the plan and its status.
 | D38 | Cyclic delegation through agents that have tools (approved 2026-12-19: option (b), refined the same day after review; Phase 7, version 1.7.0) | An agent is no longer left out of cycle detection for having tools; only trust-boundary nodes are. Instead, a strongly connected component is dropped as a ReAct tool loop only when it has exactly two members, both LangGraph nodes (Python or JS), and at least one of them delegates to a TOOL, where either the other has no tools or the two share a tool (the `agent <-> tools` shape: a model node and a `ToolNode` or hand-written executor). Two LangGraph nodes with different tools are peers, and their loop is reported. Every other cycle that reaches a sink is reported, so handoff loops between agents with tools (OpenAI Agents handoffs, CrewAI coworkers, AutoGen teams) and LangGraph supervisors with two or more tool-using workers are found. Severity, confidence and the sink requirement are unchanged. Known trade: a LangGraph supervisor with no tools and a single tool-using worker has the ReAct shape and is still missed; a ReAct loop with a third step (agent -> tools -> reflect -> agent) is reported. Not covered: delegation through a tool (OpenAI Agents `as_tool`, ADK `AgentTool`, a Pydantic AI tool running another agent) is `agent -> TOOL -> agent`, and the rule only follows agent-to-agent edges, as before. |
 | D39 | Scope-aware name resolution (approved 2026-12-19; Phase 8a) | A bare name resolves as Python resolves it: in the use site's enclosing functions (innermost first), then at module level. A `def` nested in a function that does not enclose the use site is never used; before, the first `def` of a name anywhere in the file won. Two definitions in one scope keep first-wins and are reported as `ambiguous_definition` (a new gap kind). A class method is reached only through `self.` / `cls.` in its class, or through a receiver assigned from a class defined in the module (`w = Worker()`). Any other `obj.attr` node action is `unresolved_node_action`, instead of resolving to a same-named function. |
 | D40 | Swarm handoff tools (approved 2026-12-19; Phase 8a) | Python langgraph-swarm `create_handoff_tool(agent_name="x")` in an agent's tools is a handoff edge from that agent to `x`, like OpenAI Agents handoffs, instead of one shared TOOL node for every agent. Swarm loops become cycles, and the tool's name no longer makes it a FILE_WRITE sink (keyword `create`). A name that matches no agent is `undeclared_node` (D32). LangGraph.js `createHandoffTool` stays future work. |
+| D41 | Handoff edges are not ReAct edges (approved 2026-12-19 at the 8a review; Phase 8b) | D38's ReAct filter drops a two-member LangGraph cycle only when neither direction between the two is a handoff edge (an edge marked `handoff`, set by the D40 swarm handoffs). A swarm pair where one agent has only a handoff back, or where both share a tool, is reported. The agent <-> ToolNode loop the filter exists for has no handoff edge and is still dropped. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -746,6 +747,39 @@ listed here moves to README "Future work" when the phase is done, and this roadm
       and `action.yml`) to their Node 24 majors, checked against each action's release notes;
     - retitle this roadmap to its real range (v1.3 – v1.8);
     - after the release, the user moves the floating `v1` tag (still at 1.4.0) to 1.8.0.
+- **8b results (2026-12-19; four subagents, merged and checked here):**
+  - **Built:**
+    - D41 (`Edge.handoff`, `rules/engine._is_react_tool_loop`), the `create_supervisor` gap
+      (`unmodeled_framework`), list path maps (G);
+    - `function_tool(fn)` call form, framework names matched through imports
+      (`common.framework_names`), attribute tool refs, the rebound-wrapper scope fix (H; the
+      LangGraph and Pydantic AI alias sites applied at merge);
+    - TS generic actions (`instantiation_expression` in `unwrap`) and gap locations
+      (`JsProject.path_of`, `_gap_site`) (I);
+    - `AgentRef.module` replacing `_ForeignHelpers`' name search, -23 lines (J);
+    - at merge: `pipeline.py` kept `handoff` on the 4 edge copies (inlined subgraphs and
+      imported agents);
+    - housekeeping: Actions on their Node 24 majors (checkout@v7, setup-python@v7,
+      upload-artifact@v7, download-artifact@v8, codeql-action/upload-sarif@v4), roadmap title.
+  - **Probes:** every step-0 and 8b probe gives the control's result (c1_ft_call, c1_ft_var,
+    b1_alias, b2_ts_generic, b3_listmap, d38 included).
+  - **Tests:** 1666 pass (127 new; 6 new fixture files); ruff clean; each new test checked to fail
+    on 7afb436 (two of mine that passed vacuously there were strengthened).
+  - **Mutations:** 65 mutants across the four agents, all killed.
+  - **Golden:** no existing fixture's output changed; 6 new entries.
+  - **Corpus (against 8a):** default findings 203 -> 206, gaps 432 -> 423; with tests 274 -> 277,
+    1872 -> 1866; each labelled in `benchmark/README.md`.
+  - **Determinism:** identical under three hash seeds. **Time:** 1.04x of 8a by default, 1.05x
+    with tests.
+  - **For the review:**
+    - social-media-agent: a `humanNode` that fetches a URL from the human's reply is an untrusted
+      source (8 findings now that the generic action is read); a rule question, unchanged;
+    - TS chained builders locate nodes at the chain's start (`new StateGraph(`), not at
+      `.addNode`;
+    - `function_tool(lambda ...)` is now only a gap (it used to give a body-less node the keyword
+      rules could classify); the decorator's `name_override` is not read;
+    - constructors and body evidence are still matched by name (`interrupt as ask` is not a
+      pause).
 - **Out of scope** (each would change rule or classification semantics, so each is its own
   decision; recorded in README "Future work" when the phase closes):
   - cycles through an agent used as a tool (`as_tool`, ADK `AgentTool`, a Pydantic AI tool that

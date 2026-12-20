@@ -111,7 +111,7 @@ def parse_python_source(path, project=None) -> ExtractionResult:
 def _merge(*results: ExtractionResult) -> ExtractionResult:
     merged = ExtractionResult()
     seen: set[tuple[str | None, str]] = set()  # ids are unique per graph (D33), not per file
-    ref_names = {ref.name for result in results for ref in result.agent_refs}
+    ref_names = {ref.key for result in results for ref in result.agent_refs}
     for result in results:
         _rename_ref_collisions(result, ref_names)
         for node in result.nodes:
@@ -123,13 +123,13 @@ def _merge(*results: ExtractionResult) -> ExtractionResult:
         merged.unresolved.extend(u for u in result.unresolved if u not in merged.unresolved)
         # D35: one ref per imported name (the first parser's, in registry order); a variable's
         # agents are the union of every parser's, order-stable.
-        kept = {ref.name: ref for ref in merged.agent_refs}
+        kept = {ref.key: ref for ref in merged.agent_refs}
         for ref in result.agent_refs:
-            if ref.name not in kept:
-                kept[ref.name] = ref
+            if ref.key not in kept:
+                kept[ref.key] = ref
                 merged.agent_refs.append(ref)
             else:  # a name some parser refers to strongly is a strong ref (AgentRef.weak)
-                kept[ref.name].weak = kept[ref.name].weak and ref.weak
+                kept[ref.key].weak = kept[ref.key].weak and ref.weak
         for var, node_ids in result.agents.items():
             listed = merged.agents.setdefault(var, [])
             listed.extend(i for i in node_ids if i not in listed)
@@ -145,7 +145,7 @@ def _rename_ref_collisions(result: ExtractionResult, ref_names: set[str]) -> Non
     Only another parser's refs are handled here: within one parser, an edge to a name that is both
     could not be told apart afterwards, so each parser keeps its own node ids off its refs'
     names when it creates them (`_is_import_name`)."""
-    own = {ref.name for ref in result.agent_refs}
+    own = {ref.key for ref in result.agent_refs}
     renames = {
         node.id: f"{node.id}@{node.provenance.line}"
         for node in result.nodes

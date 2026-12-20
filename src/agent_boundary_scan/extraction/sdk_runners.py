@@ -88,6 +88,8 @@ _FUNCTION_TOOL_BASES = frozenset({
     "BetaBuiltinFunctionTool", "BetaAsyncBuiltinFunctionTool",
     "BetaRunnableToolset", "BetaAsyncRunnableToolset",
 })
+# Every SDK callable `_call_tool` tells apart by name, matched through the module's imports.
+_SDK_CALLABLES = _DECORATORS | frozenset(_FACTORY_TOOLS) | frozenset(_TOOLSETS) | _MCP_HELPERS
 _MAX_HOPS = 4
 _FuncDef = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -165,7 +167,7 @@ class _Parser(SdkParser):
             bound = self._bound(expr.id, at)
             expr = bound if isinstance(bound, ast.expr) else expr
         if isinstance(expr, ast.Call):
-            return _last_name(expr.func) in _TOOLSETS
+            return self._sdk_name(expr.func, _SDK_CALLABLES) in _TOOLSETS
         return _mcp_comprehension(expr)
 
     def _tools(self, element: ast.expr, at: ast.Call) -> list[str]:
@@ -193,7 +195,7 @@ class _Parser(SdkParser):
         return super()._bindable(value) or _mcp_comprehension(value)
 
     def _call_tool(self, call: ast.Call, hint: str | None, at: ast.Call) -> list[str]:
-        name = _last_name(call.func)
+        name = self._sdk_name(call.func, _SDK_CALLABLES)
         if name in _DECORATORS:  # beta_tool(fn, name=...)
             inner = (call.args[0] if call.args else None) or _kwarg(call, "func")
             if inner is None:
@@ -232,7 +234,8 @@ class _Parser(SdkParser):
                 return [self._named(name or ref.rsplit(".", 1)[-1], None, expr)]
             self._gap("dynamic_tool_ref", ast.unparse(expr)[:120], at)
             return []
-        tool_id = name or _decorated_name(funcdef) or funcdef.name
+        decorators = self._names(_DECORATORS, self.funcdefs.scope_of(funcdef))
+        tool_id = name or _decorated_name(funcdef, decorators) or funcdef.name
         if tool_id in self.agent_ids:  # an earlier runner's agent took the name
             tool_id = f"{tool_id}@{funcdef.lineno}"
         _ensure_tool_node(tool_id, self.funcdefs, self.result, self.node_ids, self.path,
@@ -307,9 +310,9 @@ def _mcp_comprehension(expr: ast.expr) -> bool:
             and _last_name(expr.elt.func) in _MCP_HELPERS)
 
 
-def _decorated_name(funcdef: _FuncDef) -> str | None:
-    """`@beta_tool(name="x")` -> "x"."""
+def _decorated_name(funcdef: _FuncDef, decorators) -> str | None:
+    """`@beta_tool(name="x")` -> "x" (`decorators`: how the defining module names them)."""
     for deco in funcdef.decorator_list:
-        if isinstance(deco, ast.Call) and _last_name(deco.func) in _DECORATORS:
+        if isinstance(deco, ast.Call) and decorators.match(deco.func):
             return _str_kwarg(deco, "name")
     return None
