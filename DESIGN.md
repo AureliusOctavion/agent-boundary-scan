@@ -483,8 +483,8 @@ internal id (JSON/SARIF keep the stable id).
   cannot be found. Python actions now read: a `ToolNode` held in a variable, `partial(fn, ...)`,
   `RunnableCallable(fn)` / `RunnableLambda(fn)`, and lambdas (their body is scanned). Not
   resolved, so reported: a method on an object from a container (`agents["research"].run`, the
-  whole of gpt-researcher's graph). Known heuristic: a method on another receiver resolves to a
-  same-named function of the module (`x.run` to a module-level `run`), as before (roadmap).
+  whole of gpt-researcher's graph). A method on another receiver no longer resolves to a
+  same-named function of the module (`x.run` to a module-level `run`): see D39 below.
 - **Subgraphs (roadmap Phase 6b, D34, D36).** A compiled graph used as a node (`b.compile()`
   inline, a variable, an import, `mod.attr`, or a function of the scanned code whose every return
   compiles the same builder) is inlined: its nodes are copied under ids `<node>/<inner>`, nested as
@@ -508,10 +508,16 @@ internal id (JSON/SARIF keep the stable id).
   - **Impossible round trip (false positive):** a path from an invoked subgraph's exit back
     through the invoking node into the same subgraph's entries is reported, although it runs only
     if the node runs again (4 findings in social-media-agent).
-  - **Lookups in containers:** a graph taken from one (`GRAPHS["ops"].invoke(...)`) is not seen.
-  - **Same-named nested functions** (Python) can resolve to the wrong body.
-  - **Cross-file compiles:** a builder compiled with different pauses in another file than the one
-    defining it shares the defining file's pause marks.
+  - **Lookups in containers (1.8):** a graph taken from a container
+    (`GRAPHS["ops"].invoke(...)`) is followed when the container is a module-level dict literal
+    with literal keys that is never changed, and the key is a literal. Any other container holding
+    a compiled graph (a computed key, a mutated dict, a list) is `unresolved_node_action`. A
+    container with no compiled graph in it (`CHAINS["x"]`, `state["runner"]`) stays silent, since
+    runnables are invoked everywhere.
+  - **Cross-file compiles (1.8):** a `.compile()` of a builder imported from another scanned file
+    counts toward that builder's "every compile pauses" rule, in both directions: an unpaused
+    compile in the importer reopens the path, and a paused compile in the only file that compiles
+    clears it. A single-file scan of the defining file does not see compiles in other files.
   - **Shared tools:** a tool shared by a subgraph and another graph of one file is reported twice
     by tool-injection.
 - **Imported agents (roadmap Phase 6c, D35).** Python agents referenced from another scanned file
@@ -568,11 +574,64 @@ internal id (JSON/SARIF keep the stable id).
     - an imported crew member's `allow_delegation` is in another file, so it is assumed to
       delegate to its new coworkers;
     - its own file's other crews' members come along with it.
-  - **Not followed:** agents built in factories or class bodies (`@CrewBase`), cloned
-    (`x.clone(...)`), or rebound locally from the import (`worker = Agent(handoffs=[worker])`);
-    CrewAI `manager_agent`; Pydantic AI delegation inside a helper the tool calls.
+  - **Not followed:** agents built in factories or class bodies (`@CrewBase`), or cloned
+    (`x.clone(...)`), both reported; CrewAI `manager_agent`. Since 1.8, a variable rebound from
+    the import (`worker = Agent(handoffs=[worker])`) is followed: inside its own call, and in
+    module-level code that runs before it, the name means the import, as Python evaluates it; the
+    local agent is `worker@line`. A file that imports the rebound name from that module still gets
+    the original import (the index follows imports before local bindings).
+  - **Pydantic AI (1.8):** delegation inside a helper the tool calls is followed, as `_scan_body`
+    follows helpers (bounded). A helper in another file whose agent the tool's file cannot name
+    is `cross_file_agent`. A longer receiver (`pkg.mod.worker.run_sync()`) delegates only when
+    `pkg.mod.worker` resolves to a binding in a scanned module; otherwise (`anyio.lowlevel.x.run`)
+    it stays silent, as library calls do.
   - **Dense graphs:** 60 files all referencing each other take about 4 s, against 0.3 s with no
     pulls (each file's graph holds the whole application).
+- **Name resolution (1.8, roadmap Phase 8a, D39).** Python names are resolved the way Python
+  resolves them. A node action, a tool held in a variable or a helper call looks in the use
+  site's enclosing functions (innermost first), then at module level, then through imports. A
+  `def` nested in an unrelated function is never used. Up to 1.7 the first `def` of a name
+  anywhere in the file won, so sync/async twin builders (`def build_a(): def step...` and
+  `def build_b(): def step...`) both read the first `step`: a miss in one order and a false
+  positive in the other. The rules in detail:
+  - **Two definitions in one scope** keep first-wins and are reported as
+    `ambiguous_definition`. `@overload` stubs do not count.
+  - **Class methods** are reached only through `self.` / `cls.` in their class, or through a
+    receiver every binding of which is `C(...)` for one class `C` of the module
+    (`w = Worker(); add_node("w", w.run)`). Any other `obj.attr` node action is
+    `unresolved_node_action`.
+  - **Non-def bindings shadow defs.** In a node action or tool lookup, a name that the enclosing
+    function binds other than by `def` (a parameter, an assignment, a loop or `with` target, an
+    import) hides the module def, as in Python. It resolves only when the binding can be
+    followed:
+    - an alias (`x = other`);
+    - a lambda;
+    - a factory call whose every `return` gives the same def (`x = make_tool(...)`; nested
+      factories up to 8 levels, as D23 does for TS).
+
+    Otherwise the use is a gap: `unresolved_node_action`, or `unresolved_tool` when a def of that
+    name exists in the file. Module-level bindings do not shadow, since the name may be an import.
+- **Lists changed after construction (1.8, roadmap Phase 8a).** OpenAI Agents `tools` and
+  `handoffs`, and Google ADK `tools` and `sub_agents`, are read when set or changed later on a
+  local or an imported agent (`x.tools = [...]`, `+= [...]`, `.append(y)`, `.insert(i, y)`,
+  `.extend([...])`), with every element shape and gap of the constructor. Up to 1.7,
+  `boss.tools.append(AgentTool(agent=worker))` and `a.tools.append(run)` were dropped without a
+  gap. Removals are ignored and an assignment adds to the constructor's list (an
+  over-approximation: nothing is dropped). An ADK `x.before_tool_callback = cb` set later counts
+  as the constructor argument does (D5). The same change on an object that is not a known agent
+  is not agent wiring and is skipped. Not read: `x.tools[i] = y`, `setattr(...)`, and
+  `require_confirmation` set on a tool after it is made.
+- **Swarm handoffs (1.8, roadmap Phase 8a, D40).** In Python langgraph-swarm,
+  `create_handoff_tool(agent_name="x")` in an agent's tools is a handoff (a CALL edge) from that
+  agent to the agent named `x`, like an OpenAI Agents handoff. Up to 1.7 it was one TOOL node
+  shared by every agent. That had two effects: swarm loops were never cycles, and the keyword
+  `create` made the node a FILE_WRITE sink (a false positive). The rules in detail:
+  - Only the `langgraph_swarm` function counts (imported directly, aliased or through the
+    module); a project's own function of that name is still a tool.
+  - Names are matched to the agents' `name=`, preferring agents in the same graph.
+  - A name that matches no agent is `undeclared_node` (D32). A computed name is `dynamic_handoff`.
+  - Not modeled: `langgraph_supervisor` (`create_supervisor`, its `create_handoff_tool`), which is
+    a silent gap today, and LangGraph.js `createHandoffTool`.
 - **LangGraph.js / LangChain JS (1.4, roadmap Phase 4a).** Same graph model and gaps as the Python
   parser: one graph per builder (D33); conditional edges without a literal path map, computed node names
   and edges are reported, not guessed. Node functions, tools and tool lists returned by a function
@@ -737,7 +796,10 @@ internal id (JSON/SARIF keep the stable id).
   CrewAI coworkers, AutoGen teams; 6 in the pinned corpus, all OpenAI Agents customer-service
   setups) and LangGraph supervisors whose workers have tools. Delegation through a tool (OpenAI
   Agents `as_tool`, ADK `AgentTool`, a Pydantic AI tool running another agent) is
-  `agent -> TOOL -> agent` and is not followed: the rule reads agent-to-agent edges only. Agents that can delegate around in loops are reported once per strongly
+  `agent -> TOOL -> agent` and is not followed: the rule reads agent-to-agent edges only.
+  Since D40, two langgraph-swarm agents that hand off to each other are LangGraph nodes too, so the
+  filter also drops a swarm pair of this shape: one agent with tools and one with only a handoff
+  back, or two agents that share a tool. Two swarm agents with different tools are reported. Agents that can delegate around in loops are reported once per strongly
   connected component, with one shortest example cycle and every member listed (linear time; up
   to 1.2 every elementary cycle was enumerated, a fully connected 12-agent graph did not finish in
   100s, and only the first 50 cycles were kept without saying so). The trades: a LangGraph

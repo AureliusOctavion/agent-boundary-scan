@@ -6,8 +6,12 @@ as `Agent(name=..., tools=[...], handoffs=[...])`, function tools, and agent-to-
   - `x = Agent(name="X", tools=[fn1, fn2], handoffs=[other_agent, handoff(third)])` (also
     `SandboxAgent(...)` and `RealtimeAgent(...)`, which take the same tools and handoffs)
     -> an AGENT node (id = the variable name), DELEGATION edges to each tool (bodies scanned
-       interprocedurally), and CALL edges to each handoff target agent; also handoffs set later
-       (`x.handoffs = [...]`, `x.handoffs.append(y)`, `.extend([...])`);
+       interprocedurally), and CALL edges to each handoff target agent; also tools and handoffs
+       set later (`x.tools = [...]`, `+= [...]`, `x.tools.append(y)`, `.insert(i, y)`,
+       `.extend([...])`, the same for `x.handoffs`), on a local or an imported agent (D35), read
+       like the constructor's lists; removals are ignored (an over-approximation). A `.tools`
+       change on anything else is not agent wiring and is skipped (a `.handoffs` change on
+       anything else is a `dynamic_handoff`);
   - `other.as_tool(tool_name="t", ...)` in `tools` -> a TOOL node `t` (else `<agent>.as_tool`)
     that delegates to the agent, so the sub-agent's tools are reachable (D27);
   - `SandboxAgent(capabilities=[Shell(), Filesystem()])` -> TOOL nodes `sandboxShell` /
@@ -43,6 +47,7 @@ shared with the CrewAI parser, the other consumer of the ambiguous `Agent` const
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,25 +118,33 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
         )
 
     approved: set[str] = set()
+
+    def link_agent_tools(agent_id: str, tools: ast.expr, line: int) -> None:
+        """One agent's tools, from `tools=[...]` or a list set or mutated later: the same
+        element shapes either way."""
+        elements, dynamic = _flatten_tool_exprs(tools, lists)
+        for detail in dynamic:
+            result.unresolved.append(Unresolved(
+                kind="dynamic_tool_list", detail=detail, file=str(p), line=line
+            ))
+        hosted_mcp = [e for e in elements
+                      if isinstance(e, ast.Call) and _last_name(e.func) == "HostedMCPTool"]
+        _external_toolsets(ast.List(elts=hosted_mcp, ctx=ast.Load()), result, p, line)
+        rest = [e for e in elements if e not in hosted_mcp
+                and not _as_tool(agent_id, e, refs, node_ids, approved, p)]
+        _link_tools(agent_id, ast.List(elts=rest, ctx=ast.Load()), funcdefs, result, node_ids,
+                    p, line, lists)
+
     for agent_id, _, call in found.bindings:
         tools = _kwarg(call, "tools")
         if tools is not None:
-            elements, dynamic = _flatten_tool_exprs(tools, lists)
-            for detail in dynamic:
-                result.unresolved.append(Unresolved(
-                    kind="dynamic_tool_list", detail=detail, file=str(p), line=call.lineno
-                ))
-            hosted_mcp = [e for e in elements
-                          if isinstance(e, ast.Call) and _last_name(e.func) == "HostedMCPTool"]
-            _external_toolsets(ast.List(elts=hosted_mcp, ctx=ast.Load()), result, p, call.lineno)
-            rest = [e for e in elements if e not in hosted_mcp
-                    and not _as_tool(agent_id, e, refs, node_ids, approved, p)]
-            _link_tools(agent_id, ast.List(elts=rest, ctx=ast.Load()), funcdefs, result, node_ids,
-                        p, call.lineno, lists)
+            link_agent_tools(agent_id, tools, call.lineno)
         _link_handoffs(agent_id, _kwarg(call, "handoffs"), refs, p, call.lineno)
         _external_toolsets(_kwarg(call, "mcp_servers"), result, p, call.lineno)
         if _last_name(_ctor(call)) == "SandboxAgent":
             _sandbox_capabilities(agent_id, call, result, node_ids, p)
+    for agent_id, added, line in _list_updates(tree, "tools", refs.target):
+        link_agent_tools(agent_id, added, line)
     _handoff_updates(tree, refs, p)
 
     guarded = _guarded_tools(tree)
@@ -364,12 +377,14 @@ def _link_handoffs(owner_id: str, expr: ast.expr | None, refs: _Refs, p: Path,
 
 def _handoff_updates(tree: ast.AST, refs: _Refs, p: Path) -> None:
     """Handoffs set after construction, the usual way to close a cycle between two agents:
-    `x.handoffs = [...]`, `x.handoffs.append(y)`, `.insert(i, y)`, `.extend([...])`. `x` may be an
+    `x.handoffs = [...]`, `+= [...]`, `x.handoffs.append(y)`, `.insert(i, y)`, `.extend([...])`.
+    Removals are ignored (an over-approximation, as for `tools`, see `_list_updates`). `x` may be an
     imported agent (D35: `leaf.handoffs.append(root)` closes a cycle across files); any other
     owner (`self.handoffs`, a parameter) cannot be followed and is a `dynamic_handoff`."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
+        if isinstance(node, ast.Assign) or (isinstance(node, ast.AugAssign)
+                                            and isinstance(node.op, ast.Add)):
+            for target in getattr(node, "targets", None) or [node.target]:
                 agent = _handoffs_owner(target, refs, p, node.lineno)
                 if agent is not None:
                     _link_handoffs(agent, node.value, refs, p, node.lineno)
@@ -383,6 +398,56 @@ def _handoff_updates(tree: ast.AST, refs: _Refs, p: Path) -> None:
                 _link_handoffs(agent, added[0], refs, p, node.lineno)
             else:
                 _link_handoffs(agent, ast.List(elts=added, ctx=ast.Load()), refs, p, node.lineno)
+
+
+def _list_updates(tree: ast.AST, attr: str, owner_of: Callable[[ast.expr], str | None]):
+    """(agent id, added expression, line) for each change to an agent's list attribute `attr`
+    after construction: `x.<attr> = [...]`, `x.<attr> += [...]`, `x.<attr>.append(y)`,
+    `.insert(i, y)` (`y` as a one-element list) and `.extend(expr)`. Shared by the Google ADK
+    parser (`tools`, `sub_agents`).
+
+    `owner_of` names the agent `x` is (a local or an imported one, D35); any other receiver is
+    skipped without a gap, since a non-agent object with a `.tools` list is not agent wiring (and
+    library code does that). Over-approximation, so nothing is dropped: an assignment adds to what
+    the constructor gave rather than replacing it, and removals (`.remove`, `.pop`, `.clear`,
+    `del`) are ignored."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            pairs = [(target, node.value) for target in node.targets]
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
+            pairs = [(node.target, node.value)]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
+                node.func.attr in ("append", "insert", "extend"):
+            added = node.args[1:2] if node.func.attr == "insert" else node.args[:1]
+            if not added:
+                continue
+            value = added[0] if node.func.attr == "extend" else ast.List(elts=added,
+                                                                         ctx=ast.Load())
+            pairs = [(node.func.value, value)]
+        else:
+            continue
+        for target, value in pairs:
+            if isinstance(target, ast.Attribute) and target.attr == attr:
+                owner = owner_of(target.value)
+                value = _without(value, ast.unparse(target))
+                if owner is not None and value is not None:
+                    yield owner, value, node.lineno
+
+
+def _without(value: ast.expr, own: str) -> ast.expr | None:
+    """`value` without references to the list being set (`own`, unparsed), already read where it
+    was built: `x.tools = x.tools + [y]` or `[*x.tools, y]` adds `[y]`. None if nothing is left."""
+    if ast.unparse(value) == own:
+        return None
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        left, right = _without(value.left, own), _without(value.right, own)
+        if left is None or right is None:
+            return left or right
+        return ast.BinOp(left=left, op=value.op, right=right)
+    if isinstance(value, (ast.List, ast.Tuple)):
+        return ast.List(elts=[e for e in value.elts if not (
+            isinstance(e, ast.Starred) and ast.unparse(e.value) == own)], ctx=ast.Load())
+    return value
 
 
 def _handoffs_owner(expr: ast.expr, refs: _Refs, p: Path, line: int) -> str | None:

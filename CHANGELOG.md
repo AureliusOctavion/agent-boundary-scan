@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased (planned as 1.8.0, roadmap Phase 8)
+
+### Fixed: patterns that were missed without a gap (Phase 8a)
+- **Names resolve by Python's scoping rules (D39).** A node action, a tool held in a variable or
+  a helper call is looked up in its enclosing functions, then the module, then imports. Up to
+  1.7.0 the first `def` of a name anywhere in the file won, so twin builders
+  (`def build_sync(): def step...`, `def build_async(): def step...`) both read the first
+  `step`: a miss in one order, a false positive in the other.
+  - Two definitions in one scope are reported as `ambiguous_definition` (new gap kind);
+    `@overload` stubs do not count.
+  - `add_node("w", obj.run)` no longer resolves to an unrelated module-level `def run`. It
+    resolves when `obj = SomeClass()` of the module, otherwise it is `unresolved_node_action`.
+  - A parameter or local variable hides a module def of the same name. A variable assigned from
+    a factory that returns one def (`tool = make_tool(...)`) is followed to that def.
+- **A rebound imported agent** (`from workers import worker; worker = Agent(handoffs=[worker])`)
+  hands off to the import, as Python evaluates it; the local agent is `worker@line`. Up to 1.7.0
+  it was a self-loop and the path through the import was lost. Pydantic AI, AutoGen and CrewAI
+  references after the rebinding mean the local agent.
+- **Lists changed after construction:** OpenAI Agents `x.tools` (and `x.handoffs +=`), Google ADK
+  `x.tools` and `x.sub_agents`, set or extended later (`=`, `+=`, `.append`, `.insert`,
+  `.extend`), on a local or an imported agent. Up to 1.7.0 the added tools were dropped with no
+  gap. An ADK `x.before_tool_callback = cb` set later counts as a guardrail (D5).
+- **langgraph-swarm handoffs (D40):** `create_handoff_tool(agent_name="x")` is a handoff to agent
+  `x`, not one TOOL node shared by every agent. Swarm loops are now cycles, and the handoff tool is
+  no longer a FILE_WRITE sink (keyword `create`, a false positive).
+- **Pydantic AI delegation** through a helper the tool calls, and through a dotted module path
+  (`pkg.mod.worker.run_sync()`) when `pkg.mod` is a scanned module.
+- **LangGraph builders compiled in another file** count toward D34's "every compile pauses" rule,
+  both ways: an unpaused compile in the importer reopens the path; a paused compile in the only
+  file that compiles clears it.
+- **A compiled graph taken from a container** (`GRAPHS["ops"].invoke(...)`): followed for a
+  literal key of a module-level dict literal that is never changed, otherwise
+  `unresolved_node_action`.
+- **Effect on the pinned corpus:** no change in any default scan. In test code, +5 findings and
+  +83 gaps; each is labelled in `benchmark/README.md`.
+
 ## 1.7.0 (roadmap Phase 7)
 
 ### Changed: cyclic delegation through agents that have tools (D38)

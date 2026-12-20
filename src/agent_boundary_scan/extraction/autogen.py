@@ -52,6 +52,7 @@ from agent_boundary_scan.extraction.common import (
     _last_name,
     _link_imported_wrappers,
     _link_tools,
+    _local_agent_id,
     _unwrap_tools,
     module_symbols,
 )
@@ -178,10 +179,8 @@ def _handoff_targets(expr, agent_vars, by_name, result, p, line) -> list[str]:
         return []
     out = []
     for element in expr.elts:
-        target = None
-        if isinstance(element, ast.Name) and element.id in agent_vars:
-            target = element.id
-        else:
+        target = _local_agent_id(element, agent_vars)  # a rebound import: `var@line`
+        if target is None:
             name = _const_str(element)
             if name is None and isinstance(element, ast.Call) and _last_name(element.func) == \
                     "Handoff":

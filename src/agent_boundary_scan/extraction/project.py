@@ -111,7 +111,8 @@ class ProjectIndex:
     # ----------------------------------------------------------------- name resolution
 
     def resolve_name(
-        self, sym: Symbols, name: str, hops: int = _MAX_HOPS, seen=None, report: bool = False
+        self, sym: Symbols, name: str, hops: int = _MAX_HOPS, seen=None, report: bool = False,
+        local: bool = True,
     ):
         """The function/tool def that `name` (possibly dotted, e.g. `t.run_shell`) refers to in
         module `sym`, following imports into other project files. None if not resolvable.
@@ -119,14 +120,16 @@ class ProjectIndex:
         `report`: record why a project import could not be resolved (ambiguous module, or a name
         the module does not bind at all). Only set for tool/node definitions, where the miss hides
         the body we need; an unresolved helper call stays silent, as it always has.
+        `local=False`: `sym`'s own definitions were already looked up by scope (D39), so only its
+        imports are followed here.
         """
         seen = set() if seen is None else seen
         if (sym.path, name) in seen or hops < 0:
             return None
         seen.add((sym.path, name))
-        local = dict.get(sym, name)
-        if local is not None:
-            return local
+        found = (dict.get(sym, name) or sym.module_value(name)) if local else None
+        if found is not None:  # a def, or a module-level `x = factory()` holding one (D39)
+            return found
 
         head, _, rest = name.partition(".")
         if rest:  # `alias.attr...`: alias is an imported module (or a name imported from one)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,12 +141,30 @@ class Symbols(dict):
 
     A dict subclass so every existing `funcdefs.get(name)` keeps working; `resolve` is the one place
     that decides what a call inside a function body refers to.
+
+    D39: the flat table is file-wide ("first definition wins") and only serves a caller that has
+    no use site. A lookup with a use site (`resolve`, `lookup_at`) follows Python's scoping: the
+    use site's enclosing functions, innermost first, then the module, then imports. A def nested
+    in a function that does not enclose the use site is never used, and a class's methods are
+    not bare names outside its body.
     """
 
     def __init__(self) -> None:
         super().__init__()
         # id(method def) -> {method name -> def} of the class that defines it.
         self.methods: dict[int, dict[str, _FuncDef]] = {}
+        # D39 scope index. `enclosing`: id(node) -> the innermost function, class, lambda or module
+        # containing it. `scoped`: id(scope) -> name -> defs bound directly in it, `ast.walk`
+        # order. `tool_classes` / `classes`: the same for BaseTool classes (keyed to their `_run`)
+        # and for every class.
+        self.tree: ast.AST | None = None
+        self.enclosing: dict[int, ast.AST] = {}
+        self.scoped: dict[int, dict[str, list[_FuncDef]]] = {}
+        self.tool_classes: dict[int, dict[str, _FuncDef]] = {}
+        self.classes: dict[int, dict[str, ast.ClassDef]] = {}
+        # Caches for the non-def bindings a scope makes and the defs built from lambdas.
+        self._binding_cache: dict[int, dict[str, list[ast.expr | None]]] = {}
+        self._lambdas: dict[int, _FuncDef] = {}
         # Set by ProjectIndex for a module that is part of a scan (cross-file resolution).
         self.path: Path | None = None
         self.project = None
@@ -175,11 +194,16 @@ class Symbols(dict):
             return self
         return self.project.owner.get(id(funcdef), self)
 
-    def resolve(self, qualified: str | None, caller: _FuncDef) -> tuple[_FuncDef | None, bool]:
+    def resolve(
+        self, qualified: str | None, caller: _FuncDef, gaps: list[Unresolved] | None = None,
+        line: int | None = None, file: str | None = None,
+    ) -> tuple[_FuncDef | None, bool]:
         """(target def, bound) for a call named `qualified` inside `caller`.
 
         `bound` is True for `self.m(...)` / `cls.m(...)` to a regular or class method, whose first
-        parameter is the instance or class rather than the first argument.
+        parameter is the instance or class rather than the first argument. A bare name is looked
+        up from `caller`'s own body outward (D39); a same-scope duplicate is reported in `gaps`
+        at `line`, in the file that defines `caller` (else `file`).
         """
         if qualified is None:
             return None, False
@@ -190,7 +214,275 @@ class Symbols(dict):
             if target is not None:
                 return target, not _is_staticmethod(target)
             return None, False
-        return scope.get(qualified), False
+        if "." in qualified:
+            return scope.get(qualified), False
+        chain = scope._chain(caller, inclusive=True)
+        if chain is None:
+            return scope.get(qualified), False
+        found, ambiguous = scope._lookup_in(qualified, chain, report=False)
+        if ambiguous and gaps is not None:
+            _ambiguity_gap(gaps, qualified, found, scope.path or file, line)
+        return found, False
+
+    def lookup_at(self, name: str, site: ast.AST) -> tuple[_FuncDef | None, bool]:
+        """(definition, ambiguous) of the bare `name` as Python resolves it at `site` (D39).
+
+        `ambiguous`: the scope that binds it defines it more than once (the first is used). A
+        site the index does not know (a node the parser built) falls back to `lookup_definition`.
+        """
+        chain = self._chain(site, inclusive=False)
+        if chain is None:
+            return self.lookup_definition(name), False
+        return self._lookup_in(name, chain, report=True, shadow=True)
+
+    def _chain(self, site: ast.AST, inclusive: bool) -> list[ast.AST] | None:
+        """The scopes a bare name at `site` is looked up in, innermost first, module last.
+
+        `inclusive`: `site` is a function whose own body holds the use. A class body is a scope
+        only for code directly in it, as in Python. A node the parser built has no entry; for a
+        built function (a lambda read as a def), its first indexed body node stands in.
+        """
+        if self.tree is None:
+            return None
+        if inclusive and id(site) in self.enclosing:
+            scope: ast.AST | None = site
+        elif id(site) in self.enclosing:
+            scope = self.enclosing[id(site)]
+        else:
+            inner = next((n for stmt in getattr(site, "body", []) for n in ast.walk(stmt)
+                          if id(n) in self.enclosing), None)
+            if inner is None:
+                return None
+            scope = self.enclosing[id(inner)]
+        chain = [scope]
+        while scope is not self.tree:
+            scope = self.enclosing[id(scope)]
+            if not isinstance(scope, ast.ClassDef):
+                chain.append(scope)
+        return chain
+
+    def _lookup_in(self, name: str, chain: list[ast.AST], report: bool, shadow: bool = False,
+                   depth: int = 0):
+        """`shadow`: a name a function (or class body) binds other than by a def means that
+        binding, never an outer def, as in Python; it resolves only when it is an assignment
+        this index can follow (`x = factory(...)`, `x = other`), else to None. Without `shadow`
+        (a call followed inside a body, where a miss loses evidence silently) such a binding is
+        followed when it can be and skipped otherwise. Module-level bindings never shadow: a name
+        there may also be an import, which the project resolves."""
+        for scope in chain:
+            defs = self.scoped.get(id(scope), {}).get(name)
+            if defs:
+                return defs[0], len(defs) > 1
+            tool = self.tool_classes.get(id(scope), {}).get(name)
+            if tool is not None:
+                return tool, False
+            values = self._bindings(scope).get(name)
+            if values:
+                found = self._follow_values(values, depth)
+                if found is not None or (shadow and scope is not self.tree):
+                    return found, False
+        if self.project is not None and name:
+            return self.project.resolve_name(self, name, report=report, local=False), False
+        return None, False
+
+    def module_value(self, name: str) -> _FuncDef | None:
+        """The def a module-level assignment of `name` holds (`shell = make_shell()`), for a
+        name another module imports; None when it is not one this index can follow."""
+        if self.tree is None or "." in name:
+            return None
+        values = self._bindings(self.tree).get(name)
+        return self._follow_values(values, 1) if values else None
+
+    def _bindings(self, scope: ast.AST) -> dict[str, list[ast.expr | None]]:
+        """name -> what `scope` binds it to other than by a def: the assigned value of `x = v`
+        (also `x: T = v`, `x = y = v`), or None for any other binding (a parameter, a tuple
+        target, a `for` / `with` / `except` / `match` target, an import, a class). Names declared
+        `global` / `nonlocal` are not the scope's own. Comprehensions are their own scope."""
+        cached = self._binding_cache.get(id(scope))
+        if cached is not None:
+            return cached
+        out: dict[str, list[ast.expr | None]] = {}
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            a = scope.args
+            for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg):
+                if arg is not None:
+                    out.setdefault(arg.arg, []).append(None)
+        body = [ast.Expr(value=scope.body)] if isinstance(scope, ast.Lambda) else scope.body
+        declared: set[str] = set()
+        assigned: set[int] = set()
+        stack = [n for n in body if not isinstance(n, _SCOPES)]
+        stack += [n for n in body if isinstance(n, ast.ClassDef)]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.ClassDef):
+                out.setdefault(node.name, []).append(None)
+                continue
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.update(node.names)
+            elif isinstance(node, ast.Assign) or (isinstance(node, ast.AnnAssign)
+                                                  and node.value is not None):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        out.setdefault(target.id, []).append(node.value)
+                        assigned.add(id(target))
+            elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load) \
+                    and id(node) not in assigned:
+                out.setdefault(node.id, []).append(None)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                out.setdefault(node.name, []).append(None)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    if alias.name != "*":
+                        out.setdefault(alias.asname or alias.name.split(".")[0], []).append(None)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                out.setdefault(node.name, []).append(None)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                out.setdefault(node.rest, []).append(None)
+            stack.extend(child for child in ast.iter_child_nodes(node)
+                         if not isinstance(child, (*_SCOPES, *_COMPREHENSIONS))
+                         or isinstance(child, ast.ClassDef))
+        for name in declared:
+            out.pop(name, None)
+        self._binding_cache[id(scope)] = out
+        return out
+
+    def _follow_values(self, values: list[ast.expr | None], depth: int) -> _FuncDef | None:
+        """The one def every assigned value in `values` evaluates to, else None."""
+        if depth > _MAX_FACTORY_DEPTH or any(v is None for v in values):
+            return None
+        return _one_def([self._value_def(v, depth) for v in values])
+
+    def _value_def(self, value: ast.expr, depth: int) -> _FuncDef | None:
+        """The def `value` evaluates to: a name of one (`x = step`), a lambda, or a call to a
+        function of this scan that returns exactly one (`x = make_step()`, `_returned_def`)."""
+        if isinstance(value, ast.Await):
+            value = value.value
+        if isinstance(value, ast.Lambda):
+            return self._lambda_def(value)
+        if isinstance(value, ast.Name):
+            return self._name_def(value, depth + 1)
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            factory = self._name_def(value.func, depth + 1)
+            if factory is not None:
+                return self.scope_of(factory)._returned_def(factory, depth + 1)
+        return None
+
+    def _name_def(self, name: ast.Name, depth: int) -> _FuncDef | None:
+        key = (id(self), id(name))
+        if key in _FOLLOWING or depth > _MAX_FACTORY_DEPTH:
+            return None
+        chain = self._chain(name, inclusive=False)
+        if chain is None:
+            return None
+        _FOLLOWING.add(key)
+        try:
+            return self._lookup_in(name.id, chain, report=False, shadow=True, depth=depth)[0]
+        finally:
+            _FOLLOWING.discard(key)
+
+    def _returned_def(self, factory: _FuncDef, depth: int) -> _FuncDef | None:
+        """The def `factory` returns: every `return` in its own body is `return <name>` or
+        `return lambda ...`, and they all evaluate to the same def. A method (a class call such
+        as `MyTool()` is indexed to its `_run`) is not a factory. A returned def that calls one
+        of the factory's parameters wraps a function this index cannot see (a decorator), so it
+        is not taken for that function's body."""
+        if id(factory) in self.methods or depth > _MAX_FACTORY_DEPTH:
+            return None
+        returns = [n for n in _own_walk(factory.body) if isinstance(n, ast.Return)]
+        if not returns or not all(isinstance(r.value, (ast.Name, ast.Lambda)) for r in returns):
+            return None
+        returned = _one_def([self._value_def(r.value, depth) for r in returns])
+        if returned is None:
+            return None
+        a = factory.args
+        params = {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+                  if arg is not None}
+        if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in params
+               for n in ast.walk(returned)):
+            return None
+        return returned
+
+    def _returns_a_def(self, factory: _FuncDef) -> bool:
+        """Does `factory` return a function on some path (a lambda, or a name this index reads
+        as a def)? A factory of objects (`function_tool(fn)` returning a `FunctionTool`) does
+        not: its result was never read as a body, so it is no new gap."""
+        return any(isinstance(r.value, ast.Lambda)
+                   or (isinstance(r.value, ast.Name) and self._value_def(r.value, 1) is not None)
+                   for r in _own_walk(factory.body) if isinstance(r, ast.Return))
+
+    def _lambda_def(self, value: ast.Lambda) -> _FuncDef:
+        """A lambda as `def <lambda>(<args>): return <body>`, built once, owned by this module."""
+        built = self._lambdas.get(id(value))
+        if built is None:
+            body = ast.Return(value=value.body, lineno=value.lineno, col_offset=value.col_offset)
+            built = ast.FunctionDef(name="<lambda>", args=value.args, body=[body],
+                                    decorator_list=[], returns=None)
+            built.lineno, built.col_offset = value.lineno, value.col_offset
+            self._lambdas[id(value)] = built
+            if self.project is not None:
+                self.project.owner[id(built)] = self
+        return built
+
+    def shadow_reason(self, name: str, site: ast.AST) -> str | None:
+        """Why the bare `name` at `site` resolves to nothing when that is worth a gap: it is bound
+        in an enclosing function other than by a def while a def of that name exists in the file,
+        or it is assigned from a call to a function of this scan that does not return exactly one
+        def. None otherwise (including when nothing binds it)."""
+        for scope in self._chain(site, inclusive=False) or []:
+            if self.scoped.get(id(scope), {}).get(name) or \
+                    self.tool_classes.get(id(scope), {}).get(name):
+                return None
+            values = self._bindings(scope).get(name)
+            if not values:
+                continue
+            for value in values:
+                call = value.value if isinstance(value, ast.Await) else value
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                    factory = self._name_def(call.func, 1)
+                    if factory is not None and self.scope_of(factory)._returns_a_def(factory):
+                        return (f"assigned from {call.func.id}(...), which does not return"
+                                " exactly one function this scan can read")
+            if scope is self.tree:
+                continue
+            if dict.get(self, name) is not None:
+                return ("bound in its enclosing function other than by a def (a parameter or"
+                        " an assignment), which hides the def of that name")
+            return None
+        return None
+
+    def class_at(self, name: str, site: ast.AST) -> ast.ClassDef | None:
+        """The class `name` refers to at `site`, if this module defines it in a visible scope."""
+        chain = self._chain(site, inclusive=False)
+        for scope in chain or []:
+            found = self.classes.get(id(scope), {}).get(name)
+            if found is not None:
+                return found
+        return None
+
+
+# D23's bound for TypeScript factories, used for Python ones too: how many names, factory calls
+# and returns `Symbols` follows to reach the def a variable holds.
+_MAX_FACTORY_DEPTH = 8
+# (id(symbols), id(name)) being followed now, so a cycle of aliases or imports ends.
+_FOLLOWING: set[tuple[int, int]] = set()
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _one_def(defs: list) -> _FuncDef | None:
+    """The def when every entry is that same def, else None (one missing, or two distinct)."""
+    if not defs or any(d is None for d in defs) or len({id(d) for d in defs}) != 1:
+        return None
+    return defs[0]
+
+
+def _ambiguity_gap(gaps: list[Unresolved], name: str, found, file, line: int | None) -> None:
+    detail = (f"{name}: defined more than once in one scope; the first definition"
+              f" (line {found.lineno}) is used")
+    gap = Unresolved(kind="ambiguous_definition", detail=detail,
+                     file=str(file) if file is not None else None, line=line)
+    if gap not in gaps:
+        gaps.append(gap)
 
 
 def _is_staticmethod(funcdef: _FuncDef) -> bool:
@@ -198,10 +490,11 @@ def _is_staticmethod(funcdef: _FuncDef) -> bool:
 
 
 def _resolve_call(
-    funcdefs, qualified: str | None, caller: _FuncDef
+    funcdefs, qualified: str | None, caller: _FuncDef, gaps: list[Unresolved] | None = None,
+    line: int | None = None, file: str | None = None,
 ) -> tuple[_FuncDef | None, bool]:
     if isinstance(funcdefs, Symbols):
-        return funcdefs.resolve(qualified, caller)
+        return funcdefs.resolve(qualified, caller, gaps, line, file)
     return (funcdefs.get(qualified) if qualified else None), False
 
 
@@ -210,6 +503,96 @@ def _definition(funcdefs, name: str):
     if isinstance(funcdefs, Symbols):
         return funcdefs.lookup_definition(name)
     return funcdefs.get(name)
+
+
+def _definition_at(funcdefs, name: str, site: ast.AST, gaps: list[Unresolved] | None,
+                   file: str | None, line: int | None):
+    """`_definition` for a name used at `site`, resolved as Python resolves it there (D39); a
+    same-scope duplicate is reported at the use site (`file`, `line`)."""
+    if not isinstance(funcdefs, Symbols):
+        return funcdefs.get(name)
+    found, ambiguous = funcdefs.lookup_at(name, site)
+    if ambiguous and gaps is not None:
+        _ambiguity_gap(gaps, name, found, file, line)
+    return found
+
+
+def _action_definition(funcdefs, action: ast.expr, gaps: list[Unresolved] | None,
+                       file: str | None, line: int | None):
+    """The def a node action runs (D39), or None, which the caller reports.
+
+    A bare name is resolved at the use site. `self.m` / `cls.m` is a method of the class whose
+    method encloses the use; `w.m` a method of the class `w` is built from in the scope that
+    binds `w` (`w = Worker()`, a class this module defines), and `Worker().m` one of that class;
+    `mod.f` with `mod` imported is followed to the scanned module. Any other attribute is not
+    matched to a same-named function: the receiver's type is unknown. A call keeps the
+    callee-name lookup (`make_node()`).
+    """
+    if not isinstance(funcdefs, Symbols):
+        name = _action_funcname(action)
+        return funcdefs.get(name) if name else None
+    if isinstance(action, ast.Name):
+        return _definition_at(funcdefs, action.id, action, gaps, file, line)
+    if isinstance(action, ast.Call):
+        if isinstance(action.func, ast.Name):
+            return _definition_at(funcdefs, action.func.id, action.func, gaps, file, line)
+        name = _action_funcname(action)
+        return _definition(funcdefs, name) if name else None
+    if not isinstance(action, ast.Attribute):
+        return None
+    receiver, attr = action.value, action.attr
+    if isinstance(receiver, ast.Name) and receiver.id in ("self", "cls"):
+        return _enclosing_method(funcdefs, action, attr)
+    if isinstance(receiver, ast.Name):
+        cls = _receiver_class(funcdefs, receiver)
+        if cls is not None:
+            return _class_methods(cls).get(attr)
+    if isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name):  # `Worker().go`
+        cls = funcdefs.class_at(receiver.func.id, receiver)
+        if cls is not None:
+            return _class_methods(cls).get(attr)
+    dotted = _strict_dotted(action)
+    root = dotted.split(".")[0] if dotted else None
+    if root is not None and (root in funcdefs.imports or root in funcdefs.module_aliases):
+        return funcdefs.lookup_definition(dotted)
+    return None
+
+
+def _class_methods(cls: ast.ClassDef) -> dict[str, _FuncDef]:
+    return {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def _enclosing_method(sym: Symbols, site: ast.AST, attr: str) -> _FuncDef | None:
+    """`self.attr` at `site`: a method of the class whose method encloses `site` (a closure in a
+    method sees that method's `self`)."""
+    for scope in sym._chain(site, inclusive=False) or []:
+        table = sym.methods.get(id(scope))
+        if table is not None:
+            return table.get(attr)
+    return None
+
+
+def _receiver_class(sym: Symbols, receiver: ast.Name) -> ast.ClassDef | None:
+    """The class `receiver` holds: every binding of it in the innermost scope that binds it is
+    `C(...)` for one class `C` this module defines. None for anything else."""
+    for scope in sym._chain(receiver, inclusive=False) or []:
+        body = scope.body if isinstance(getattr(scope, "body", None), list) else []
+        values = [value for node in _own_walk(body) for targets, value in [_binding(node)]
+                  if any(isinstance(t, ast.Name) and t.id == receiver.id for t in targets)]
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            params = scope.args
+            every = (*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg,
+                     params.kwarg)
+            if any(a is not None and a.arg == receiver.id for a in every):
+                return None  # a parameter: its type is the caller's
+        if not values:
+            continue
+        names = {v.func.id for v in values
+                 if isinstance(v, ast.Call) and isinstance(v.func, ast.Name)}
+        if len(names) != 1 or not all(isinstance(v, ast.Call) for v in values):
+            return None
+        return sym.class_at(next(iter(names)), receiver)
+    return None
 
 
 def module_symbols(module: PyModule) -> Symbols:
@@ -228,9 +611,14 @@ def _index_funcdefs(tree: ast.AST) -> Symbols:
     recorded so `self.method(...)` inside one of them resolves to that class's method.
     """
     out = Symbols()
+    _index_scopes(tree, out)
+    stubs = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            out.setdefault(node.name, node)
+            if _is_overload(node):
+                stubs.append(node)
+            else:
+                out.setdefault(node.name, node)
         elif isinstance(node, ast.ClassDef):
             table = {
                 m.name: m
@@ -249,7 +637,40 @@ def _index_funcdefs(tree: ast.AST) -> Symbols:
             entry = next((methods[n] for n in _TOOL_METHODS if n in methods), None)
             if entry is not None:
                 out.setdefault(node.name, entry)
+    for node in stubs:  # only a name with no real def keeps its `@overload` stub
+        out.setdefault(node.name, node)
     return out
+
+
+def _is_overload(funcdef: _FuncDef) -> bool:
+    """An `@overload` / `@typing.overload` stub: a signature only; the real def follows."""
+    return any(_last_name(d) == "overload" for d in funcdef.decorator_list)
+
+
+def _index_scopes(tree: ast.AST, out: Symbols) -> None:
+    """Fill the D39 scope index of `out` (see Symbols), visiting nodes in `ast.walk` order so a
+    scope's first definition of a name is the one the flat table would pick among them."""
+    out.tree = tree
+    queue: deque[tuple[ast.AST, ast.AST]] = deque([(tree, tree)])
+    while queue:
+        node, scope = queue.popleft()
+        for child in ast.iter_child_nodes(node):
+            out.enclosing[id(child)] = scope
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.scoped.setdefault(id(scope), {}).setdefault(child.name, []).append(child)
+            elif isinstance(child, ast.ClassDef):
+                out.classes.setdefault(id(scope), {}).setdefault(child.name, child)
+                if any(_last_name(b) in _TOOL_BASES for b in child.bases):
+                    methods = _class_methods(child)
+                    entry = next((methods[n] for n in _TOOL_METHODS if n in methods), None)
+                    if entry is not None:
+                        out.tool_classes.setdefault(id(scope), {}).setdefault(child.name, entry)
+            queue.append((child, child if isinstance(child, _SCOPES) else scope))
+    for names in out.scoped.values():  # `@overload` stubs give way to the real def
+        for name, defs in names.items():
+            real = [d for d in defs if not _is_overload(d)]
+            if real and len(real) < len(defs):
+                names[name] = real
 
 
 def _unresolved(kind: str, call: ast.Call, p: Path) -> Unresolved:
@@ -421,11 +842,62 @@ class AgentVars:
     maps to nothing, and the pipeline reports it as not an agent it recognizes). A non-agent
     binding in a branch (`if x: worker = None`) may not run, so it clears nothing; an agent bound
     twice unconditionally keeps both (an over-approximation toward flagging).
+
+    A reference to the variable inside its own binding's call (`worker = Agent(handoffs=[worker])`)
+    is evaluated before the name is rebound, so it names the previous binding (see AgentTable).
     """
 
-    first: dict[str, ast.Call]
+    first: AgentTable
     bindings: list[tuple[str, str, ast.Call]]
     module: dict[str, list[str]]
+
+
+class AgentTable(dict):
+    """`AgentVars.first`: variable -> its first binding call, a dict as every parser reads it.
+
+    `previous`: id(a Name naming the variable inside its own binding's call) -> the node id of the
+    variable's latest earlier agent binding in the same scope, or None when there is none and
+    the module imports the name (`from workers import worker` then `worker = Agent(handoffs=
+    [worker])` at module level): the reference is then the import (D35). A module-level
+    reference that runs before such a first binding (`@worker.tool` on a def above it) reads the
+    import too, and maps to None. `ids`: a variable whose first binding rebinds the import that
+    way takes the id `var@line`, so its node never shares an id with the import's reference
+    (`_is_import_name`); a reference by name elsewhere (later, or in a function) targets it.
+    `_local_agent_id` applies both.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.previous: dict[int, str | None] = {}
+        self.ids: dict[str, str] = {}
+
+
+def _scoped_statements(tree: ast.Module):
+    """(statement, the function, class or module whose body holds it) for every statement, in
+    `ast.walk` order."""
+    queue: deque[tuple[ast.AST, ast.AST]] = deque([(tree, tree)])
+    while queue:
+        node, scope = queue.popleft()
+        if isinstance(node, ast.stmt):
+            yield node, scope
+        for child in ast.iter_child_nodes(node):
+            queue.append((child, node if isinstance(node, _SCOPES) else scope))
+
+
+def _eager_walk(body: list[ast.stmt]):
+    """Nodes of module-level code that run when the module is imported: everything but the
+    bodies of functions and lambdas (their decorators and defaults do run; class bodies run)."""
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack += [*node.decorator_list, *node.args.defaults,
+                      *(d for d in node.args.kw_defaults if d is not None)]
+        elif isinstance(node, ast.Lambda):
+            stack += [*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
+        else:
+            stack.extend(ast.iter_child_nodes(node))
 
 
 def _module_statements(body: list[ast.stmt], conditional: bool = False):
@@ -451,20 +923,57 @@ def _nested_body(node: ast.stmt) -> list[ast.stmt]:
 
 def _find_agent_bindings(tree: ast.Module, names) -> AgentVars:
     """Every `x = Name(...)` binding of one of the agent constructor `names` (see AgentVars)."""
-    first: dict[str, ast.Call] = {}
+    first = AgentTable()
     bindings: list[tuple[str, str, ast.Call]] = []
     ids: dict[tuple[int, str], str] = {}
-    for node in ast.walk(tree):
-        targets, value = _binding(node)
-        if not _is_constructor_call(value, names):
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                var = target.id
-                node_id = var if var not in first else f"{var}@{value.lineno}"
-                first.setdefault(var, value)
-                bindings.append((node_id, var, value))
-                ids[(id(value), var)] = node_id
+    imported = _import_tables(tree).names
+    # (statement, scope, var, call) per binding, in `ast.walk` order.
+    found = [(node, scope, target.id, value) for node, scope in _scoped_statements(tree)
+             for targets, value in [_binding(node)] if _is_constructor_call(value, names)
+             for target in targets if isinstance(target, ast.Name)]
+    # Per binding: the latest earlier agent binding of its variable in the same scope (by source
+    # position), and the names in its own call that refer to the variable.
+    in_scope: dict[tuple[int, str], list[tuple[tuple[int, int], ast.Call]]] = {}
+    for node, scope, var, value in found:
+        in_scope.setdefault((id(scope), var), []).append(((node.lineno, node.col_offset), value))
+    prior: dict[tuple[int, str], ast.Call | None] = {}
+    self_refs: dict[tuple[int, str], list[ast.Name]] = {}
+    for node, scope, var, value in found:
+        here = (node.lineno, node.col_offset)
+        earlier = [(at, call) for at, call in in_scope[(id(scope), var)] if at < here]
+        prior[(id(value), var)] = max(earlier, key=lambda e: e[0])[1] if earlier else None
+        self_refs[(id(value), var)] = [n for n in _own_walk([ast.Expr(value=value)])
+                                       if isinstance(n, ast.Name) and n.id == var]
+    # Module-level code that runs before a binding reads the import it rebinds (`@worker.tool` on
+    # a def above `worker = Agent(...)`), as the binding's own call does.
+    early: dict[tuple[int, str], list[ast.Name]] = {}
+    eager = [n for n in _eager_walk(tree.body) if isinstance(n, ast.Name)
+             and isinstance(n.ctx, ast.Load) and n.id in imported]
+    for node, scope, var, value in found:
+        if scope is tree and prior[(id(value), var)] is None:
+            here = (node.lineno, node.col_offset)
+            early[(id(value), var)] = [n for n in eager if n.id == var
+                                       and (n.lineno, n.col_offset) < here]
+    for _, scope, var, value in found:
+        key = (id(value), var)
+        to_import = bool(self_refs[key] or early.get(key)) and prior[key] is None \
+            and scope is tree and var in imported
+        node_id = var if var not in first and not to_import else f"{var}@{value.lineno}"
+        if var not in first and to_import:
+            first.ids[var] = node_id  # keep the import's reference id free (`_is_import_name`)
+        first.setdefault(var, value)
+        bindings.append((node_id, var, value))
+        ids[key] = node_id
+    for _, scope, var, value in found:
+        key = (id(value), var)
+        for ref in self_refs[key]:
+            if prior[key] is not None:
+                first.previous[id(ref)] = ids[(id(prior[key]), var)]
+            elif scope is tree and var in imported:
+                first.previous[id(ref)] = None
+        if first.ids.get(var) == ids[key]:
+            for ref in early.get(key, []):
+                first.previous.setdefault(id(ref), None)
     module: dict[str, list[str]] = {}
     for stmt, conditional in _module_statements(tree.body):
         targets, value = _binding(stmt)
@@ -572,6 +1081,25 @@ def _add_agent_ref(result: ExtractionResult, name: str, line: int | None,
     result.agent_refs.append(AgentRef(name=name, line=line, weak=weak))
 
 
+def _local_agent_id(expr: ast.expr | None, agent_vars) -> str | None:
+    """The node id of the local agent the bare name `expr` means where it is written, through
+    the AgentTable (`previous`, `ids`), or None: not a local agent variable, or a reference that
+    reads the import the variable rebinds. Every parser site that maps a name to a local agent
+    goes through here, so a rebound import (`worker = Agent(handoffs=[worker])`) is the local
+    `worker@line` after the rebinding and in functions, and the import before it."""
+    if not isinstance(expr, ast.Name) or expr.id not in agent_vars:
+        return None
+    previous = getattr(agent_vars, "previous", {})
+    if id(expr) in previous:
+        return previous[id(expr)]
+    return getattr(agent_vars, "ids", {}).get(expr.id, expr.id)
+
+
+def local_agent_ids(found: AgentVars) -> set[str]:
+    """Node ids of every local agent binding (not the variable names: see AgentTable.ids)."""
+    return {node_id for node_id, _, _ in found.bindings}
+
+
 def _agent_target(expr: ast.expr | None, agent_vars, imports: ImportTables,
                   result: ExtractionResult, weak: bool = False) -> str | None:
     """The node id an agent reference names: a local agent variable, else an imported name
@@ -579,8 +1107,9 @@ def _agent_target(expr: ast.expr | None, agent_vars, imports: ImportTables,
     for anything else, which the caller reports."""
     if expr is None:
         return None
-    if isinstance(expr, ast.Name) and expr.id in agent_vars:
-        return expr.id
+    local = _local_agent_id(expr, agent_vars)
+    if local is not None:
+        return local
     name = _imported_name(expr, imports)
     if name is not None:
         _add_agent_ref(result, name, getattr(expr, "lineno", None), weak)
@@ -1123,7 +1652,7 @@ def _scan_body(
                     )
                 )
                 # Follow into a local function (bare-name calls only key into funcdefs).
-                target, _ = _resolve_call(funcdefs, qualified, current)
+                target, _ = _resolve_call(funcdefs, qualified, current, gaps, node.lineno, file)
                 if target is not None and id(target) not in visited:
                     worklist.append(target)
             elif isinstance(node, (ast.Raise, ast.Assert)):
@@ -1176,6 +1705,7 @@ def _ensure_tool_node(
     p: Path,
     line: int,
     ref: str | None = None,
+    site: ast.AST | None = None,
 ) -> None:
     """Create a TOOL node once; a tool shared across agents is reused, not flagged as duplicate.
 
@@ -1183,10 +1713,27 @@ def _ensure_tool_node(
     `tools.run_shell`), so an imported module's tool can be found. A tool defined in another file
     of the scan is located at its definition there. Origin defaults to "langgraph" (the historical
     value); framework parsers that reuse this helper normalize the origin on their nodes afterward.
+
+    `site`: where the bare name is used, so it is resolved by scope (D39). A name whose only
+    definitions are in functions or classes that do not enclose the use is `unresolved_tool`.
     """
     if tool_name in node_ids:
         return
-    funcdef = (_definition(funcdefs, ref) if ref else None) or _definition(funcdefs, tool_name)
+    funcdef = _definition(funcdefs, ref) if ref else None
+    if funcdef is None and site is not None:
+        funcdef = _definition_at(funcdefs, tool_name, site, result.unresolved, str(p), line)
+        reason = (funcdefs.shadow_reason(tool_name, site)
+                  if funcdef is None and isinstance(funcdefs, Symbols) else None)
+        if reason is None and funcdef is None and dict.get(funcdefs, tool_name) is not None:
+            reason = "its only definitions are in functions or classes that do not enclose this use"
+        if reason is not None:
+            result.unresolved.append(Unresolved(
+                kind="unresolved_tool",
+                detail=f"{tool_name}: {reason}; the tool's body is not analyzed",
+                file=str(p), line=line,
+            ))
+    elif funcdef is None:
+        funcdef = _definition(funcdefs, tool_name)
     file, at = str(p), line
     if funcdef is not None and isinstance(funcdefs, Symbols):
         owner = funcdefs.scope_of(funcdef).path
@@ -1267,7 +1814,8 @@ def _link_tools(
             continue
         target = element.func if isinstance(element, ast.Call) else element
         ref = _dotted_name(target) if isinstance(target, ast.Attribute) else None
-        _ensure_tool_node(tool_name, funcdefs, result, node_ids, p, line, ref)
+        site = target if isinstance(target, ast.Name) else None
+        _ensure_tool_node(tool_name, funcdefs, result, node_ids, p, line, ref, site)
         result.edges.append(Edge(source=owner_id, target=tool_name, kind=EdgeKind.DELEGATION))
 
 

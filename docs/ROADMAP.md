@@ -47,6 +47,8 @@ once they ship; this file tracks the plan and its status.
 | D36 | Node ids on collision (approved 2026-12-17; Phase 6b) | Ids stay names; a pulled-in or inlined node whose id collides with a different node is suffixed `@relative/path.py` (D21's convention). No JSON/SARIF schema change. Supersedes D9's separate `qualified_id`. |
 | D37 | Agent to in-repo MCP server (2026-12-17: deferred) | Not linked in Phase 6: 4 literal stdio cases in 27 repos, all already visible gaps, and the server's sinks are already reported through the client hub. Kept in future work. |
 | D38 | Cyclic delegation through agents that have tools (approved 2026-12-19: option (b), refined the same day after review; Phase 7, version 1.7.0) | An agent is no longer left out of cycle detection for having tools; only trust-boundary nodes are. Instead, a strongly connected component is dropped as a ReAct tool loop only when it has exactly two members, both LangGraph nodes (Python or JS), and at least one of them delegates to a TOOL, where either the other has no tools or the two share a tool (the `agent <-> tools` shape: a model node and a `ToolNode` or hand-written executor). Two LangGraph nodes with different tools are peers, and their loop is reported. Every other cycle that reaches a sink is reported, so handoff loops between agents with tools (OpenAI Agents handoffs, CrewAI coworkers, AutoGen teams) and LangGraph supervisors with two or more tool-using workers are found. Severity, confidence and the sink requirement are unchanged. Known trade: a LangGraph supervisor with no tools and a single tool-using worker has the ReAct shape and is still missed; a ReAct loop with a third step (agent -> tools -> reflect -> agent) is reported. Not covered: delegation through a tool (OpenAI Agents `as_tool`, ADK `AgentTool`, a Pydantic AI tool running another agent) is `agent -> TOOL -> agent`, and the rule only follows agent-to-agent edges, as before. |
+| D39 | Scope-aware name resolution (approved 2026-12-19; Phase 8a) | A bare name resolves as Python resolves it: in the use site's enclosing functions (innermost first), then at module level. A `def` nested in a function that does not enclose the use site is never used; before, the first `def` of a name anywhere in the file won. Two definitions in one scope keep first-wins and are reported as `ambiguous_definition` (a new gap kind). A class method is reached only through `self.` / `cls.` in its class, or through a receiver assigned from a class defined in the module (`w = Worker()`). Any other `obj.attr` node action is `unresolved_node_action`, instead of resolving to a same-named function. |
+| D40 | Swarm handoff tools (approved 2026-12-19; Phase 8a) | Python langgraph-swarm `create_handoff_tool(agent_name="x")` in an agent's tools is a handoff edge from that agent to `x`, like OpenAI Agents handoffs, instead of one shared TOOL node for every agent. Swarm loops become cycles, and the tool's name no longer makes it a FILE_WRITE sink (keyword `create`). A name that matches no agent is `undeclared_node` (D32). LangGraph.js `createHandoffTool` stays future work. |
 
 ## Gates every phase must pass before it is "done"
 
@@ -590,7 +592,7 @@ fix round.
   list of destinations is reported as `dynamic_conditional_edges` instead of being read as edges
   to `a` and `b`. Not part of D38.
 
-### Phase 8 — Close the silent gaps  *(proposed 2026-12-19; design not yet approved; planned as 1.8.0, the last phase of this roadmap)*
+### Phase 8 — Close the silent gaps  *(proposed 2026-12-19; design approved 2026-12-19: D39, D40; planned as 1.8.0, the last phase of this roadmap)*
 Goal: after this phase the scanner meets its own rule for every case logged so far: a known
 pattern is either modeled or reported as a gap, never passed over in silence. Anything not
 listed here moves to README "Future work" when the phase is done, and this roadmap is then closed.
@@ -631,8 +633,8 @@ listed here moves to README "Future work" when the phase is done, and this roadm
   - Same-named nested functions are the only item that occurs widely. The cause is
     `common._index_funcdefs` ("first definition wins"), which every Python parser shares; class
     methods are indexed as bare names in the same table.
-- **Proposed design (awaiting approval; no code until approved):**
-  - **D39 (proposed): scope-aware name resolution.** Python resolves a bare name in the
+- **Design (approved 2026-12-19; D39 and D40 are now in the decisions table):**
+  - **D39: scope-aware name resolution.** Python resolves a bare name in the
     enclosing function first, then at module level, and so does the scanner. It looks in the
     use site's enclosing functions (innermost first), then at module level. A `def` nested in
     an unrelated function is never used. Two definitions in one scope keep today's first-wins
@@ -641,7 +643,7 @@ listed here moves to README "Future work" when the phase is done, and this roadm
     Any other `obj.attr` action becomes `unresolved_node_action` instead of a same-named
     function. This changes findings in both directions (mostly in test code). Every change is
     labelled at the corpus gate.
-  - **D40 (proposed): swarm handoff tools.** `create_handoff_tool(agent_name="x")` in an agent's
+  - **D40: swarm handoff tools.** `create_handoff_tool(agent_name="x")` in an agent's
     tools becomes a handoff edge from that agent to `x`, like OpenAI Agents handoffs, instead of
     one shared TOOL node. Swarm loops become cycles, and the `create` keyword false positive goes
     away. Python only; a name that does not match an agent is `undeclared_node` (D32).
@@ -684,6 +686,51 @@ listed here moves to README "Future work" when the phase is done, and this roadm
     module path through `ProjectIndex`. Report the others as gaps unless step 0 shows a cheap,
     exact way to resolve them. (Agents built in factories or class bodies were on this list;
     step 0 found they are already reported as `dynamic_handoff`.)
+- **8a results (2026-12-19; built by five subagents in two waves, merged and checked here):**
+  - **Built, wave 1:**
+    - D39 name resolution and the rebound agent: `common.py` scope index, `Symbols.lookup_at`,
+      `_action_definition`, `AgentTable`;
+    - lists changed after construction: `openai_agents._list_updates`, shared with ADK;
+    - Pydantic AI helper and dotted delegation.
+  - **Built, wave 2:**
+    - D40 (`langgraph._SwarmHandoffs`);
+    - cross-file compiles (`langgraph.compile_sites`, `pipeline._combine_compiles`);
+    - graphs in containers (`_CompiledGraphs._subscripted`);
+    - D39 follow-ups: factories returning a def, non-def bindings shadowing, `@overload`, and
+      rebound-agent references in Pydantic AI, AutoGen, CrewAI and ADK.
+  - **Probes:** every step-0 probe in 8a gives the control's result, or the stated gap
+    (`obj.run` -> `unresolved_node_action`).
+  - **Tests:** 1539 pass (186 new, 22 new fixture files); ruff clean; each agent checked its
+    tests fail on the code before it.
+  - **Mutations:** 76 mutants over the five pieces, all killed.
+  - **Golden:** no existing fixture's output changed; 22 new entries.
+  - **Corpus:** no change in any default scan; with tests +5 findings and +83 gaps, all in test
+    code, all labelled in `benchmark/README.md`.
+  - **Determinism:** identical under three hash seeds (fixtures, openai-agents-python, langgraph).
+  - **Time:** 1.07x of 1.7.0 by default, 1.14x with tests. InjecAgent not re-run (no
+    classification or taint change).
+  - **Docs:** DESIGN.md §7 (D39, D40, list changes, and the limitations they remove), README,
+    CHANGELOG, CLAUDE.md.
+- **Found during 8a, for the review:**
+  - **D38 drops some swarm loops (rule question).** A swarm pair where one agent has only a
+    handoff back, or where both share a tool, has the ReAct shape and is dropped. D38 cannot
+    tell handoff edges from tool-loop edges.
+  - **New silent misses:**
+    - `langgraph_supervisor` (`create_supervisor`) is not modeled and gives no gap;
+    - OpenAI Agents `tools=[function_tool(fn)]` (the call form, not the decorator) gives no
+      finding and no gap; held in a variable, it is found only by keyword.
+  - **D39 edges:**
+    - attribute tool references (`tools=[obj.run]`) still match a same-named def; D39 covers
+      node actions only;
+    - a third file importing a rebound name gets the original import;
+    - same-named tools in sibling factories are still one node;
+    - some legacy lookups are unscoped (ToolNode variable checks, raw loops, SDK runners,
+      server tracing).
+  - **Simpler alternative:** a Pydantic AI helper in another file is followed by a workaround
+    (`_ForeignHelpers`, about 90 lines). An `AgentRef` field naming the module to resolve in
+    would replace most of it.
+  - **Not read:** `b = a.clone(tools=[...])` (shows as `undeclared_node` where referenced),
+    `x.tools[i] = y`, `setattr`, ADK `require_confirmation` set later.
 - **8b — Known false positives with a mechanical fix, plus housekeeping** (review stop after 8b).
   - The OpenAI Agents `function_tool as ft` alias (and other import aliases of the decorator) is
     not recognized, so its approval is ignored.

@@ -24,7 +24,8 @@ fill it with an empty node and hide every path through it.
 A compiled LangGraph graph used as a node, or run from a node's body, is inlined into the graph
 that uses it (D34): its nodes are copied under ids `<node>/<inner>` (D36: plus `@<file>` relative to
 the scan root on a collision), the node itself staying as a pass-through into the copy, and it is no
-longer analyzed on its own unless nothing else holds it.
+longer analyzed on its own unless nothing else holds it. A builder compiled in several scanned
+files pauses only where every one of those compiles pauses (`_combine_compiles`).
 
 An agent imported from another scanned Python file and named by an edge (a handoff, a sub-agent, a
 team member, an agent run from a tool's body) is pulled into the graph that names it (D35): the
@@ -48,6 +49,7 @@ from pydantic import BaseModel, Field
 
 from agent_boundary_scan.config import Config
 from agent_boundary_scan.extraction import parse_mcp_manifest, parse_python_source, typescript
+from agent_boundary_scan.extraction.langgraph import _paused_everywhere, compile_sites
 from agent_boundary_scan.extraction.project import _MAX_HOPS, ProjectIndex
 from agent_boundary_scan.graph.builder import build_graph
 from agent_boundary_scan.ir import (
@@ -99,6 +101,7 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     project = _project_index(p)
     js_project = _js_project(p) if any(kind == "javascript" for _, kind in files) else None
     extractions: list[tuple[str, ExtractionResult]] = []
+    python_files: list[Path] = []
     for file_path, kind in files:
         try:
             if kind == "python":
@@ -115,6 +118,9 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
         result.files_scanned.append(str(file_path))
         result.unresolved.extend(extraction.unresolved)
         extractions.append((str(file_path), extraction))
+        if kind == "python":
+            python_files.append(Path(file_path))
+    _combine_compiles(python_files, extractions, project)
 
     scanned = {Path(f).resolve() for f in result.files_scanned}
     on_demand = _OnDemand(p, config, project, js_project, scanned)
@@ -146,6 +152,40 @@ def _unique(findings: list[Finding]) -> list[Finding]:
             seen.add(key)
             out.append(f)
     return out
+
+
+def _combine_compiles(
+    python_files: list[Path], extractions: list[tuple[str, ExtractionResult]],
+    project: ProjectIndex,
+) -> None:
+    """D34 across files: a LangGraph builder compiled in several scanned files pauses only where
+    every compile pauses, wherever it is compiled.
+
+    The defining file's parser applied its own compiles' pauses; a builder some other scanned file
+    compiles (`from graph_def import builder; builder.compile()`) has its pause points recomputed
+    over every compile site, so an unpaused compile elsewhere removes a pause, and a pause the
+    importer's compile has applies when the defining file never compiles. Builders compiled only
+    in their own file keep exactly what the parser set. Only graph nodes (AGENT nodes of that
+    builder) carry compile pauses; a tool's approval (D19) is not touched.
+    """
+    sites: dict[str, list[set[str]]] = defaultdict(list)
+    external: set[str] = set()
+    for path in python_files:
+        try:
+            module = project.module(path)
+        except (ValueError, OSError):
+            continue
+        for key, names in compile_sites(module):
+            sites[key].append(set(names))
+            if key.rsplit(":", 1)[0] != str(module.path):
+                external.add(key)
+    if not external:
+        return
+    paused = {key: _paused_everywhere(sites[key]) for key in sorted(external)}
+    for _, extraction in extractions:
+        for node in extraction.nodes:
+            if node.graph in paused and node.kind is NodeKind.AGENT:
+                node.is_interrupt_point = node.id in paused[node.graph]
 
 
 _Group = tuple[str, str]  # ("file", path) or ("graph", builder key)

@@ -133,6 +133,37 @@ finding disappeared except one test-code cycle merged into a larger one.
 - **Unchanged:** output is deterministic (three hash seeds, three targets); scan time 0.97x of 6c.
   InjecAgent is not affected (no cycle is read there) and was not re-run.
 
+**Phase 8a (silent gaps: D39 name resolution, D40 swarm handoffs, lists changed after
+construction, Pydantic AI helper / dotted delegation, cross-file compiles, graphs in containers;
+2026-12-19), same pins.** Default scan: findings unchanged (203), gaps unchanged (432), in every
+repo. With tests: findings 269 -> 274, gaps 1789 -> 1872. Every change is in test code:
+- **openai-agents-python tests, +5 findings (true positives, merged across test functions):**
+  `agent.tools = [...]` set after construction is now read (`tests/test_run_state.py`,
+  `test_run_state_pending_input.py`, `tests/mcp/test_mcp_resume_binding.py`). Many test
+  functions bind a local `agent`; later changes resolve to the file's first `agent` node, so tools
+  from different tests meet on one node (the known test-code merge).
+- **openai-agents-python tests, +70 `unresolved_tool`, +2 `dynamic_tool_list` (correct gaps):**
+  66 + 3 are tools assigned from the SDK's own `function_tool(...)` / `tool(...)`, which this repo
+  defines and which return a decorator on some path, so the variable cannot be followed to one
+  body (in user code those names are external and give no gap); 6 were silently resolved to a
+  same-named nested def in another test function (D39), of which 2 come back reworded and 4 are
+  gone; 2 are tool lists splatted from `tool_namespace(...)` results.
+- **langgraph tests (correct; same findings):** +11 `unresolved_node_action` (callable objects
+  such as `one = AwhileMaker(...)` and parameters used as node actions, which used to borrow a
+  same-named def from elsewhere in the file), +4 `ambiguous_definition` (two `def node_a` in one
+  test function), -12 `duplicate_node_name` and -4 `unresolved_node_action` (wrong bodies had
+  joined unrelated graphs and pointed at the wrong subgraphs), +3 `dynamic_send_target` /
+  `dynamic_command_goto` from the right bodies now read.
+- **crewAI tests, +5 `unresolved_tool` (correct):** pytest fixture parameters used as tools,
+  which used to resolve to the module-level fixture function.
+- **Default scans:** `examples/memory/file_hitl_example.py` in openai-agents-python now reads its
+  factory-built tool's body (the gap D39 introduced is closed by following the factory); no other
+  change. The swarm, list-change, helper and cross-file compile patterns do not occur in default
+  code of the pinned repos (step 0 counts), so the new findings show on the fixtures only.
+- **Unchanged:** output is deterministic (three hash seeds; fixtures, openai-agents-python,
+  langgraph). Scan time 1.07x of 1.7.0 by default, 1.14x with tests (parallel runs, noisy).
+  InjecAgent was not re-run: no classification or taint code changed.
+
 **Phase 6c (Python follows imported agents, D35, 2026-12-18), same pins.** Default scan: findings
 194 -> 197, gaps 394 -> 432; with tests 245 -> 261 and 1123 -> 1789. No finding disappeared.
 - **adk-samples:** its 17 `cross_file_agent` gaps all resolve. One new real path, in

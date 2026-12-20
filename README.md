@@ -303,6 +303,12 @@ risks (full discussion in [DESIGN.md §7](./DESIGN.md)):
   declares is `undeclared_node`; a node action with no readable body (a method on an object from a
   dict, a graph whose builder can't be found) is `unresolved_node_action`. Paths through them are
   not analyzed.
+- **Names resolve by Python's scoping rules** (1.8): a node action or tool is looked up in the
+  enclosing functions, then the module, so same-named nested functions in twin builders each get
+  their own body; two definitions in one scope are reported (`ambiguous_definition`), and
+  `obj.run` no longer matches an unrelated `def run`. Tools and handoffs added after an agent is
+  built (`agent.tools.append(...)`, ADK `sub_agents`) are read, and so are langgraph-swarm
+  handoff tools (as handoffs between the agents). `langgraph_supervisor` is not modeled yet.
 - **LangGraph subgraphs are inlined** (a compiled graph used as a node or run from a node's body,
   same file or imported): finding paths name their nodes `parent/inner`. A path that leaves a
   subgraph run from a node's body and re-enters it through that node is reported even though it
@@ -395,7 +401,7 @@ scenarios; the test suite asserts every vulnerable fixture is flagged and every 
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 1353 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 1539 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

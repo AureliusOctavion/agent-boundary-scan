@@ -10,6 +10,12 @@
     untrusted web content (classified as sources by name).
   - `before_tool_callback` can inspect and block every tool call of that agent: a declared
     guardrail (D5) on the agent and its tools, trusted as declared, implementation not verified.
+    Also read when set later on a local agent (`x.before_tool_callback = cb`).
+  - Lists changed after construction (`x.tools` / `x.sub_agents`: `= [...]`, `+= [...]`,
+    `.append(y)`, `.insert(i, y)`, `.extend([...])`) on a local or an imported agent (D35) are
+    read like the constructor's, every element shape and gap included. Removals are ignored and
+    an assignment adds to the constructor's list (an over-approximation: nothing is dropped). The
+    same change on a non-agent receiver is not agent wiring and is skipped without a gap.
   - `code_executor=X(...)` -> a TOOL node for the executor, CODE_EXEC even when sandboxed (D11).
   - Toolsets (`McpToolset`, `GmailToolset`, ... any `*Toolset`) cannot be seen statically and are
     reported.
@@ -48,10 +54,12 @@ from agent_boundary_scan.extraction.common import (
     _last_name,
     _link_imported_wrappers,
     _link_tools,
+    _local_agent_id,
     _str_kwarg,
     _unwrap_tools,
     module_symbols,
 )
+from agent_boundary_scan.extraction.openai_agents import _list_updates
 from agent_boundary_scan.ir import (
     Edge,
     EdgeKind,
@@ -93,11 +101,11 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
             provenance=Provenance(origin=_ORIGIN, file=str(p), line=call.lineno),
         ))
 
-    for var, _, call in found.bindings:  # `var` is the agent's node id from here on
-        line = call.lineno
-        tools, gated, dynamic = _unwrap_tools(_kwarg(call, "tools"), lists, _TOOL_WRAPPERS,
+    def link_agent_tools(var: str, tools_expr: ast.expr | None, line: int) -> None:
+        """One agent's tools, from `tools=[...]` or a list set or mutated later."""
+        tools, gated, dynamic = _unwrap_tools(tools_expr, lists, _TOOL_WRAPPERS,
                                              "require_confirmation", bound=wrapped)
-        approved |= gated
+        approved.update(gated)
         _report(result, dynamic, "dynamic_tool_list", p, line)
         kept = []
         for element in tools.elts if tools is not None else []:
@@ -120,10 +128,11 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
         rest, gated, _ = _link_imported_wrappers(
             var, ast.List(elts=kept, ctx=ast.Load()), module, _TOOL_WRAPPERS,
             "require_confirmation", result, node_ids, p, line)
-        approved |= gated
+        approved.update(gated)
         _link_tools(var, rest, funcdefs, result, node_ids, p, line, lists)
 
-        subs = _kwarg(call, "sub_agents")
+    def link_sub_agents(var: str, subs: ast.expr | None, line: int) -> None:
+        """One agent's sub-agents, from `sub_agents=[...]` or a list set or mutated later."""
         if isinstance(subs, (ast.List, ast.Tuple)):
             for element in subs.elts:
                 target = _agent_target(element, agent_vars, imports, result)
@@ -134,6 +143,11 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
                     _report(result, [ast.unparse(element)[:120]], "dynamic_sub_agent", p, line)
         elif subs is not None:
             _report(result, [ast.unparse(subs)[:120]], "dynamic_sub_agent", p, line)
+
+    for var, _, call in found.bindings:  # `var` is the agent's node id from here on
+        line = call.lineno
+        link_agent_tools(var, _kwarg(call, "tools"), line)
+        link_sub_agents(var, _kwarg(call, "sub_agents"), line)
 
         executor = _kwarg(call, "code_executor")
         executor_class = (
@@ -149,10 +163,17 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
             ))
             result.edges.append(Edge(source=var, target=exec_id, kind=EdgeKind.DELEGATION))
 
-        callback = _kwarg(call, "before_tool_callback")
-        if callback is not None and not (isinstance(callback, ast.Constant)
-                                         and callback.value is None):
+        if _sets_callback(_kwarg(call, "before_tool_callback")):
             guarded_agents.add(var)
+
+    def owner_of(expr: ast.expr) -> str | None:
+        return _agent_target(expr, agent_vars, imports, result)
+
+    for var, added, line in _list_updates(tree, "tools", owner_of):
+        link_agent_tools(var, added, line)
+    for var, added, line in _list_updates(tree, "sub_agents", owner_of):
+        link_sub_agents(var, added, line)
+    guarded_agents |= _callbacks_set_later(tree, agent_vars)
 
     guarded = set(guarded_agents)
     for edge in result.edges:  # the callback runs before every tool call of the guarded agent
@@ -169,6 +190,24 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
 
 def imports_google_adk(tree: ast.AST) -> bool:
     return _imports_any(tree, ("google.adk",))
+
+
+def _sets_callback(callback: ast.expr | None) -> bool:
+    return callback is not None and not (isinstance(callback, ast.Constant)
+                                         and callback.value is None)
+
+
+def _callbacks_set_later(tree: ast.AST, agent_vars) -> set[str]:
+    """Local agents given a `before_tool_callback` after construction (`x.before_tool_callback =
+    cb`), read like the constructor argument (D5), as the OpenAI Agents parser reads a tool
+    guardrail set later. Only an agent of this file: an imported agent's node is not here."""
+    return {
+        local
+        for node in ast.walk(tree) if isinstance(node, ast.Assign) and _sets_callback(node.value)
+        for target in node.targets
+        if isinstance(target, ast.Attribute) and target.attr == "before_tool_callback"
+        and (local := _local_agent_id(target.value, agent_vars)) is not None
+    }
 
 
 def _report(result, details, kind: str, p: Path, line: int) -> None:

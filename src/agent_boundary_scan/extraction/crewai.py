@@ -48,6 +48,7 @@ from agent_boundary_scan.extraction.common import (
     _last_name,
     _link_tools,
     _str_kwarg,
+    local_agent_ids,
     module_symbols,
 )
 from agent_boundary_scan.ir import (
@@ -102,9 +103,12 @@ def parse_crewai_source(path: str | Path | PyModule) -> ExtractionResult:
         )
 
     imports = _import_tables(tree)
-    delegating = {var for var, call in agent_vars.items() if _bool_kwarg(call, "allow_delegation")}
+    # By node id, every binding: a rebound import's local agent is `var@line` (AgentTable.ids).
+    delegating = {agent_id for agent_id, _, call in found.bindings
+                  if _bool_kwarg(call, "allow_delegation")}
+    local_ids = local_agent_ids(found)
     for crew in crews:
-        local, imported = _crew_members(crew, agent_vars, imports, lists, result, p)
+        local, imported = _crew_members(crew, agent_vars, local_ids, imports, lists, result, p)
         _link_delegation(local, imported, delegating, result)
 
     for node in result.nodes:
@@ -126,8 +130,8 @@ def _link_delegation(local: list[str], imported: list[str], delegating: set[str]
                     result.edges.append(Edge(source=source, target=target, kind=EdgeKind.CALL))
 
 
-def _crew_members(crew: ast.Call, agent_vars: dict[str, ast.Call], imports: ImportTables,
-                  lists: ListIndex, result: ExtractionResult, p: Path
+def _crew_members(crew: ast.Call, agent_vars: dict[str, ast.Call], local_ids: set[str],
+                  imports: ImportTables, lists: ListIndex, result: ExtractionResult, p: Path
                   ) -> tuple[list[str], list[str]]:
     """(local agent ids, imported names) of a `Crew(agents=[...])`; a list held in a variable is
     followed. A member that is neither (an inline `Agent(...)`, `self.agents` of a `@CrewBase`
@@ -146,7 +150,7 @@ def _crew_members(crew: ast.Call, agent_vars: dict[str, ast.Call], imports: Impo
         target = _agent_target(element, agent_vars, imports, result)
         if target is None:
             _report(result, "dynamic_crew_agent", ast.unparse(element), p, crew.lineno)
-        elif target in agent_vars:
+        elif target in local_ids:
             if target not in local:
                 local.append(target)
         elif target not in imported:

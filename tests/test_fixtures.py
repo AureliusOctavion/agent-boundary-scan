@@ -72,6 +72,26 @@ VULNERABLE = {
     "handoff_loop_with_tools_cross_file": "cyclic-delegation",
     "langgraph_supervisor_workers.py": "cyclic-delegation",
     "langgraph_command_peers.py": "cyclic-delegation",  # peers with different tools, Command goto
+    # Agent lists changed after construction (Phase 8a): a shell worker appended to an ADK
+    # coordinator's tools (AgentTool) and sub_agents; a shell tool appended to an OpenAI agent.
+    "adk_tools_append.py": "confused-deputy",
+    "openai_agents_tools_append.py": "confused-deputy",
+    # Pydantic AI delegation missed by 1.7.0 (Phase 8a): an agent run in a two-hop local helper,
+    # and one run through its full module path (`research.workers.worker.run_sync`).
+    "pydantic_ai_helper_delegation.py": "confused-deputy",
+    "pydantic_ai_dotted_delegation": "confused-deputy",
+    # Phase 8a: same-named nested node actions resolved by scope (D39); a rebound imported agent
+    # whose own handoff is the import.
+    "nested_same_name_actions.py": "confused-deputy",
+    "rebound_imported_agent": "confused-deputy",
+    # D39 follow-ups: a tool a factory returns, held in a variable; a Pydantic AI tool
+    # registered on an imported agent before the name is rebound to a local one.
+    "tool_from_factory.py": "confused-deputy",
+    "pydantic_ai_rebound_agent": "confused-deputy",
+    # Phase 8a: a langgraph-swarm handoff loop between agents with different tools (D40); a builder
+    # compiled with a pause in its own file and without one in another (D34 across files).
+    "langgraph_swarm_handoff_loop.py": "cyclic-delegation",
+    "langgraph_cross_file_compile": "confused-deputy",
 }
 
 SAFE = [
@@ -95,6 +115,12 @@ SAFE = [
     "langgraph_subgraph_approved.py",  # interrupt_before on the subgraph's own builder (D34)
     "imported_agents_shared_tool",  # both agents use one approval-gated tools.py tool (D35, D19)
     "react_executor_langgraph.py",  # ReAct loops (ToolNode, own executor) reaching a sink (D38)
+    "adk_tools_append_approved.py",  # appended FunctionTool(require_confirmation=True) (D10)
+    "openai_agents_tools_append_approved.py",  # extended needs_approval=True tool (D22)
+    "pydantic_ai_helper_delegation_approved.py",  # helper delegation, requires_approval (D10)
+    "nested_same_name_safe.py",  # a dangerous nested `step` that is never a node (D39)
+    "langgraph_swarm_no_sink.py",  # a swarm loop with no sink; no FILE_WRITE handoff tool (D40)
+    "langgraph_cross_file_compile_paused",  # both files' compiles pause before the shell (D34)
 ]
 
 
