@@ -600,6 +600,67 @@ listed here moves to README "Future work" when the phase is done, and this roadm
   and bring a design for review. Items that change what a rule reports get a decision row
   (D39 onward) and are not coded until approved. Re-checked so far: the `function_tool as ft`
   alias still ignores `needs_approval=True` (a CRITICAL confused-deputy is reported).
+- **Step 0 results (2026-12-19; probes and `measure.py` in the session scratchpad):** each
+  item was probed on 1.7.0 next to a control written the way the scanner already reads it. The
+  pattern was then counted across the 27 pinned repos (default scan / test code).
+
+  | Item | 1.7.0 on the probe | Control | Corpus (default / tests) |
+  |---|---|---|---|
+  | ADK `boss.tools.append(AgentTool(worker))` | path to the worker's shell tool missed, no gap | `tools=[..., AgentTool(worker)]`: CRITICAL found | 0 / 0 |
+  | OpenAI Agents `a.tools.append(run)` (found in step 0) | the tool is dropped: no finding, no gap | `tools=[run]`: found | 0 / 1 |
+  | langgraph-swarm `create_handoff_tool` (Python) | paths found through one shared TOOL node; no cycle; the node is also a HIGH/LOW sink from the keyword `create` (a false positive) | | 0 / 0 (TS `createHandoffTool`: 3 / 3, future work) |
+  | builder compiled in another file without a pause | path missed, no gap | compiled once, no pause: CRITICAL found | 0 / 4 |
+  | rebound imported agent `worker = Agent(handoffs=[worker])` | path to the imported worker's tool missed | another variable name: CRITICAL found | 0 / 2 |
+  | `add_node("w", obj.run)` with a module-level `run` | resolved to the module function: no finding, no gap | | 0 / 0 |
+  | same-named nested functions as node actions | the first `def` in the file is used for every one: a miss with the safe one first, a false positive with the dangerous one first | distinct names: correct | **6 / 792** (sync/async twin builders, e.g. langgraph `bench/fanout_to_subgraph.py`) |
+  | agents built in a factory or a class body | already reported as `dynamic_handoff`, so **not silent** | | |
+  | Pydantic AI tool -> local helper -> `worker.run_sync` | delegation missed, no gap | call in the tool body: CRITICAL found | 0 / 2 |
+  | `pkg.mod.worker.run_sync()` | delegation missed, no gap (D35 narrows weak refs on purpose) | | 0 / 0 |
+  | `GRAPHS["ops"].invoke(...)` in a node | subgraph path missed, no gap | `OPS.invoke(...)`: CRITICAL found | 0 / 12 |
+  | `function_tool as ft` with `needs_approval=True` | CRITICAL confused-deputy (false positive) | no alias: cleared | 0 / 0 |
+  | TS `addNode("x", humanNode<S, U>)` | `unresolved_node_action` + CRITICAL (false positive) | | 6 / 0 (social-media-agent) |
+  | `add_conditional_edges(src, fn, ["a", "b"])` | `dynamic_conditional_edges` gap, edges lost | dict path_map: read | 3 / 12 |
+  | tool-injection reports a shared tool twice | seen on a probe (inlined subgraph + another graph) | | 0 / 0 |
+  | TS gap located in the graph file with the node file's line | | | 5 (`dynamic_tool_ref`: social-media-agent 3, open-canvas 1, langgraph-cua 1) |
+
+  What changed in the plan:
+  - Factories and class-body agents leave 8a: they are visible gaps already.
+  - The shared-tool double report leaves the phase: it does not occur in the corpus, and two
+    graphs that use one tool are arguably two findings.
+  - The tools-list mutation case is wider than ADK: OpenAI Agents `.tools.append` is silent too.
+  - Same-named nested functions are the only item that occurs widely. The cause is
+    `common._index_funcdefs` ("first definition wins"), which every Python parser shares; class
+    methods are indexed as bare names in the same table.
+- **Proposed design (awaiting approval; no code until approved):**
+  - **D39 (proposed): scope-aware name resolution.** Python resolves a bare name in the
+    enclosing function first, then at module level, and so does the scanner. It looks in the
+    use site's enclosing functions (innermost first), then at module level. A `def` nested in
+    an unrelated function is never used. Two definitions in one scope keep today's first-wins
+    and add an `ambiguous_definition` gap (a new gap kind). Class methods are reachable only
+    through `self.` / `cls.`, or through a receiver assigned from a local class (`w = Worker()`).
+    Any other `obj.attr` action becomes `unresolved_node_action` instead of a same-named
+    function. This changes findings in both directions (mostly in test code). Every change is
+    labelled at the corpus gate.
+  - **D40 (proposed): swarm handoff tools.** `create_handoff_tool(agent_name="x")` in an agent's
+    tools becomes a handoff edge from that agent to `x`, like OpenAI Agents handoffs, instead of
+    one shared TOOL node. Swarm loops become cycles, and the `create` keyword false positive goes
+    away. Python only; a name that does not match an agent is `undeclared_node` (D32).
+  - **Extraction fixes, no rule change:**
+    - read `.tools` / `.sub_agents` / `.handoffs` `append` / `extend` / `insert` on agents in
+      ADK and OpenAI Agents; anything not literal is a `dynamic_*` gap;
+    - apply D34's every-compile rule to compiles of an imported builder;
+    - a rebound agent's right-hand side refers to the previous binding;
+    - Pydantic AI delegation followed through bare-name local helpers (bounded like `_scan_body`);
+    - `pkg.mod.worker.run*()` delegates only when `pkg.mod` resolves to a scanned module that
+      binds `worker` as an agent (no new weak refs);
+    - `X[...].invoke(...)` in a node reported as `unresolved_node_action`.
+  - **8b, unchanged in scope:**
+    - decorator import aliases resolved through the import table, at every site that matches a
+      decorator by name;
+    - TS instantiation expressions (`fn<T>`) unwrapped;
+    - list path_map read as edges;
+    - the TS gap location fixed;
+    - housekeeping.
 - **8a — Silent misses** (review stop after 8a). For each, the default is to model it. Where that
   is not tractable, report a gap (an existing `Unresolved` kind where one fits). Either way it is
   no longer silent.
@@ -618,10 +679,11 @@ listed here moves to README "Future work" when the phase is done, and this roadm
     (`_action_funcname`'s bare-name fallback), and same-named nested functions resolving to the
     wrong body. A wrong body can hide a sink. Fix both, or report a gap when the target is
     ambiguous.
-  - Not followed, and no gap recorded: agents built in factories or class bodies; Pydantic AI
-    delegation inside a helper the tool calls; `import pkg.mod; pkg.mod.worker.run_sync()`;
-    `GRAPHS["ops"].invoke(...)`. Resolve the dotted module path through `ProjectIndex`. Report
-    the others as gaps unless step 0 shows a cheap, exact way to resolve them.
+  - Not followed, and no gap recorded: Pydantic AI delegation inside a helper the tool calls;
+    `import pkg.mod; pkg.mod.worker.run_sync()`; `GRAPHS["ops"].invoke(...)`. Resolve the dotted
+    module path through `ProjectIndex`. Report the others as gaps unless step 0 shows a cheap,
+    exact way to resolve them. (Agents built in factories or class bodies were on this list;
+    step 0 found they are already reported as `dynamic_handoff`.)
 - **8b — Known false positives with a mechanical fix, plus housekeeping** (review stop after 8b).
   - The OpenAI Agents `function_tool as ft` alias (and other import aliases of the decorator) is
     not recognized, so its approval is ignored.
@@ -629,7 +691,6 @@ listed here moves to README "Future work" when the phase is done, and this roadm
     is missed (social-media-agent).
   - `add_conditional_edges(src, fn, ["a", "b"])` with a list path_map: read it as edges to each
     listed node, as the dict form already is.
-  - tool-injection reports a tool twice when a subgraph and another graph share it.
   - Some TS gaps carry the parsing file with a line from another module (`typescript/langgraph.py`,
     `ai_sdk.py`, `openai_agents.py`). Report the right location.
   - Housekeeping:
@@ -649,7 +710,9 @@ listed here moves to README "Future work" when the phase is done, and this roadm
   - test-code merges of same-named tools (test code is scanned only with `--include-tests`);
   - D37, argument-level dataflow, SARIF codeFlows, MCP resources and prompts, AG2, TypeScript
     hand-rolled loops, CrewAI task chaining, and matching an MCP manifest to its server source;
-  - dense-graph performance (it is not a correctness problem).
+  - dense-graph performance (it is not a correctness problem);
+  - tool-injection reporting a tool shared by two graphs once per graph (not seen in the corpus;
+    dropped from 8b after step 0).
 - **Tests and fixtures:** for every item, a unit test that fails on 1.7.0 and passes after the
   change. Each item that is modeled also gets a vulnerable fixture; each false-positive fix gets
   a safe fixture. Each item that becomes a gap gets a test asserting the gap kind and location.
