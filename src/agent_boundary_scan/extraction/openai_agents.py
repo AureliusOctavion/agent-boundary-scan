@@ -190,7 +190,7 @@ def parse_openai_agents_source(path: str | Path | PyModule) -> ExtractionResult:
             if e in hosted_mcp or _as_tool(agent_id, e, refs, node_ids, approved, p):
                 continue
             var = e.id if isinstance(e, ast.Name) and e.id in held else None
-            call = held[var] if var is not None else e
+            call = held.at(e) if var is not None else e
             if isinstance(call, ast.Call) and names.function_tool.match(call.func):
                 tool_id = function_tool_call(agent_id, call, line)
                 if var is not None and tool_id is not None:

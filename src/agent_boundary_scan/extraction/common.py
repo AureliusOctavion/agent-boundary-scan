@@ -175,6 +175,9 @@ class Symbols(dict):
         # frozenset of canonical names -> their FrameworkNames in this module (see
         # `_module_framework_names`).
         self.framework_cache: dict[frozenset[str], FrameworkNames] = {}
+        # (id(node_ids), tool node id) -> (node_ids, the def the tool node was made from): see
+        # `_warn_distinct_tool`. Holds node_ids so its id is not reused.
+        self.tool_defs: dict[tuple[int, str], tuple[set[str], _FuncDef]] = {}
 
     def get(self, key, default=None):
         """A local definition, else (in a project) the definition an import of `key` refers to."""
@@ -528,8 +531,9 @@ def _action_definition(funcdefs, action: ast.expr, gaps: list[Unresolved] | None
     method encloses the use; `w.m` a method of the class `w` is built from in the scope that
     binds `w` (`w = Worker()`, a class this module defines), and `Worker().m` one of that class;
     `mod.f` with `mod` imported is followed to the scanned module. Any other attribute is not
-    matched to a same-named function: the receiver's type is unknown. A call keeps the
-    callee-name lookup (`make_node()`).
+    matched to a same-named function: the receiver's type is unknown. A call to a function
+    that returns one def (`make_node()`, as `x = make_node()` is read) is that def; another call
+    keeps the callee-name lookup.
     """
     if not isinstance(funcdefs, Symbols):
         name = _action_funcname(action)
@@ -538,7 +542,11 @@ def _action_definition(funcdefs, action: ast.expr, gaps: list[Unresolved] | None
         return _definition_at(funcdefs, action.id, action, gaps, file, line)
     if isinstance(action, ast.Call):
         if isinstance(action.func, ast.Name):
-            return _definition_at(funcdefs, action.func.id, action.func, gaps, file, line)
+            factory = _definition_at(funcdefs, action.func.id, action.func, gaps, file, line)
+            if factory is not None:  # `make()` runs the def the factory returns, if it is one
+                returned = funcdefs.scope_of(factory)._returned_def(factory, 1)
+                return returned if returned is not None else factory
+            return None
         name = _action_funcname(action)
         return _definition(funcdefs, name) if name else None
     if not isinstance(action, ast.Attribute):
@@ -588,6 +596,8 @@ def _receiver_class(sym: Symbols, receiver: ast.Name) -> ast.ClassDef | None:
                      params.kwarg)
             if any(a is not None and a.arg == receiver.id for a in every):
                 return None  # a parameter: its type is the caller's
+        if None in sym._bindings(scope).get(receiver.id, []):
+            return None  # bound by a `for` / `with` / import ...: not an outer `w = C()`
         if not values:
             continue
         names = {v.func.id for v in values
@@ -685,6 +695,31 @@ def _unresolved(kind: str, call: ast.Call, p: Path) -> Unresolved:
 _LIST_MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear"})
 
 
+class _ScopeMap:
+    """The scope chain of any node of `tree` (innermost first, module last; a class body is a scope
+    only for code directly in it), from a parent map built on first use. For the tables keyed by
+    variable name, which have no `Symbols`: a reference is resolved in its own scope (D39)."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        self.tree = tree
+        self._parent: dict[int, ast.AST] | None = None
+
+    def chain(self, node: ast.AST) -> list[ast.AST] | None:
+        """None for a node that is not in the tree (one the parser built)."""
+        if self._parent is None:
+            self._parent = {id(c): p for p in ast.walk(self.tree) for c in ast.iter_child_nodes(p)}
+        cur = self._parent.get(id(node))
+        if cur is None:
+            return None
+        out: list[ast.AST] = []
+        while cur is not None:
+            if cur is self.tree or (isinstance(cur, _SCOPES)
+                                    and (not out or not isinstance(cur, ast.ClassDef))):
+                out.append(cur)
+            cur = self._parent.get(id(cur))
+        return out
+
+
 @dataclass
 class ListIndex:
     """Names bound to a list/tuple literal (or a `+` of them), so `tools=tools` can be resolved.
@@ -700,13 +735,30 @@ class ListIndex:
     # `search = SearchTool()` -> {"search": "SearchTool"}: a tool instance held in a variable is
     # referenced by that variable in a tool list, but is analyzed under its class name.
     instances: dict[str, str] = field(default_factory=dict)
+    # Every such binding (assignment, class), and the module's scopes, so `instance_at` reads the
+    # one a reference sees: twin factory functions each bind their own `t`.
+    instance_sites: dict[str, list[tuple[ast.AST, str]]] = field(default_factory=dict)
+    scopes: _ScopeMap | None = None
+
+    def instance_at(self, name: str, site: ast.AST) -> str | None:
+        """The class `name` holds where it is used at `site`: its binding in the innermost scope
+        that binds it, else the file's first binding (`instances`)."""
+        sites = self.instance_sites.get(name, [])
+        chain = self.scopes.chain(site) if self.scopes is not None and len(sites) > 1 else None
+        for scope in chain or []:
+            for assign, cls in sites:
+                if (self.scopes.chain(assign) or [None])[0] is scope:
+                    return cls
+        return self.instances.get(name)
 
 
 def _index_list_vars(tree: ast.AST) -> ListIndex:
-    index = ListIndex()
+    index = ListIndex(scopes=_ScopeMap(tree))
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
+                if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                    index.mutated.add(target.value.id)  # `tools[1] = run_shell`
                 if not isinstance(target, ast.Name):
                     continue
                 if isinstance(node.value, (ast.List, ast.Tuple, ast.BinOp)):
@@ -717,10 +769,14 @@ def _index_list_vars(tree: ast.AST) -> ListIndex:
                 else:
                     index.mutated.add(target.id)  # rebound to something we can't follow
                     cls = _last_name(node.value.func) if isinstance(node.value, ast.Call) else None
-                    if cls and cls[0].isupper() and target.id not in index.instances:
-                        index.instances[target.id] = cls  # CamelCase call: a class instantiation
+                    if cls and cls[0].isupper():  # CamelCase call: a class instantiation
+                        index.instance_sites.setdefault(target.id, []).append((node, cls))
+                        index.instances.setdefault(target.id, cls)
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             index.mutated.add(node.target.id)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Subscript) \
+                and isinstance(node.target.value, ast.Name):
+            index.mutated.add(node.target.value.id)
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -786,13 +842,33 @@ def _str_kwarg(call: ast.Call, key: str) -> str | None:
     return _const_str(value) if value is not None else None
 
 
-def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
+class ConstructorVars(dict):
+    """`_find_constructor_vars`: variable -> its first binding call, a dict as callers read it.
+    `at(ref)` is the binding a reference means: the one in the innermost scope that binds the
+    variable (twin factory functions each bind their own `t`), else the first."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        super().__init__()
+        self.scopes = _ScopeMap(tree)
+        self.sites: dict[str, list[tuple[ast.AST, ast.Call]]] = {}
+
+    def at(self, ref: ast.Name) -> ast.Call | None:
+        sites = self.sites.get(ref.id, [])
+        for scope in (self.scopes.chain(ref) if len(sites) > 1 else None) or []:
+            for assign, call in sites:
+                if (self.scopes.chain(assign) or [None])[0] is scope:
+                    return call
+        return self.get(ref.id)
+
+
+def _find_constructor_vars(tree: ast.AST, names) -> ConstructorVars:
     """Variables bound to a call of one of the constructor `names`: `x = Name(...)` -> {x: call}.
 
-    Also `x: T = Name(...)` and a generic `x = Name[T](...)`. First binding wins, in source order.
+    Also `x: T = Name(...)` and a generic `x = Name[T](...)`. First binding wins in the dict, in
+    source order; `ConstructorVars.at` reads the binding a reference sees.
     `names` may be a FrameworkNames (matched through the module's imports).
     """
-    out: dict[str, ast.Call] = {}
+    out = ConstructorVars(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             targets, value = node.targets, node.value
@@ -807,6 +883,7 @@ def _find_constructor_vars(tree: ast.AST, names) -> dict[str, ast.Call]:
             for target in targets:
                 if isinstance(target, ast.Name):
                     out.setdefault(target.id, value)
+                    out.sites.setdefault(target.id, []).append((node, value))
     return out
 
 
@@ -835,10 +912,11 @@ class AgentVars:
 
     `first` maps each variable to its first binding, in `ast.walk` order as
     `_find_constructor_vars` gives it: that binding's node id is the variable name, and a reference
-    by name (`handoffs=[x]`) targets it. `bindings` lists every binding as (node id, variable,
-    call), so a variable bound again (the same local name in two factory functions, or a
-    reassignment) keeps its later agents as `var@line` nodes instead of dropping them; references
-    by name still reach only the first. `module` maps a variable to the node ids of every
+    by name (`handoffs=[x]`) targets it, unless the variable is bound in more than one scope: a
+    reference then targets the binding in the innermost scope that binds it (`AgentTable.previous`).
+    `bindings` lists every binding as (node id, variable, call), so a variable bound again (the
+    same local name in two factory functions, or a reassignment) keeps its later agents as
+    `var@line` nodes instead of dropping them. `module` maps a variable to the node ids of every
     module-level agent binding it may hold when another file imports it (D35,
     `ExtractionResult.agents`), in source order, `if` / `else` and `try` / `except` branches
     included. One rule, kept simple: every agent binding is listed, unless an unconditional
@@ -989,7 +1067,30 @@ def _find_agent_bindings(tree: ast.Module, names) -> AgentVars:
                 module.setdefault(target.id, []).append(node_id)
             elif not conditional:  # rebound to a non-agent for good: no agent to import
                 module.pop(target.id, None)
+    _scope_agent_references(tree, first, found, ids)
     return AgentVars(first=first, bindings=bindings, module=module)
+
+
+def _scope_agent_references(tree: ast.Module, first: AgentTable, found, ids) -> None:
+    """A variable bound in several scopes (`worker = Agent(...)` in two factory functions): a
+    reference to it means the binding in the innermost scope that binds it, not the file's first.
+    Recorded in `previous` as `_local_agent_id` reads it."""
+    by_var: dict[str, dict[int, str]] = {}
+    for _, scope, var, value in found:
+        by_var.setdefault(var, {}).setdefault(id(scope), ids[(id(value), var)])
+    multi = {var: scopes for var, scopes in by_var.items() if len(scopes) > 1}
+    if not multi:
+        return
+    scopes = _ScopeMap(tree)
+    for ref in ast.walk(tree):
+        if not (isinstance(ref, ast.Name) and isinstance(ref.ctx, ast.Load) and ref.id in multi):
+            continue
+        for scope in scopes.chain(ref) or []:
+            node_id = multi[ref.id].get(id(scope))
+            if node_id is not None:
+                if node_id != first.ids.get(ref.id, ref.id):
+                    first.previous.setdefault(id(ref), node_id)
+                break
 
 
 @dataclass(frozen=True)
@@ -1240,7 +1341,8 @@ def _unwrap_tools(
     approved: set[str] = set()
     for element in elements:
         if isinstance(element, ast.Name) and bound and element.id in bound:
-            element = bound[element.id]
+            element = (bound.at(element) if isinstance(bound, ConstructorVars)
+                       else bound[element.id])
         if isinstance(element, ast.Call) and _name_match(element.func, wrappers):
             inner = (element.args[0] if element.args else None) or _kwarg(element, "func") \
                 or _kwarg(element, "function")
@@ -1809,6 +1911,27 @@ def _add_node(result: ExtractionResult, node_ids: set[str], node: Node) -> None:
     result.nodes.append(node)
 
 
+def _warn_distinct_tool(tool_name, looked_up, funcdefs, result, node_ids, p, line, ref, site):
+    """A tool node is shared by name. When this use means a different def than the one the node
+    was made from (same-named nested tools in twin builders), only the first body is analyzed:
+    report it (`duplicate_node_name`) rather than let the second pass as the first."""
+    if not isinstance(funcdefs, Symbols) or ref or not isinstance(site, ast.Name):
+        return
+    made = funcdefs.tool_defs.get((id(node_ids), tool_name))
+    here = funcdefs.lookup_at(looked_up, site)[0]
+    if made is None or made[0] is not node_ids or here is None or here is made[1]:
+        return
+    gap = Unresolved(
+        kind="duplicate_node_name",
+        detail=f"{tool_name}: a different function of this name (line {here.lineno}) is already"
+               f" a tool node (line {made[1].lineno}); the one node stands for both and only the"
+               " first body is analyzed",
+        file=str(p), line=line,
+    )
+    if gap not in result.unresolved:
+        result.unresolved.append(gap)
+
+
 def _ensure_tool_node(
     tool_name: str,
     funcdefs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
@@ -1837,9 +1960,10 @@ def _ensure_tool_node(
     module, or a module imported here. Anything else is `unresolved_tool` when a def of that name
     exists in the file, never that def: the receiver's type is unknown.
     """
-    if tool_name in node_ids:
-        return
     looked_up = name or tool_name
+    if tool_name in node_ids:
+        _warn_distinct_tool(tool_name, looked_up, funcdefs, result, node_ids, p, line, ref, site)
+        return
     funcdef = _definition(funcdefs, ref) if ref else None
     if isinstance(site, ast.Attribute):
         funcdef = _action_definition(funcdefs, site, result.unresolved, str(p), line)
@@ -1874,6 +1998,8 @@ def _ensure_tool_node(
         funcdef, funcdefs, gaps=result.unresolved, file=file
     )
     node_ids.add(tool_name)
+    if funcdef is not None and isinstance(funcdefs, Symbols):
+        funcdefs.tool_defs[(id(node_ids), tool_name)] = (node_ids, funcdef)
     result.nodes.append(
         Node(
             id=tool_name,
@@ -1933,7 +2059,7 @@ def _link_tools(
             and tool_name not in funcdefs
             and tool_name in lists.instances
         ):
-            tool_name = lists.instances[tool_name]
+            tool_name = lists.instance_at(tool_name, element) or lists.instances[tool_name]
         if tool_name is None:
             result.unresolved.append(
                 Unresolved(

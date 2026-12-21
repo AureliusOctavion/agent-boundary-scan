@@ -123,7 +123,7 @@ def scan_path(target: str | Path, config: Config | None = None) -> ScanResult:
     _combine_compiles(python_files, extractions, project)
 
     scanned = {Path(f).resolve() for f in result.files_scanned}
-    on_demand = _OnDemand(p, config, project, js_project, scanned)
+    on_demand = _OnDemand(p, config, project, js_project, scanned, python_files)
     root = p if p.is_dir() else p.parent
     for unit in _graph_units(extractions, result.unresolved, root=root, fetch=on_demand.extract,
                              project=project):
@@ -267,7 +267,9 @@ def _graph_units(
                 continue
             into_nodes[node_id] = node
         into_edges.extend(edges)
-    units = _inline_subgraphs(joined, members, extractions, unresolved, root, fetch)
+    imported = _ImportedAgents(extractions, unresolved, root, fetch, project)
+    units = _inline_subgraphs(joined, members, extractions, unresolved, root, fetch,
+                              imported.pull_unit)
     for key in sorted(servers):
         tools: dict[str, Node] = {}
         for node in sorted(servers[key], key=lambda n: (n.provenance.file, n.provenance.line or 0)):
@@ -280,8 +282,7 @@ def _graph_units(
                 ))
                 continue
             tools[node.id] = node
-        units.append((ExtractionResult(nodes=list(tools.values())), []))
-    units = _ImportedAgents(extractions, unresolved, root, fetch, project).pull(units)
+        units.append(imported.pull_unit(ExtractionResult(nodes=list(tools.values())), []))
     unresolved.extend(_undeclared(units))
     return [unit for unit, _ in units]
 
@@ -369,6 +370,7 @@ def _inline_subgraphs(
     unresolved: list[Unresolved],
     root: Path | None,
     fetch: Callable[[str], ExtractionResult | None] | None = None,
+    pull: Callable[[ExtractionResult, list[tuple[str, Edge]]], _Unit] | None = None,
 ) -> list[_Unit]:
     """D34: a node whose action is a compiled graph leads, as a pass-through, into a copy of that
     graph; a node whose body runs one delegates to a copy of it. Copies are namespaced
@@ -378,6 +380,9 @@ def _inline_subgraphs(
     A builder inlined somewhere with no recursion, depth or size cut inside the copy is not also
     analyzed on its own (its findings would be reported twice), unless union-find joined it with
     another group.
+
+    `pull` (D35) brings a unit's imported agents in after its own inlining; the pulled nodes that
+    run or invoke a compiled graph are then inlined too (only they: `_inline_unit(done=...)`).
     """
     contents = _subgraph_contents(extractions)
     loaded: set[str] = set()
@@ -403,6 +408,18 @@ def _inline_subgraphs(
         )
         unit = (ExtractionResult(nodes=list(unit_nodes.values()), edges=[e for _, e in unit_edges]),
                 unit_edges)
+        if pull is not None:
+            pulled, pulled_edges = pull(*unit)
+            if len(pulled.nodes) > len(unit_nodes):
+                unit_nodes, unit_edges, more = _inline_unit(
+                    {n.id: n for n in pulled.nodes}, pulled_edges, contents, gaps[key], root,
+                    load, in_unit, done=set(unit_nodes),
+                )
+                inlined |= more
+                unit = (ExtractionResult(nodes=list(unit_nodes.values()),
+                                         edges=[e for _, e in unit_edges]), unit_edges)
+            else:
+                unit = (pulled, pulled_edges)
         built.append((key, unit, inlined))
 
     # `inlined`: keys copied at least once with no recursion, depth or size cut inside that copy.
@@ -433,6 +450,7 @@ def _inline_unit(
     root: Path | None,
     load: Callable[[str], None] | None = None,
     in_unit: set[str] | None = None,
+    done: set[str] | None = None,
 ) -> tuple[dict[str, Node], list[tuple[str, Edge]], set[str]]:
     """Inline every subgraph container and body invocation of one unit, nested ones included.
     Returns the unit's nodes and edges and the keys inlined with no cut inside the copy.
@@ -442,6 +460,7 @@ def _inline_unit(
     the kinds of N's outgoing edges, which are removed. Nothing goes back into N, so no cycle is
     added. A builder already in this unit (`in_unit`, joined by union-find) is wired to as it is,
     not copied. Pending items are a queue, edges are indexed by source: linear in what is copied.
+    `done` are nodes already inlined by an earlier call on this unit: they are not queued again.
     """
     in_unit = in_unit or set()
     store = list(edges)
@@ -461,6 +480,17 @@ def _inline_unit(
     instances: list[str] = []
     cut: set[int] = set()
     copied_total = 0
+    passed: dict[str, list[str]] = {}  # a processed container -> the exits that now lead on
+
+    def expand(exits: list[str]) -> list[str]:
+        """An exit that is a container already inlined has lost its outgoing edges to its copy's
+        exits: lead from those instead."""
+        out: list[str] = []
+        for s in exits:
+            for t in (expand(passed[s]) if s in passed else [s]):
+                if t not in out:
+                    out.append(t)
+        return out
 
     def items(node_ids) -> list[tuple[str, int, str]]:
         return sorted(
@@ -468,7 +498,7 @@ def _inline_unit(
             + [(i, 1, k) for i in node_ids for k in sorted(set(nodes[i].invokes_subgraphs))]
         )
 
-    queue = deque(items(list(nodes)))
+    queue = deque(items([i for i in nodes if i not in (done or ())]))
     while queue:
         node_id, invocation, key = queue.popleft()
         node = nodes[node_id]
@@ -498,7 +528,7 @@ def _inline_unit(
             continue
         assert content is not None
         if joined:  # already in this unit: wire to its own nodes
-            entries, exits = content.entries, content.exits
+            entries, exits = content.entries, expand(content.exits)
         else:
             instances.append(key)
             entries, exits, copied, copied_edges = _copy(node, content, nodes, unresolved, root)
@@ -519,6 +549,7 @@ def _inline_unit(
             continue
         if not entries:  # nothing inside (START -> END): N stays a plain pass-through
             continue
+        passed[node_id] = list(exits)
         successors = [i for i in outgoing.pop(node_id, []) if i not in dead]
         dead.update(successors)
         for t in entries:
@@ -563,6 +594,8 @@ def _copy(
         )
         copied.append(new_id)
 
+    lost = {i.id for i in content.nodes} - set(renamed)  # lost to a duplicate name: reported
+
     def rename(node_id: str) -> str:
         # An end the subgraph never declares: a node of the graph it is inlined into keeps its id
         # (`Command(graph=Command.PARENT, goto=...)`); anything else stays in the subgraph's
@@ -576,9 +609,10 @@ def _copy(
                     graph=container.graph, handoff=e.handoff))
         for path, e in content.edges
         if e.source not in _CONTROL_IDS and e.target not in _CONTROL_IDS
+        and e.source not in lost and e.target not in lost
     ]
-    return ([rename(i) for i in content.entries], [rename(i) for i in content.exits],
-            copied, edges)
+    return ([rename(i) for i in content.entries if i not in lost],
+            [rename(i) for i in content.exits if i not in lost], copied, edges)
 
 
 def _shown(key: str, root: Path | None) -> str:
@@ -662,9 +696,9 @@ class _ImportedAgents:
         return edge.graph is None and end in self._refs.get(path, ())
 
     def pull(self, units: list[_Unit]) -> list[_Unit]:
-        return [self._pull_unit(unit, edges) for unit, edges in units]
+        return [self.pull_unit(unit, edges) for unit, edges in units]
 
-    def _pull_unit(self, unit: ExtractionResult, edges: list[tuple[str, Edge]]) -> _Unit:
+    def pull_unit(self, unit: ExtractionResult, edges: list[tuple[str, Edge]]) -> _Unit:
         named = sorted({(path, end) for path, e in edges for end in (e.source, e.target)
                         if self._is_ref(path, e, end)})
         if not named:
@@ -927,13 +961,15 @@ class _OnDemand:
     single-file scan pulls in exactly what a scan of its directory would (C4)."""
 
     def __init__(self, target: Path, config: Config, project: ProjectIndex,
-                 js_project, scanned: set[Path]) -> None:
+                 js_project, scanned: set[Path],
+                 python_files: list[Path] = ()) -> None:
         self._target = target
         self._config = config
         self._project = project
         self._js_project = js_project
         self._scanned = scanned
         self._cache: dict[Path, ExtractionResult | None] = {}
+        self._python_files = python_files
         self._reach: dict[str, set[Path]] = {}
 
     def _within(self, kind: str, resolved: Path) -> bool:
@@ -964,7 +1000,11 @@ class _OnDemand:
                 return None
         try:
             if kind == "python" and self._within(kind, resolved):
-                return parse_python_source(path, self._project)
+                extraction = parse_python_source(path, self._project)
+                # D34 across files, as the scan's own files got: every scanned compile counts
+                _combine_compiles([*self._python_files, path], [(str(path), extraction)],
+                                  self._project)
+                return extraction
             if kind == "javascript" and typescript.available() and self._within(kind, resolved):
                 return typescript.parse_javascript_source(path, self._js_project)
         except (ValueError, OSError):

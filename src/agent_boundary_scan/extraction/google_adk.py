@@ -116,7 +116,7 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
         kept = []
         for element in tools.elts if tools is not None else []:
             if isinstance(element, ast.Name) and element.id in wrapped:
-                element = wrapped[element.id]  # e.g. `t = AgentTool(agent=x)`
+                element = wrapped.at(element)  # e.g. `t = AgentTool(agent=x)`
             if isinstance(element, ast.Call) and agent_tool.match(element.func):
                 target = _agent_target(
                     _kwarg(element, "agent") or (element.args[0] if element.args else None),
@@ -158,7 +158,8 @@ def parse_google_adk_source(path: str | Path | PyModule) -> ExtractionResult:
         executor = _kwarg(call, "code_executor")
         executor_class = (
             _last_name(executor.func) if isinstance(executor, ast.Call)
-            else lists.instances.get(executor.id) if isinstance(executor, ast.Name) else None
+            else lists.instance_at(executor.id, executor) if isinstance(executor, ast.Name)
+            else None
         )
         if executor_class:
             exec_id = f"{var}.{executor_class}"

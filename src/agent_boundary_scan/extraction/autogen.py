@@ -169,7 +169,7 @@ def _executor_class(expr: ast.expr | None, lists) -> str | None:
     if isinstance(expr, ast.Call):
         return _last_name(expr.func)
     if isinstance(expr, ast.Name) and lists is not None:
-        return lists.instances.get(expr.id)
+        return lists.instance_at(expr.id, expr)
     return None
 
 

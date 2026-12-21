@@ -30,6 +30,25 @@ sink recall from 30% to 44% with **zero** new false positives on the real-repo c
 
 ## Robustness + precision on real repos
 
+### 1.8.1 review fixes (2026-12-20)
+
+All 27 repos rescanned with and without `--include-tests`: zero crashes, and every default scan is
+identical to 1.8.0 (the 206 findings below stand). Only test-code scans change, all checked against
+the source:
+- 396 new `duplicate_node_name` gaps (openai-agents-python 273, pydantic-ai 116, crewAI 5,
+  adk-samples 2): test functions that each define a same-named tool (`def alpha()` in two tests),
+  which become one node. 1.8.0 merged them silently.
+- pydantic-ai: 17 confused-deputy findings gone. Every test binds its own `agent = Agent(...)`, and
+  1.8.0 read every `agent` reference as the first one, so a path joined tools of different tests
+  (`get_user_country` at line 4397 with `save_cities` at line 491). One lethal-trifecta changed
+  its node list.
+- openai-agents-python: one cycle joining agents of different tests became 8 cycles, each within
+  one test (`first.handoffs = [second]; second.handoffs = [first]`); 3 confused-deputy paths that
+  joined tools of different test methods are gone; 1 confused-deputy is new.
+
+Scan times are unchanged (each repo timed alone, old and new: openai-agents-python tests 66 s ->
+61 s, crewAI tests 57 s -> 50 s, langgraph tests 18 s -> 20 s).
+
 ### Precision triage of 1.8.0 (all 206 default-scan findings, 2026-12-20)
 
 Every default-scan finding of the 27 pinned repos was read against its source code, by five

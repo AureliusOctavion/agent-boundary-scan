@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.8.1
+
+Fixes from a correctness review of the Phase 6-8 code (pipeline, shared extraction helpers,
+LangGraph parser). Each fix has a test that fails on 1.8.0. Default scans of the 27 benchmark repos
+are unchanged; see `benchmark/README.md` for the test-code changes.
+
+### Fixed: crash
+- **A swarm agent added as `add_node(alice)`** (single argument) crashed the scan (exit 2) when a
+  handoff targeted it. Without a swarm, its `interrupt_before` approval was lost.
+
+### Fixed: patterns that were missed without a gap
+- **An unrelated function parameter** (`def describe(builder)`) anywhere in a file hid an
+  importer's unpaused `builder.compile()`. Shadowing is now checked in the call's own scopes.
+- **An imported agent whose tool runs a compiled graph:** the graph was never inlined, because
+  imported agents were pulled in after inlining.
+- **A single-file scan of an importer** kept a pause that its own unpaused compile removes (a
+  directory scan already found the path).
+- **Twin factory functions** binding the same variable: a tool instance (`t = Runner()`), a
+  wrapped tool (`FunctionTool`, `function_tool`, a Pydantic AI toolset, a `ToolNode`), an ADK or
+  AutoGen code executor, and a `handoffs=[worker]` agent are read from the reference's own scope
+  (D39). Up to 1.8.0 the first binding in the file won.
+- **A swarm handoff tool held in a variable** (`to_bob = create_handoff_tool(...)`) was a tool
+  node: a false positive, and the swarm cycle was missed.
+- **`tools[1] = run_shell`** on a local tool list now reports the list as modified after
+  assignment (`dynamic_tool_list`).
+- **`agent: T = create_react_agent(...)`** (an annotated assignment) was skipped.
+- **`add_node("b", make())`** read the factory's body instead of the function it returns.
+- **`add_node("x", action=fn)`** was read as the single-argument form (wrong gaps, body lost).
+- **Same-named tools in twin builders** are still one node, now reported as `duplicate_node_name`.
+- **A receiver bound by `for` or `with`** fell back to an outer `w = Safe()`; it is now
+  `unresolved_node_action`.
+- **Three levels of subgraphs with a join** dropped an edge from the innermost graph.
+
+### Fixed: wrong graph shape
+- **Two builders created on one line** (`a = StateGraph(S); b = StateGraph(S)`) were merged; they
+  are now keyed `file:line.col`.
+- **A node lost to a double name collision** during inlining took another node's edges (the
+  `duplicate_node_name` gap was already reported).
+
 ## 1.8.0 (roadmap Phase 8)
 
 ### Fixed: patterns that were missed without a gap (Phase 8a)

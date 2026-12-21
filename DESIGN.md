@@ -1,6 +1,6 @@
 # DESIGN.md — agent-boundary-scan
 
-Status: **implemented — describes the shipped v1.8.0 tool.** This began as the Phase 1 design
+Status: **implemented — describes the shipped v1.8.1 tool.** This began as the Phase 1 design
 document and has been kept in sync with the code as it evolved. Where the shipped scope grew past
 the original v1 plan (CrewAI, the OpenAI Agents SDK, Pydantic AI, AutoGen, Google ADK, FastMCP
 source, the `tool-injection` rule, the `EXTERNAL_ACTION` capability), the sections below describe
@@ -471,7 +471,8 @@ internal id (JSON/SARIF keep the stable id).
   team formed a "cycle").
 - **Graphs and their nodes (roadmap Phase 6a, D32, D33).** Each LangGraph builder (Python
   `StateGraph(...)`, JS `new StateGraph(...)`) is its own graph, keyed by the file and line where it
-  is created, as D17 keys an MCP server; two builders in one file no longer share `__start__` /
+  is created (`file:line.col` when two builders are created on one line, 1.8.1), as D17 keys an
+  MCP server; two builders in one file no longer share `__start__` /
   `__end__`, so lethal-trifecta cannot take one leg from each. Interrupts and approvals apply only
   in the builder they are declared on. A builder reached through a function parameter (edges added
   in a helper that takes `workflow`) has no key and joins its file; a file's graphs are never cut
@@ -517,7 +518,11 @@ internal id (JSON/SARIF keep the stable id).
   - **Cross-file compiles (1.8):** a `.compile()` of a builder imported from another scanned file
     counts toward that builder's "every compile pauses" rule, in both directions: an unpaused
     compile in the importer reopens the path, and a paused compile in the only file that compiles
-    clears it. A single-file scan of the defining file does not see compiles in other files.
+    clears it. A single-file scan of the defining file does not see compiles in other files; a
+    single-file scan of the importer combines its compiles with those of the subgraph file it
+    reads (1.8.1; up to 1.8.0 it kept the subgraph file's own pause). A Python agent imported
+    from another file is pulled in before subgraphs are inlined, so a compiled graph its tools
+    run is inlined too (1.8.1).
   - **Shared tools:** a tool shared by a subgraph and another graph of one file is reported twice
     by tool-injection.
 - **Imported agents (roadmap Phase 6c, D35).** Python agents referenced from another scanned file
@@ -598,6 +603,13 @@ internal id (JSON/SARIF keep the stable id).
   positive in the other. The rules in detail:
   - **Two definitions in one scope** keep first-wins and are reported as
     `ambiguous_definition`. `@overload` stubs do not count.
+  - **Variables too (1.8.1):** a tool instance (`t = Runner()`), a wrapped tool
+    (`t = FunctionTool(fn)`, `t = function_tool(fn)`, a Pydantic AI toolset, a `ToolNode`), an
+    ADK or AutoGen code executor, and an agent named in `handoffs=[worker]` are read from the
+    binding in the reference's innermost scope, so twin factories each get their own. Several
+    bindings in one scope, or none in the scope chain, keep the file's first binding. A tool node
+    is still one per name in a graph; when a second, different `def` of that name is used as a
+    tool, it is reported as `duplicate_node_name` (up to 1.8.0 it was merged silently).
   - **Class methods** are reached only through `self.` / `cls.` in their class, or through a
     receiver every binding of which is `C(...)` for one class `C` of the module
     (`w = Worker(); add_node("w", w.run)`). Any other `obj.attr` node action is
@@ -632,6 +644,8 @@ internal id (JSON/SARIF keep the stable id).
     module); a project's own function of that name is still a tool.
   - Names are matched to the agents' `name=`, preferring agents in the same graph.
   - A name that matches no agent is `undeclared_node` (D32). A computed name is `dynamic_handoff`.
+  - A handoff tool held in a variable assigned once (`to_bob = create_handoff_tool(...)`;
+    `tools=[to_bob]`) is the same handoff (1.8.1).
   - Not modeled, reported: `langgraph_supervisor` (`create_supervisor`, its
     `create_handoff_tool` and `create_forward_message_tool`) is `unmodeled_framework` at each call
     (1.8, Phase 8b; up to 1.7 it was silent, and its handoff tool was a shared FILE_WRITE

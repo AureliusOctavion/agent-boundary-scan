@@ -22,7 +22,7 @@ inferred). Imports between
 the scanned files are followed. Outputs a console table, JSON, or spec-compliant **SARIF 2.1.0** for GitHub code scanning,
 and returns a CI-friendly exit code.
 
-> Status: **v1.8.0** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
+> Status: **v1.8.1** (research/portfolio project; tagged releases, with a PyPI publish workflow). See [DESIGN.md](./DESIGN.md) for the full
 > rationale behind every decision below.
 
 ## The problem
@@ -263,7 +263,7 @@ Inputs: `path` (default `.`), `fail-on` (default `HIGH`), `min-confidence` (defa
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AureliusOctavion/agent-boundary-scan
-    rev: v1.8.0
+    rev: v1.8.1
     hooks:
       - id: agent-boundary-scan
 ```
@@ -424,8 +424,9 @@ its own decision; details in [docs/ROADMAP.md](./docs/ROADMAP.md)):
   reject by `return` as boundaries.
 - **Dense-graph performance** (60 files all referencing each other take about 4 s).
 - **Name-resolution edges (D39):** a third file importing a rebound name gets the original import,
-  not the rebound agent; same-named tools in sibling factories are one node; some older lookups
-  are not yet scope-aware (ToolNode variable checks, raw loops, SDK runners, MCP server tracing).
+  not the rebound agent; same-named tools in sibling factories are still one node (reported as
+  `duplicate_node_name` since 1.8.1); some older lookups are not yet scope-aware (raw loops, SDK
+  runners, MCP server tracing).
 - **Smaller gap refinements:** an aliased Anthropic `mcp_tool` inside a list comprehension is
   `dynamic_tool_list` rather than `external_toolset`; an imported OpenAI Agents variable that is
   not a tool wrapper is `unresolved_tool` (as ADK and AutoGen already report it); a failed
@@ -436,7 +437,7 @@ its own decision; details in [docs/ROADMAP.md](./docs/ROADMAP.md)):
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 1666 tests (fixtures + unit + CLI/SARIF + golden snapshot)
+pytest -q          # 1685 tests (fixtures + unit + CLI/SARIF + golden snapshot)
 UPDATE_GOLDEN=1 pytest tests/test_golden.py   # after an intended output change; review the diff
 ruff check .       # lint
 ```

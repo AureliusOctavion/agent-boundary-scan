@@ -6,7 +6,8 @@ precision or determinism of what already works. `DESIGN.md` stays the source of 
 once they ship; this file tracks the plan and its status.
 
 **Status: closed with 1.8.0 (2026-12-20).** Every phase is done. Work not done here is listed in
-README "Future work"; a new roadmap starts from that list.
+README "Future work"; a new roadmap starts from that list. 1.8.1 (2026-12-20) is a patch from a
+correctness review of the Phase 6-8 code (15 fixes, see CHANGELOG); it adds no design decisions.
 
 ## Signed-off decisions
 

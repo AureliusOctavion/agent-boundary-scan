@@ -191,7 +191,7 @@ def _toolset_elements(expr, toolset_vars, toolsets, result, p, line):
 
 def _resolve_toolset(element, toolset_vars, toolsets, result, p, line, approval: bool):
     if isinstance(element, ast.Name) and element.id in toolset_vars:
-        element = toolset_vars[element.id]
+        element = toolset_vars.at(element)
     kind = toolsets.match(element.func) if isinstance(element, ast.Call) else None
     if kind in _APPROVAL_TOOLSETS:
         wrapped = element.args[0] if element.args else _kwarg(element, "wrapped")

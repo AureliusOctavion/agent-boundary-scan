@@ -62,7 +62,7 @@ Node/tool bodies are scanned interprocedurally (local helpers included) — see 
 from __future__ import annotations
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -160,7 +160,7 @@ def parse_langgraph_source(path: str | Path | PyModule) -> ExtractionResult:
                 call, funcdefs, lists, locals_, consumed_factory_vars, result, ids_by_graph[key], p
             )
             if factory is not None:
-                agent_factories.setdefault((key, _const_str(call.args[0])), factory)
+                agent_factories.setdefault((key, factory[0]), factory[1])
         elif method == "add_edge":
             _handle_add_edge(call, result, p)
         elif method == "add_conditional_edges":
@@ -263,9 +263,13 @@ def _builder_keys(tree: ast.AST, p: Path) -> dict[int, str]:
             node = parents.get(node)
         return node
 
-    sites: dict[tuple[int, str], list[int]] = defaultdict(list)  # (id(scope), var) -> lines
-    for assignment, var in _builder_assignments(tree):
-        sites[(id(scope_of(assignment)), var)].append(assignment.lineno)
+    sites: dict[tuple[int, str], list[tuple[int, str]]] = defaultdict(list)  # -> (line, key)
+    assignments = _builder_assignments(tree)
+    per_line = Counter(a.lineno for a, _ in assignments)  # type: ignore[attr-defined]
+    for assignment, var in assignments:
+        sites[(id(scope_of(assignment)), var)].append(
+            (assignment.lineno, _builder_key(assignment, p, per_line))
+        )
 
     keys: dict[int, str] = {}
     for call in ast.walk(tree):
@@ -279,12 +283,21 @@ def _builder_keys(tree: ast.AST, p: Path) -> dict[int, str]:
                 break
             lines = sites.get((id(scope), var))
             if lines:
-                before = [line for line in lines if line <= call.lineno]
+                before = [site for site in lines if site[0] <= call.lineno]
                 if before:
-                    keys[id(call)] = f"{p}:{max(before)}"
+                    keys[id(call)] = max(before)[1]
                 break
             scope = scope_of(scope)
     return keys
+
+
+def _builder_key(assignment: ast.AST, p: Path, per_line: Counter) -> str:
+    """`<file>:<line>` of a builder assignment; `<line>.<col>` when another builder is assigned on
+    the same line (`a = StateGraph(S); b = StateGraph(S)`), so the two stay apart. The usual
+    one-per-line key is unchanged, and the part after the last colon is still the position.
+    `per_line` counts the file's builder assignments by line."""
+    line, col = assignment.lineno, assignment.col_offset  # type: ignore[attr-defined]
+    return f"{p}:{line}.{col}" if per_line[line] > 1 else f"{p}:{line}"
 
 
 def _parameters(scope: ast.AST) -> set[str]:
@@ -621,14 +634,16 @@ def _find_factory_vars(tree: ast.AST) -> dict[str, ast.Call]:
     """Names bound to a create_react_agent/create_agent call (e.g. `agent = create_agent(...)`)."""
     out: dict[str, ast.Call] = {}
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _last_name(node.value.func) in _AGENT_FACTORIES
-        ):
-            for target in node.targets:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if isinstance(value, ast.Call) and _last_name(value.func) in _AGENT_FACTORIES:
+            for target in targets:
                 if isinstance(target, ast.Name):
-                    out.setdefault(target.id, node.value)
+                    out.setdefault(target.id, value)
     return out
 
 
@@ -653,8 +668,9 @@ def _handle_add_node(
     result: ExtractionResult,
     node_ids: set[str],
     p: Path,
-) -> ast.Call | None:
-    """Add one graph node. Returns the create_*agent call when the node is a prebuilt agent.
+) -> tuple[str, ast.Call] | None:
+    """Add one graph node. Returns (node name, the create_*agent call) when the node is a prebuilt
+    agent.
 
     A node whose action cannot be resolved to a body still becomes a node (edges name it), but is
     reported as `unresolved_node_action` (D32): an empty node would otherwise hide every path
@@ -662,6 +678,9 @@ def _handle_add_node(
     """
     factory_vars = locals_.factories
     args = call.args
+    if len(args) == 1 and _const_str(args[0]) is not None and _kwarg(call, "action") is not None:
+        # add_node("x", action=fn): the keyword form of the two-argument call.
+        args = [args[0], _kwarg(call, "action")]
     if len(args) >= 2:
         # add_node(name, action): the name must be a string literal. A non-literal first arg is an
         # explicit-but-dynamic name and must NOT silently fall back to the action's function name.
@@ -682,7 +701,7 @@ def _handle_add_node(
     # A ToolNode variable (`tool_node = ToolNode([...])`) is read as the ToolNode call it holds.
     if (isinstance(action, ast.Name) and action.id in locals_.tool_nodes
             and _definition(funcdefs, action.id) is None):
-        action = locals_.tool_nodes[action.id]
+        action = locals_.tool_nodes.at(action)
 
     # ToolNode([...]) registered directly as the action.
     if isinstance(action, ast.Call) and _name_match(action.func, locals_.names) == "ToolNode":
@@ -696,7 +715,7 @@ def _handle_add_node(
         tools_expr = locals_.handoffs.split(name, _factory_tools_expr(action), lists, result, p,
                                             call.lineno)
         _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno, lists)
-        return action
+        return name, action
 
     # add_node("x", agent) where `agent = create_react_agent(...)` was assigned earlier.
     if isinstance(action, ast.Name) and action.id in factory_vars:
@@ -706,7 +725,7 @@ def _handle_add_node(
             name, _factory_tools_expr(factory_vars[action.id]), lists, result, p, call.lineno
         )
         _link_tools(name, tools_expr, funcdefs, result, node_ids, p, call.lineno, lists)
-        return factory_vars[action.id]
+        return name, factory_vars[action.id]
 
     # Plain function action: record its calls + boundary signals, and follow any bind_tools.
     funcdef = (_action_definition(funcdefs, action, result.unresolved, str(p), call.lineno)
@@ -927,9 +946,25 @@ class _SwarmHandoffs:
         # and reported by `_supervisor_gaps`.
         self._supervisor = supervisor
         self._pending: list[tuple[Edge, str]] = []  # (edge to a name, the agent name it names)
+        # `transfer = create_handoff_tool(...)`, then `tools=[transfer]`: the variable is the call.
+        # Only a name assigned exactly once in the file; a rebound one is read as a plain tool.
+        assigned: dict[str, list[ast.expr]] = defaultdict(list)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(
+                    node.targets[0], ast.Name):
+                assigned[node.targets[0].id].append(node.value)
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)) and isinstance(
+                    node.target, ast.Name):
+                assigned[node.target.id].append(getattr(node, "value", None) or node.target)
+        self._vars = {name: values[0] for name, values in assigned.items()
+                      if len(values) == 1 and self._swarm.function(values[0]) is not None}
+
+    def _call(self, expr: ast.expr) -> ast.expr:
+        """The handoff call a variable holds, else `expr` itself."""
+        return self._vars.get(expr.id, expr) if isinstance(expr, ast.Name) else expr
 
     def is_handoff(self, expr: ast.expr) -> bool:
-        return self._swarm.function(expr) is not None
+        return self._swarm.function(self._call(expr)) is not None
 
     def _removed(self, expr: ast.expr) -> bool:
         return self.is_handoff(expr) or self._supervisor.function(expr) is not None
@@ -950,7 +985,7 @@ class _SwarmHandoffs:
                 return tools_expr
             inner = inner.args[0]
         elements, dynamic = _flatten_tool_exprs(inner, lists)
-        handoffs = [e for e in elements if self.is_handoff(e)]
+        handoffs = [self._call(e) for e in elements if self.is_handoff(e)]
         if not any(self._removed(e) for e in elements):
             return tools_expr
         for detail in dynamic:
@@ -1053,10 +1088,23 @@ def compile_sites(module: PyModule) -> list[tuple[str, frozenset[str]]]:
     keys = _builder_keys(tree, p)
     project = module.project
     sym = project.symbols(p) if project is not None else None
-    # A name this module rebinds (or takes as a parameter) anywhere may not be the import.
-    stored = {n.id for n in ast.walk(tree)
-              if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))}
-    stored |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
+    # A name the call's own scopes rebind (or take as a parameter) may not be the import; another
+    # function's local of the same name says nothing about it.
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    stored: dict[int, set[str]] = defaultdict(set)  # id(scope) -> names it binds
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            stored[id(_scope_of(parents, n))].add(n.id)
+        elif isinstance(n, ast.arg):
+            stored[id(_scope_of(parents, n))].add(n.arg)
+
+    def shadowed(call: ast.AST, name: str) -> bool:
+        scope = _scope_of(parents, call)
+        while scope is not None:
+            if name in stored[id(scope)]:
+                return True
+            scope = _scope_of(parents, scope)
+        return False
     out: list[tuple[str, frozenset[str]]] = []
     for call in ast.walk(tree):
         if not (_is_compile_call(call) and isinstance(call, ast.Call)):
@@ -1064,11 +1112,11 @@ def compile_sites(module: PyModule) -> list[tuple[str, frozenset[str]]]:
         receiver = call.func.value  # type: ignore[union-attr]
         key = keys.get(id(call)) if _is_builder_call(call, builder_vars) else None
         if key is None and sym is not None:
-            if isinstance(receiver, ast.Name) and receiver.id not in stored:
+            if isinstance(receiver, ast.Name) and not shadowed(call, receiver.id):
                 target = project.import_target(sym, receiver.id)
                 key = _imported_builder_key(project, *target) if target else None
             elif (isinstance(receiver, ast.Attribute) and isinstance(receiver.value, ast.Name)
-                    and receiver.value.id not in stored):
+                    and not shadowed(call, receiver.value.id)):
                 path = project.alias_module(sym, receiver.value.id)
                 key = _imported_builder_key(project, path, receiver.attr) if path else None
         if key is not None:
@@ -1085,10 +1133,13 @@ def _imported_builder_key(project, path: Path, name: str, hops: int = _MAX_IMPOR
         return None
     parents = {child: node for node in ast.walk(target.tree)
                for child in ast.iter_child_nodes(node)}
-    lines = [assignment.lineno for assignment, var in _builder_assignments(target.tree)
+    assignments = _builder_assignments(target.tree)
+    per_line = Counter(a.lineno for a, _ in assignments)  # type: ignore[attr-defined]
+    sites = [(assignment.lineno, _builder_key(assignment, target.path, per_line))
+             for assignment, var in assignments
              if var == name and _scope_of(parents, assignment) is target.tree]
-    if lines:
-        return f"{target.path}:{max(lines)}"
+    if sites:
+        return max(sites)[1]
     sym = project.symbols(target.path)
     following = project.import_target(sym, name) if sym is not None and hops > 0 else None
     return _imported_builder_key(project, *following, hops - 1) if following else None
