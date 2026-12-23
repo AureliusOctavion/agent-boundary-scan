@@ -1,3 +1,5 @@
+<img src="docs/assets/agent-boundary-scan.png" width="168" alt="Agent Boundary Scan logo: a graph path crossing a trust boundary">
+
 # agent-boundary-scan
 
 Static analysis that detects **confused-deputy vulnerabilities** in multi-agent and MCP-based AI
